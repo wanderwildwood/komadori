@@ -1,0 +1,59 @@
+package com.wanderwildwood.komadori
+
+import java.io.File
+
+/**
+ * Where a sequence's files live.
+ *
+ * Pure java.io so it can be tested against a real filesystem off-device. The naming
+ * is not cosmetic: two takes begun inside the same clock minute used to resolve to
+ * one directory, because the name was stamped to the minute and `mkdirs()` returns
+ * false for a path that already exists without anyone reading the result. The second
+ * take then wrote its frames, its holds and its marks over the first, and the
+ * Sequences list still showed a single entry.
+ */
+object Projects {
+
+    /**
+     * A directory under [root] named for [stamp] that does not already exist.
+     *
+     * Only disambiguates when it has to, so the ordinary case keeps the plain
+     * timestamp the animator recognises.
+     */
+    /**
+     * The frame number in a filename, for ordering.
+     *
+     * Sorting by name is only correct while every stem is the same width. Past 9999
+     * the %04d format runs to five digits and frame_10000 sorts before frame_9999,
+     * which would put the film out of order in every list, in playback, and in
+     * export.txt -- silently, and only on the longest sequences.
+     */
+    fun frameIndex(name: String): Int =
+        name.removePrefix("frame_").substringBefore('.').toIntOrNull() ?: 0
+
+    /**
+     * Which cached thumbnail names are stale once the frames renumber from [oneBased].
+     *
+     * A delete or an insert moves only the frames at and after the edit, so only their
+     * names now hold a different photograph. Dropping the whole cache instead made the
+     * strip rebuild up to forty-nine full-resolution decodes on the UI thread inside
+     * the delete handler; keeping too much is worse still, because a stale thumbnail
+     * shows one frame's picture under another frame's number and nothing ever rewrites
+     * an entry that already exists.
+     *
+     * Names that carry no frame number -- a leftover staging file -- are stale by
+     * definition: nothing should serve them.
+     */
+    fun staleThumbs(names: List<String>, oneBased: Int): List<String> =
+        names.filter { val n = frameIndex(it); n == 0 || n >= oneBased }
+
+    fun freeDir(root: File, stamp: String): File {
+        var d = File(root, stamp)
+        var n = 2
+        while (d.exists()) {
+            d = File(root, "$stamp-$n")
+            n++
+        }
+        return d
+    }
+}

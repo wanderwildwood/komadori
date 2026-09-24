@@ -1,0 +1,157 @@
+package com.wanderwildwood.komadori
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+
+class ProjectsTest {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
+
+    @Test
+    fun `the first take of a minute gets the plain stamp`() {
+        val root = tmp.newFolder("projects")
+        assertEquals("20260831-1023", Projects.freeDir(root, "20260831-1023").name)
+    }
+
+    /**
+     * The bug: a second take started in the same clock minute resolved to the first
+     * take's directory and overwrote its frames.
+     */
+    @Test
+    fun `a second take in the same minute gets its own directory`() {
+        val root = tmp.newFolder("projects")
+        val first = Projects.freeDir(root, "20260831-1023").apply { mkdirs() }
+        File(first, "frame_0001.jpg").writeText("take one, frame one")
+        File(first, "timing.txt").writeText("fps=12")
+
+        val second = Projects.freeDir(root, "20260831-1023").apply { mkdirs() }
+
+        assertNotEquals(first, second)
+        assertEquals("20260831-1023-2", second.name)
+        // The whole point: take one is still exactly as it was.
+        assertEquals("take one, frame one", File(first, "frame_0001.jpg").readText())
+        assertEquals("fps=12", File(first, "timing.txt").readText())
+    }
+
+    @Test
+    fun `many takes in one minute all stay separate`() {
+        val root = tmp.newFolder("projects")
+        val made = (1..6).map { i ->
+            Projects.freeDir(root, "20260831-1023").apply {
+                mkdirs()
+                File(this, "frame_0001.jpg").writeText("take $i")
+            }
+        }
+        assertEquals("six distinct directories", 6, made.map { it.name }.toSet().size)
+        made.forEachIndexed { i, d ->
+            assertEquals("take ${i + 1}", File(d, "frame_0001.jpg").readText())
+        }
+    }
+
+    /** A renamed sequence must not be collided with, or reopened by accident. */
+    @Test
+    fun `a renamed sequence does not collide with a fresh stamp`() {
+        val root = tmp.newFolder("projects")
+        File(root, "20260831-1023 lighting test").mkdirs()
+        assertEquals("20260831-1023", Projects.freeDir(root, "20260831-1023").name)
+    }
+
+    @Test
+    fun `the returned directory never already exists`() {
+        val root = tmp.newFolder("projects")
+        repeat(20) {
+            val d = Projects.freeDir(root, "20260831-1023")
+            assertTrue("freeDir returned an existing path: ${d.name}", !d.exists())
+            d.mkdirs()
+        }
+    }
+
+    @Test
+    fun `a missing root is still answered`() {
+        val root = File(tmp.root, "not-created-yet")
+        val d = Projects.freeDir(root, "20260831-1023")
+        assertEquals("20260831-1023", d.name)
+        assertTrue(d.mkdirs())
+    }
+}
+
+/** Ordering, which only matters once a film is long enough to break it. */
+class FrameOrderTest {
+
+    @Test
+    fun `frames order by number, not by name`() {
+        val names = listOf("frame_0002.jpg", "frame_10000.jpg", "frame_0001.jpg", "frame_9999.jpg")
+        // Lexicographic order is wrong here and is what the app used to do.
+        assertEquals(
+            listOf("frame_0001.jpg", "frame_0002.jpg", "frame_10000.jpg", "frame_9999.jpg"),
+            names.sorted())
+        assertEquals(
+            listOf("frame_0001.jpg", "frame_0002.jpg", "frame_9999.jpg", "frame_10000.jpg"),
+            names.sortedBy { Projects.frameIndex(it) })
+    }
+
+    @Test
+    fun `the index survives both stem widths and the raw extension`() {
+        assertEquals(1, Projects.frameIndex("frame_0001.jpg"))
+        assertEquals(9999, Projects.frameIndex("frame_9999.jpg"))
+        assertEquals(10000, Projects.frameIndex("frame_10000.jpg"))
+        assertEquals(42, Projects.frameIndex("frame_0042.dng"))
+    }
+
+    @Test
+    fun `anything unparseable sorts first rather than throwing`() {
+        assertEquals(0, Projects.frameIndex("frame_.jpg"))
+        assertEquals(0, Projects.frameIndex("notaframe.jpg"))
+    }
+
+    // ---- stale thumbnails ---------------------------------------------------
+    //
+    // The boundary matters in both directions: keep one too many and a thumbnail
+    // shows the wrong photograph under the right number, for ever, because nothing
+    // rewrites a cache entry that already exists. Drop one too many and the strip
+    // rebuilds a full-resolution decode on the UI thread for nothing.
+
+    private val cache = listOf(
+        "frame_0001.jpg", "frame_0002.jpg", "frame_0003.jpg",
+        "frame_0004.jpg", "frame_0005.jpg")
+
+    @Test fun `deleting frame 3 keeps 1 and 2 and drops 3 onward`() {
+        assertEquals(listOf("frame_0003.jpg", "frame_0004.jpg", "frame_0005.jpg"),
+            Projects.staleThumbs(cache, 3))
+    }
+
+    @Test fun `the named frame itself is stale, not just the ones after it`() {
+        // Its own name is about to hold the picture that followed it.
+        assertTrue(Projects.staleThumbs(cache, 3).contains("frame_0003.jpg"))
+    }
+
+    @Test fun `deleting the first frame drops everything`() {
+        assertEquals(cache, Projects.staleThumbs(cache, 1))
+    }
+
+    @Test fun `an edit past the end drops nothing`() {
+        assertEquals(emptyList<String>(), Projects.staleThumbs(cache, 99))
+    }
+
+    @Test fun `a leftover staging file is always stale`() {
+        // It carries no frame number, so nothing should ever serve it.
+        val withJunk = cache + ".t7_frame_0002.jpg"
+        assertTrue(Projects.staleThumbs(withJunk, 99).contains(".t7_frame_0002.jpg"))
+        assertTrue(Projects.staleThumbs(withJunk, 1).contains(".t7_frame_0002.jpg"))
+    }
+
+    @Test fun `five digit frame numbers are compared as numbers`() {
+        // Past 9999 the format widens, and a string compare would sort frame_10000
+        // before frame_9999 -- keeping a stale thumbnail on the longest sequences,
+        // which are exactly the ones where a wrong frame is hardest to spot.
+        val long = listOf("frame_09999.jpg", "frame_10000.jpg", "frame_10001.jpg")
+        assertEquals(listOf("frame_10000.jpg", "frame_10001.jpg"),
+            Projects.staleThumbs(long, 10000))
+    }
+}

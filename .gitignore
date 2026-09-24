@@ -1,0 +1,12 @@
+# Signing keys never go in the repo.
+signing/
+
+# Build output and local tool state.
+build/
+.gradle/
+.kotlin/
+local.properties
+*.apk
+.idea/
+*.iml
+.DS_Store

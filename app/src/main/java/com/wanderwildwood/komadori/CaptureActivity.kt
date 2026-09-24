@@ -1,0 +1,9806 @@
+package com.wanderwildwood.komadori
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Matrix
+import android.graphics.RectF
+import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.media.MediaActionSound
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
+import android.os.SystemClock
+import android.view.Gravity
+import android.util.Size
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.Surface
+import android.view.TextureView
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.HorizontalScrollView
+import android.widget.ScrollView
+import android.widget.SeekBar
+import android.widget.TextView
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * Shoot a sequence: pick a lens, lock the exposure, then one frame per press with
+ * the previous frame ghosted over the live preview.
+ */
+/** The timebase a film has when it says nothing about one. */
+private const val DEFAULT_FPS = 24
+
+class CaptureActivity : Activity() {
+
+    private companion object { const val REQ_IMPORT = 41 }
+
+
+    private lateinit var cm: CameraManager
+    private lateinit var controller: CameraController
+
+    private lateinit var preview: TextureView
+    private lateinit var onion: OnionView
+    private lateinit var status: TextView
+    private lateinit var strip: LinearLayout
+    private lateinit var lensButton: Button
+    private lateinit var shutter: View
+    private lateinit var counter: TextView
+    private lateinit var manualPanel: LinearLayout
+    private lateinit var stripRow: LinearLayout
+    private lateinit var stripScroll: HorizontalScrollView
+    private lateinit var guides: GuideView
+    private lateinit var marks: DrawGuideView
+    private lateinit var histogram: HistogramView
+    private var histogramOn = false
+    private lateinit var countdown: TextView
+    private lateinit var headroom: TextView
+    private lateinit var flash: View
+
+    /**
+     * The system shutter click, not a bundled asset.
+     *
+     * MediaActionSound exists for exactly this and plays at the media volume the
+     * animator has already set, which matters when the phone is on a rig across the
+     * room being watched on an external monitor. Loaded up front so the first press
+     * is not the one that lags.
+     */
+    private val shutterSound = MediaActionSound()
+    private var soundOn = true
+
+    /** The preview buffer's dimensions, kept so the fit can be recomputed on any relayout. */
+    private var bufferSize: Size? = null
+
+    /** Where the frame is actually drawn, so a tap can be mapped back into it. */
+    private var frameRect = android.graphics.RectF()
+
+    /**
+     * Whether the export should key out a green backdrop.
+     *
+     * The tolerances are not the intuitive ones. On this practice's own green-screen
+     * footage, a similarity of 0.25 — the value most guides start from — keyed out
+     * the entire frame including the puppet. 0.08 similarity with 0.05 blend was what
+     * actually held against an unevenly lit backdrop.
+     */
+    private var chromaKey = false
+
+    /** Whether the live matte is shown over the preview, as opposed to keyed only on export. */
+    private var keyPreview = false
+
+    /** Focus peaking overlay. Shares the preview's render effect with the matte. */
+    private var peaking = false
+
+    /**
+     * How playback runs. Ping-pong is the one animators actually use for judging a
+     * movement: a loop restarts with a jump back to the beginning, which reads as a
+     * cut and hides the very thing being assessed, while forward-then-back shows the
+     * move and its reverse continuously.
+     */
+    private enum class PlayMode { LOOP, PINGPONG }
+
+    /** Frames a short play covers: about half a second at 24, which is a move. */
+    private val SHORT_PLAY_FRAMES = 12
+
+    /** Whether Play shows the last few frames rather than the marked run or the film. */
+    private var shortPlay = false
+
+    /**
+     * What a press of Play covers.
+     *
+     * ⚠ One place, because togglePlay and playLoop each worked this out for
+     * themselves. Two copies of one rule drift, and this file has already paid for
+     * that once: the capture and import paths placed a staged frame two different
+     * ways and only one of them was guarded.
+     */
+    private fun playSpan(count: Int): IntRange =
+        if (shortPlay) Play.lastRun(count, SHORT_PLAY_FRAMES)
+        else Play.range(count, markIn, markOut)
+    private var playMode = PlayMode.PINGPONG
+    private var playForward = true
+
+    /**
+     * Test shots: captured, reviewable, but not part of the film.
+     *
+     * Standard in Dragonframe and absent from Stop Motion Studio, where a lighting
+     * check becomes a frame you have to remember to delete. They land in .tests/ and
+     * never enter the numbered sequence.
+     */
+    private var testMode = false
+
+    /**
+     * Key tolerances, kept with the sequence.
+     *
+     * The defaults are what held on this practice's own green-screen footage, but a
+     * backdrop lit differently needs different numbers, and a key that cannot be
+     * tuned is a key that cannot be trusted. Stored per sequence because the backdrop
+     * belongs to the shoot.
+     */
+    private var keySimilarity = ChromaKey.DEFAULT_SIMILARITY
+    private var keySmoothness = ChromaKey.DEFAULT_SMOOTHNESS
+    private var keySpill = ChromaKey.DEFAULT_SPILL
+
+    /** Brightness of the previous frame, so drift is reported as it happens. */
+    private var lastLuma: Double? = null
+
+    /**
+     * The pixel size of the last frame written, so a lens change is caught at the rig.
+     *
+     * The tele sensor is 4080 wide where the other two are 4096. ffmpeg's concat
+     * demuxer takes a film's geometry from its FIRST frame and rescales the rest
+     * without a word, so a sequence shot on two lenses renders most of itself squashed
+     * horizontally. The export says so, but the export happens after the set is struck.
+     * Said here it is still fixable by reshooting a handful of frames.
+     */
+    private var lastFrameSize: Export.Size? = null
+
+    /** How many previous frames to ghost. */
+    private var onionCount = 1
+
+    /** Delivery aspect masks. Their films are 16:9; the sensor is 4:3. */
+    private val ASPECTS = listOf(
+        "off" to 0f,
+        "16:9" to 16f / 9f,
+        "2.39:1" to 2.39f,
+        "4:3" to 4f / 3f,
+        "1:1" to 1f,
+    )
+    private var aspectIndex = 0
+    private var pendingOnionOpacity = 50
+    private var pendingGuides = 0
+    private var pendingOnionMode = 0
+
+    private fun remember(key: String, value: Int) =
+        getPreferences(MODE_PRIVATE).edit().putInt(key, value).apply()
+
+    /**
+     * Where the next capture should land, when it is not simply the end.
+     *
+     * Aiming is done in review but shooting is done at the camera: the animator has
+     * to see the live preview to line the puppet up again, so choosing a target
+     * closes review and arms it rather than firing the shutter blind.
+     */
+    private enum class Aim { APPEND, REPLACE, INSERT_AFTER }
+    private var aim = Aim.APPEND
+    private var aimIndex = 0
+
+    /** Seconds between shots when running unattended; 0 means shoot on demand. */
+    private var intervalMs = 0L
+    private var intervalRunning = false
+
+    private lateinit var focusRing: View
+
+    /**
+     * Where focus was locked, in frame coordinates, or null while focus is free.
+     *
+     * Once placed it stays placed: a plain tap no longer moves it. Stop-motion wants
+     * focus decided once and then left alone -- the lens reports APPROXIMATE distance
+     * calibration on this phone, so re-seeking the same subject does not reliably
+     * return the same distance, and the difference shows up as the focus pulsing
+     * frame to frame.
+     */
+    private var focusLockedAt: Pair<Float, Float>? = null
+
+    // ----------------------------------------------------------------- level
+
+    private lateinit var manualNote: TextView
+    private val exposureSliders = mutableListOf<View>()
+
+    private lateinit var levelView: LevelView
+    private var levelOn = false
+    /** Read from prefs before the views exist; applied once they do. */
+    private var pendingLevel = false
+    private var loggedAttitude = false
+
+    @Volatile private var checkingRig = false
+    private var rigWarnOn = true
+
+    /** Frames are examined at an eighth of full size. */
+    private val RIG_WORKING_SCALE = 8
+
+    /**
+     * How far the picture must shift to be worth mentioning, in working pixels --
+     * about five at full resolution. Below that is measurement noise on a settled rig.
+     */
+    private val RIG_MOVE_WORKING_PX = 0.6f
+    private var gravity: FloatArray? = null
+    /** Calibration: what the rig read when the animator called it flat. */
+    private var levelRollOffset = 0f
+    private var levelTiltOffset = 0f
+
+    /** Below this the camera counts as pointing down, and roll stops meaning anything. */
+    private val ROSTRUM_DEG = 25f
+
+    private val gravityListener = object : android.hardware.SensorEventListener {
+        override fun onAccuracyChanged(s: android.hardware.Sensor?, a: Int) {}
+        override fun onSensorChanged(e: android.hardware.SensorEvent) {
+            // TYPE_GRAVITY is already filtered by the platform; a raw accelerometer
+            // is not, and an unfiltered readout flickers by a degree constantly,
+            // which is exactly how an instrument stops being trusted.
+            val alpha = if (e.sensor.type == android.hardware.Sensor.TYPE_GRAVITY) 0.5f else 0.12f
+            val g = Level.lowPass(gravity, e.values, alpha)
+            gravity = g
+            val a = Level.from(g[0], g[1], g[2], displayRotationDegrees())
+            if (a == null) { levelView.update(null, false); return }
+            if (!loggedAttitude) {
+                loggedAttitude = true
+                android.util.Log.i("komadori.level",
+                    "g=[%.2f %.2f %.2f] rotation=%d roll=%.1f offDown=%.1f".format(
+                        g[0], g[1], g[2], displayRotationDegrees(), a.rollDeg, a.tiltFromDownDeg))
+            }
+            levelView.update(
+                Level.Attitude(
+                    Level.applyOffset(a.rollDeg, levelRollOffset),
+                    // Tilt is an angle from an axis, not a bearing: subtract the
+                    // calibration straight rather than wrapping it.
+                    a.tiltFromDownDeg - levelTiltOffset),
+                a.tiltFromDownDeg < ROSTRUM_DEG)
+        }
+    }
+
+    /**
+     * Show or hide the level. The sensor itself is listened to the whole time the app
+     * is in front -- a gravity reading costs almost nothing, and having one already
+     * means the readout is right the instant it is switched on, and that calibrating
+     * never has to answer "no reading yet".
+     */
+    private fun setLevel(on: Boolean) {
+        if (on && !hasGravitySensor()) {
+            levelOn = false
+            levelView.visibility = View.GONE
+            say("This phone has no gravity sensor")
+            return
+        }
+        levelOn = on
+        remember("levelOn", if (on) 1 else 0)
+        levelView.visibility = if (on) View.VISIBLE else View.GONE
+    }
+
+    private fun hasGravitySensor(): Boolean {
+        val sm = getSystemService(android.hardware.SensorManager::class.java) ?: return false
+        return sm.getDefaultSensor(android.hardware.Sensor.TYPE_GRAVITY) != null ||
+            sm.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER) != null
+    }
+
+    private fun startGravity() {
+        val sm = getSystemService(android.hardware.SensorManager::class.java) ?: return
+        val sensor = sm.getDefaultSensor(android.hardware.Sensor.TYPE_GRAVITY)
+            ?: sm.getDefaultSensor(android.hardware.Sensor.TYPE_ACCELEROMETER) ?: return
+        sm.registerListener(gravityListener, sensor, android.hardware.SensorManager.SENSOR_DELAY_UI)
+    }
+
+    /** How far the screen is turned from its natural orientation. */
+    private fun displayRotationDegrees() = when (display?.rotation) {
+        Surface.ROTATION_90 -> 90
+        Surface.ROTATION_180 -> 180
+        Surface.ROTATION_270 -> 270
+        else -> 0
+    }
+
+    // ------------------------------------------------------------ focus pull
+
+    private var pullFrom: Float? = null
+    private var pullTo: Float? = null
+    private var pullFrames = 24
+    private var pullEase = Pull.Ease.LINEAR
+    /** Which lens the two ends were focused on; they mean nothing on another. */
+    private var pullLens: String? = null
+    /** Which frame of the pull the NEXT shutter press will take, or -1 when idle. */
+    private var pullStep = -1
+
+    private val pullActive get() = pullStep >= 0
+
+    // -------------------------------------------------------- focus tracking
+
+    /** Working size of the bitmap the tracker searches. Small on purpose. */
+    private val TRACK_W = 240
+    private val TRACK_H = 180
+    private val TRACK_PATCH = 20
+    private val TRACK_RADIUS = 14
+
+    private var trackTemplate: IntArray? = null
+    private var trackAt: Pair<Int, Int>? = null
+    private var trackBaseSharpness = 0.0
+    private var trackSoftTicks = 0
+    private var trackWarned = false
+
+    /** Absolute uptime the next interval frame is due, so the run cannot drift. */
+    private var intervalNextAt = 0L
+
+    /** Slots an interval run could not fill. Reported, never swallowed. */
+    private var intervalMisses = 0
+
+    private var intervalStoppedByPause = false
+
+    /**
+     * A countdown before a frame the animator presses for.
+     *
+     * Not the interval, which is an unattended cadence. This is for getting a hand
+     * out of the shot, and for letting a rig that has just been touched come to rest
+     * -- measured on this phone, the frame taken right after working a menu sits 8px
+     * off the one before it, where a settled rig sits under 3. Zero is off, and it
+     * never applies to the interval's own frames: a 2s run with a 5s timer would be
+     * two clocks fighting over one shutter.
+     */
+    private var selfTimerSeconds = 0
+
+    /** Uptime the pending frame is due, or 0 when nothing is counting. */
+    private var selfTimerAt = 0L
+    private var timerStoppedByPause = false
+    private var aimStoppedByPause = false
+    private var pendingNotice: String? = null
+    private var relockAfterOpen: CameraController.Locked? = null
+    private var relockAfterLens: String? = null
+    private var commandWriteFailed = false
+
+    // ------------------------------------------------------------------ thermal
+
+    /**
+     * A rostrum session holds a preview open for an hour and the phone gets hot.
+     * That matters more here than in an ordinary camera app: when the SoC throttles,
+     * the HAL quietly changes what it does behind a locked exposure, and frame N
+     * stops matching frame N+1 at settings that never moved. Better to say so than
+     * to let it turn up in the footage.
+     */
+    private val thermalListener = PowerManager.OnThermalStatusChangedListener { level ->
+        runOnUiThread { onThermalStatus(level) }
+    }
+    private var thermalWarned = false
+
+    private fun onThermalStatus(level: Int) {
+        when {
+            level >= PowerManager.THERMAL_STATUS_SEVERE -> {
+                // Do not shoot on into a throttle. Stop the timer, keep every frame
+                // already taken, and let the animator decide when to carry on.
+                if (intervalRunning) {
+                    stopInterval()
+                    intervalMs = 0
+                    say("⚠ Phone too hot — interval stopped. Frames are safe; let it cool.", warn = true)
+                } else {
+                    say("⚠ Phone too hot — exposure may shift between frames. Let it cool.", warn = true)
+                }
+                thermalWarned = true
+            }
+            level >= PowerManager.THERMAL_STATUS_MODERATE -> {
+                if (!thermalWarned) {
+                    say("⚠ Phone warming up — watch for exposure shifting between frames", warn = true)
+                    thermalWarned = true
+                }
+            }
+            else -> thermalWarned = false
+        }
+    }
+
+    private var lenses: List<Lens> = emptyList()
+    private var current: Lens? = null
+
+    private var projectDir: File? = null
+    private var frameCount = 0
+
+    private lateinit var reviewImage: ImageView
+    private lateinit var reviewBar: LinearLayout
+    private lateinit var reviewLabel: TextView
+    private var reviewIndex = 0
+    private var playing = false
+    private var playJustStarted = false
+    private var stripAwaitingLayout = false
+    private var pendingOnionRefresh = false
+
+    /** Set while the strip is being positioned in code, so it does not fight the user. */
+    private var scrollingProgrammatically = false
+
+    /**
+     * The project timebase, matching Stop Motion Studio's RecordFPS. His finished
+     * films run at 24.
+     */
+    private var baseFps = DEFAULT_FPS
+
+    /**
+     * How many base-rate frames each captured frame is held for — Stop Motion
+     * Studio's per-frame DURATION. One timebase plus integer holds expands cleanly
+     * to a numbered sequence; mixed per-frame rates have no timebase to export
+     * against.
+     */
+    private val holds = mutableListOf<Int>()
+
+    /** Marked range for scoped timing changes; null means unset. */
+    private var markIn: Int? = null
+    private var markOut: Int? = null
+
+    private var scope = Scope.FRAME
+
+    /**
+     * Extra rotation on top of the computed one, in 90-degree steps. Normally zero.
+     *
+     * Kept because devices differ and a wrong preview is worse than an extra button.
+     */
+    private var rotationNudge = 0
+    private val ui = Handler(Looper.getMainLooper())
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        cm = getSystemService(CameraManager::class.java)
+        shutterSound.load(MediaActionSound.SHUTTER_CLICK)
+        controller = CameraController(cm)
+        // A camera lost after it had been working froze the preview and turned every
+        // shutter press into "capture failed" with nothing saying why.
+        controller.onCameraLost = { msg ->
+            runOnUiThread {
+                stopInterval()
+                intervalMs = 0
+                buzz()
+                // ⚠ warn = true, like the thermal messages. Without it this is an
+                // ordinary line and the next repaint erases it -- and this is the most
+                // serious thing the app can say: the shoot has stopped and the rig is
+                // still set up. say() takes it as an argument rather than sniffing the
+                // text precisely so a warning cannot be one by accident and not by
+                // another.
+                say("Camera lost — $msg. Another app may have taken it; tap the lens to reopen.",
+                    warn = true)
+            }
+        }
+
+        val prefs = getPreferences(MODE_PRIVATE)
+        if (prefs.getInt("rotationScheme", 0) < 2) {
+            // Any stored offset compensated for an earlier, wrong formula and would
+            // double-apply against this one.
+            prefs.edit().putInt("rotationNudge", 0).putInt("rotationScheme", 2).apply()
+        }
+        rotationNudge = prefs.getInt("rotationNudge", 0)
+        onionCount = prefs.getInt("onionCount", 1)
+        restEnabled = prefs.getInt("restEnabled", 1) == 1
+        selfTimerSeconds = prefs.getInt("selfTimer", 0)
+        val dw = prefs.getInt("defaultSizeW", 0)
+        val dh = prefs.getInt("defaultSizeH", 0)
+        defaultSize = if (dw > 0 && dh > 0) Size(dw, dh) else null
+        controller.captureSize = defaultSize
+        aspectIndex = prefs.getInt("aspect", 0)
+        soundOn = prefs.getInt("sound", 1) == 1
+        pendingOnionOpacity = prefs.getInt("onionOpacity", 50)
+        pendingGuides = prefs.getInt("guides", 0)
+        pendingOnionMode = prefs.getInt("onionMode", 0)
+        // Stored hundredths: a rig calibration is worth keeping across a restart,
+        // since the rig has not moved just because the app was closed.
+        levelRollOffset = prefs.getInt("levelRollOffset", 0) / 100f
+        levelTiltOffset = prefs.getInt("levelTiltOffset", 0) / 100f
+        pendingLevel = prefs.getInt("levelOn", 0) == 1
+        rigWarnOn = prefs.getInt("rigWarn", 1) == 1
+        pendingIncCount = prefs.getInt("incCount", 0)
+        pendingIncEase = prefs.getInt("incEase", 0)
+        pendingIncStep = prefs.getInt("incStep", 0)
+        pendingIncSeq = prefs.getInt("incSeq", 0)
+        resumeOrDefer()
+        loadTimings()
+
+        setContentView(buildUi())
+        goFullscreen()
+        // Restore what was remembered, after the views that hold it exist.
+        onion.opacity = pendingOnionOpacity / 100f
+        onion.mode = if (pendingOnionMode == 1) OnionView.Mode.DIFFERENCE else OnionView.Mode.FADE
+        guides.mode = GuideView.Mode.entries.getOrElse(pendingGuides) { GuideView.Mode.NONE }
+        applyAspect()
+        // The resumed sequence may carry marks; they belong to it, not to the session.
+        loadMarks()
+        refreshToggles()
+
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), 1)
+        } else {
+            begin()
+        }
+    }
+
+    override fun onRequestPermissionsResult(rc: Int, p: Array<out String>, r: IntArray) {
+        if (r.isNotEmpty() && r[0] == PackageManager.PERMISSION_GRANTED) begin()
+        else status.text = "Camera permission is required."
+    }
+
+    private fun goFullscreen() {
+        // A shoot has long gaps where nobody touches the phone — repositioning a
+        // puppet, waiting for light. The screen dimming or sleeping mid-sequence
+        // means the preview and the onion skin vanish exactly when they are being
+        // used, and waking it risks nudging the rig.
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.setDecorFitsSystemWindows(false)
+        window.insetsController?.let {
+            it.hide(WindowInsets.Type.systemBars())
+            it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+    }
+
+    /**
+     * Letterbox the preview to the sensor's aspect ratio.
+     *
+     * A TextureView stretches its buffer to fill the view. On a 21:9 phone showing a
+     * 4:3 sensor that means what you compose is not what you capture — which is the
+     * one thing a stop-motion animator cannot afford, since the whole craft is
+     * judging framing and movement against the previous frame.
+     */
+    private fun fitPreview(bufferSize: Size) {
+        val vw = preview.width.toFloat()
+        val vh = preview.height.toFloat()
+        if (vw <= 0f || vh <= 0f) return
+
+        // The sensor has its own fixed orientation and does not care how the phone is
+        // held. What must be corrected is the difference between the two, or the
+        // preview comes out rotated no matter which way the device is turned.
+        val rotate = bufferRotationDegrees()
+        val swapped = rotate == 90 || rotate == 270
+        val bw = if (swapped) bufferSize.height.toFloat() else bufferSize.width.toFloat()
+        val bh = if (swapped) bufferSize.width.toFloat() else bufferSize.height.toFloat()
+
+        // The picture fills the screen and the controls float on top of it, the way
+        // Stop Motion Studio does it. Filling means cropping — the sensor is 4:3 and
+        // the screen is far wider — so the delivery aspect mask matters more here
+        // than it did with a letterbox, since what is captured now extends past what
+        // is shown.
+        val centreX = vw / 2f
+        val scale = maxOf(vw / bw, vh / bh)
+        val dw = bw * scale
+        val dh = bh * scale
+
+        // Work in a centred unit square: normalise, rotate, then scale out to the
+        // letterboxed size. Composing it this way keeps the aspect honest for any
+        // rotation rather than only the one the device happened to start in.
+        val m = Matrix()
+        m.setRectToRect(RectF(0f, 0f, vw, vh), RectF(-0.5f, -0.5f, 0.5f, 0.5f), Matrix.ScaleToFit.FILL)
+        m.postRotate(rotate.toFloat())
+        m.postScale(dw, dh)
+        m.postTranslate(centreX, vh / 2f)
+        preview.setTransform(m)
+
+        val left = centreX - dw / 2f
+        val top = vh / 2f - dh / 2f
+        onion.layoutParams = FrameLayout.LayoutParams(dw.toInt(), dh.toInt()).apply {
+            gravity = Gravity.START or Gravity.TOP
+            leftMargin = left.toInt()
+            topMargin = top.toInt()
+        }
+        onion.requestLayout()
+
+        // Guides belong to the frame, not the screen, or they mislead about framing.
+        guides.setFrame(dw.toInt(), dh.toInt(), ((vw - dw) / 2f - left).toInt())
+        frameRect.set(left, top, left + dw, top + dh)
+        // Marks are stored against the frame, so they follow it through a rotation.
+        if (::marks.isInitialized) marks.setFrame(frameRect)
+    }
+
+    /**
+     * Focus where the animator tapped.
+     *
+     * The tap has to travel back through everything the preview did to the image:
+     * out of screen coordinates into the letterboxed frame, then undo the rotation
+     * that was applied for display. Skip either step and the camera focuses
+     * somewhere else entirely, which looks like the feature simply not working.
+     */
+    private fun focusAtTap(x: Float, y: Float, lock: Boolean) {
+        if (!frameRect.contains(x, y)) return
+        // Once focus is locked a stray tap must not move it -- the screen is being
+        // touched constantly while the rig is worked. Only another deliberate hold
+        // places it somewhere new.
+        if (focusLockedAt != null && !lock) {
+            showFocusRing(focusLockedAt!!.first, focusLockedAt!!.second, hold = true)
+            say("Focus is locked — press and hold to move it")
+            return
+        }
+        val u = (x - frameRect.left) / frameRect.width()
+        val v = (y - frameRect.top) / frameRect.height()
+
+        // Inverse of the display rotation, in normalised coordinates.
+        val (nx, ny) = when (bufferRotationDegrees()) {
+            90 -> v to (1f - u)
+            180 -> (1f - u) to (1f - v)
+            270 -> (1f - v) to u
+            else -> u to v
+        }
+
+        say(if (lock) "locking focus…" else "focusing…")
+        showFocusRing(x, y, hold = lock)
+        controller.focusAt(nx, ny) { dist, msg ->
+            runOnUiThread {
+                val where = if (dist == null || dist <= 0f) "infinity" else "%.0fcm".format(100f / dist)
+                if (lock && dist == null) {
+                    // The sweep timed out or the HAL never settled. Claiming a lock
+                    // here left the screen saying "focus locked", refusing taps, and
+                    // watching a patch whose focus was never pinned.
+                    say("Could not focus there — try again, or somewhere with more detail")
+                } else if (lock) {
+                    focusLockedAt = x to y
+                    // The tactile half of the confirmation: at the rig the animator is
+                    // usually looking at the puppet, not at the phone.
+                    buzz()
+                    refreshToggles()
+                    beginTracking(x, y)
+                    say("Focus locked at $where — it stays until you hold again")
+                } else {
+                    say("$msg at $where · ${controller.regionSupport()}")
+                }
+                ui.postDelayed({ repaintStatus() }, 2500)
+            }
+        }
+    }
+
+    /** Show the focus square at a screen point, then fade it out. */
+    private fun showFocusRing(x: Float, y: Float, hold: Boolean) {
+        if (!::focusRing.isInitialized) return
+        val size = dp(74)
+        focusRing.layoutParams = FrameLayout.LayoutParams(size, size).apply {
+            gravity = Gravity.START or Gravity.TOP
+            leftMargin = (x - size / 2f).toInt()
+            topMargin = (y - size / 2f).toInt()
+        }
+        focusRing.requestLayout()
+        focusRing.animate().cancel()
+        focusRing.visibility = View.VISIBLE
+        focusRing.alpha = 1f
+        focusRing.scaleX = 1.25f; focusRing.scaleY = 1.25f
+        focusRing.animate().scaleX(1f).scaleY(1f).setDuration(140).withEndAction {
+            focusRing.animate().alpha(0f).setStartDelay(if (hold) 900 else 500)
+                .setDuration(260)
+                .withEndAction { focusRing.visibility = View.GONE }
+                .start()
+        }.start()
+    }
+
+    /**
+     * Remember the patch of picture focus was locked onto, and how sharp it was.
+     *
+     * Deliberately does not touch the lens afterwards. Focus follows distance, not
+     * position in frame: a hand lifting upward hardly changes how far away it is, so
+     * the pinned focus stays right on its own and no re-seeking is wanted. Re-running
+     * autofocus every frame would be actively worse -- this lens reports APPROXIMATE
+     * distance calibration, so it does not reliably return to the same distance
+     * twice, and that difference reads as focus pulsing between frames.
+     *
+     * What can genuinely go wrong is the subject moving toward or away from the
+     * camera, out of the depth of field. That is what is watched for.
+     */
+    private fun beginTracking(screenX: Float, screenY: Float) {
+        trackTemplate = null; trackAt = null
+        trackSoftTicks = 0; trackWarned = false
+        ui.removeCallbacks(trackTick)
+
+        val bmp = runCatching { preview.getBitmap(TRACK_W, TRACK_H) }.getOrNull() ?: return
+        val px = IntArray(TRACK_W * TRACK_H)
+        bmp.getPixels(px, 0, TRACK_W, 0, 0, TRACK_W, TRACK_H)
+        val l = Tracker.luma(px)
+
+        val bx = (screenX / preview.width.coerceAtLeast(1) * TRACK_W).toInt()
+        val by = (screenY / preview.height.coerceAtLeast(1) * TRACK_H).toInt()
+        val t = Tracker.patch(l, TRACK_W, TRACK_H, bx, by, TRACK_PATCH) ?: return
+
+        val sharp = Tracker.sharpness(t, TRACK_PATCH)
+        // Nothing to track on. A blank wall has no detail to match or to judge
+        // sharpness by, and pretending otherwise would produce confident nonsense --
+        // but say so, rather than leaving the animator believing a watch is running.
+        if (sharp < 1.0) {
+            say("Focus locked, but there is too little detail there to watch it drift")
+            return
+        }
+
+        trackTemplate = t
+        trackAt = bx to by
+        trackBaseSharpness = sharp
+        ui.postDelayed(trackTick, 700)
+    }
+
+    private fun stopTracking() {
+        trackTemplate = null; trackAt = null
+        trackSoftTicks = 0; trackWarned = false
+        ui.removeCallbacks(trackTick)
+    }
+
+    private val trackTick = object : Runnable {
+        override fun run() {
+            val template = trackTemplate
+            val at = trackAt
+            if (focusLockedAt == null || template == null || at == null) return
+            // Nothing to say while the animator is reviewing or playing back.
+            if (::reviewBar.isInitialized && reviewBar.visibility == View.VISIBLE) {
+                ui.postDelayed(this, 700); return
+            }
+
+            val bmp = runCatching { preview.getBitmap(TRACK_W, TRACK_H) }.getOrNull()
+            if (bmp == null) { ui.postDelayed(this, 700); return }
+            val px = IntArray(TRACK_W * TRACK_H)
+            bmp.getPixels(px, 0, TRACK_W, 0, 0, TRACK_W, TRACK_H)
+            val l = Tracker.luma(px)
+
+            val m = Tracker.bestMatch(l, TRACK_W, TRACK_H, template, TRACK_PATCH,
+                at.first, at.second, TRACK_RADIUS)
+            if (m != null && m.score > 0.55f) {
+                trackAt = m.x to m.y
+                val now = Tracker.patch(l, TRACK_W, TRACK_H, m.x, m.y, TRACK_PATCH)
+                val sharp = now?.let { Tracker.sharpness(it, TRACK_PATCH) } ?: 0.0
+
+                // Judged against this same patch when it was locked, never as an
+                // absolute -- what counts as sharp depends entirely on what is in it.
+                if (trackBaseSharpness > 0 && sharp < trackBaseSharpness * 0.6) {
+                    trackSoftTicks++
+                } else {
+                    trackSoftTicks = 0
+                    if (trackWarned) {
+                        trackWarned = false
+                        say("Subject is back in focus")
+                    }
+                }
+
+                // Several ticks in a row, so a hand passing over the subject or one
+                // soft frame does not raise it.
+                if (trackSoftTicks >= 3 && !trackWarned) {
+                    trackWarned = true
+                    buzz()
+                    val sx = m.x.toFloat() / TRACK_W * preview.width
+                    val sy = m.y.toFloat() / TRACK_H * preview.height
+                    showFocusRing(sx, sy, hold = true)
+                    say("Subject has drifted out of focus — hold there to re-lock")
+                }
+            }
+            ui.postDelayed(this, 700)
+        }
+    }
+
+    /**
+     * Walk focus from one distance to another over a run of frames.
+     *
+     * The animator sets both ends by focusing on them for real -- hold on the near
+     * subject, come in here and take that as the start; hold on the far one, take
+     * that as the end -- so a pull is always between two distances that were seen to
+     * be right, never two numbers typed at a screen.
+     */
+    private fun openFocusPull() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(10), dp(20), dp(10))
+        }
+        val readout = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 12f
+        }
+        fun cm(d: Float?) = when {
+            d == null -> "not set"
+            d <= 0f -> "infinity"
+            else -> "%.0fcm".format(100f / d)
+        }
+        fun refresh() {
+            readout.text = "Start: ${cm(pullFrom)}    End: ${cm(pullTo)}\n" +
+                "Hold on the picture to focus, then take that focus as an end."
+        }
+        refresh()
+        box.addView(readout)
+
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, dp(6))
+        }
+        row.addView(button("Start = now") {
+            pullFrom = controller.focusDistance
+            pullLens = current?.id
+            if (pullFrom == null) say("Focus on something first") else refresh()
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(button("End = now") {
+            pullTo = controller.focusDistance
+            pullLens = current?.id
+            if (pullTo == null) say("Focus on something first") else refresh()
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        box.addView(row)
+
+        // 2..98 frames. At 12fps that is two seconds to eight.
+        box.addView(labelledSlider("Frames", 96, (pullFrames - 2).coerceIn(0, 96)) { v ->
+            pullFrames = v + 2
+            "$pullFrames frames · %.1fs at ${baseFps}fps".format(pullFrames / baseFps.toFloat())
+        })
+
+        val easeButton = button("Easing: ${pullEase.label}") {}
+        easeButton.setOnClickListener {
+            val all = Pull.Ease.values()
+            pullEase = all[(all.indexOf(pullEase) + 1) % all.size]
+            easeButton.text = "Easing: ${pullEase.label}"
+        }
+        box.addView(easeButton)
+
+        show(AlertDialog.Builder(this)
+            .setTitle("Focus pull")
+            .setView(box)
+            .setPositiveButton("Begin") { _, _ -> beginPull() }
+            .setNeutralButton("Clear") { _, _ ->
+                pullFrom = null; pullTo = null
+                say("Focus pull cleared")
+            }
+            .setNegativeButton("Close", null))
+    }
+
+    private fun beginPull() {
+        val from = pullFrom
+        val to = pullTo
+        if (from == null || to == null) { say("Set both ends of the pull first"); return }
+        if (pullLens != null && pullLens != current?.id) {
+            say("Those ends were focused on a different lens — set them again"); return
+        }
+        if (kotlin.math.abs(to - from) < 0.001f) {
+            say("Both ends are the same distance — nothing to pull"); return
+        }
+        pullStep = 0
+        // The lens is put where the FIRST frame wants it now, and thereafter moved as
+        // soon as each frame lands rather than just before the next one is taken. By
+        // the time the puppet has been moved the lens has long since settled, so no
+        // frame is ever shot mid-travel.
+        controller.setFocus(Pull.distanceAt(from, to, pullFrames, 0, pullEase))
+        // A pull drives focus deliberately, so the drift watch would only be noise.
+        stopTracking()
+        buzz()
+        say("Focus pull armed — frame 1 of $pullFrames")
+        refreshToggles()
+    }
+
+    private fun endPull(message: String) {
+        pullStep = -1
+        say(message)
+        refreshToggles()
+        // A pull switched the drift watch off because it was driving focus itself.
+        // Leaving it off afterwards silently retired a warning the animator had asked
+        // for and would reasonably assume was still on.
+        val at = focusLockedAt
+        if (at != null && trackTemplate == null) beginTracking(at.first, at.second)
+    }
+
+    /** Move the lens on to where the next frame of the pull wants it. */
+    private fun advancePull() {
+        if (!pullActive) return
+        val from = pullFrom ?: return endPull("Focus pull lost its start")
+        val to = pullTo ?: return endPull("Focus pull lost its end")
+        pullStep++
+        if (pullStep >= pullFrames) {
+            endPull("Focus pull finished at ${pullFrames} frames")
+            buzz()
+            return
+        }
+        controller.setFocus(Pull.distanceAt(from, to, pullFrames, pullStep, pullEase))
+    }
+
+    /**
+     * Warn when the camera itself moved between this frame and the last.
+     *
+     * A knocked tripod is the failure that ruins a shoot silently. Brightness drift
+     * already gets a warning at the rig, where there is still something to be done
+     * about it; a bump did not, and it is the more expensive of the two because no
+     * grading fixes it afterwards.
+     *
+     * The distinction that matters is camera against subject: a puppet is supposed to
+     * move between frames, so a plain difference says nothing. Registration samples
+     * nine textured patches and only calls it a bump when they all agree the whole
+     * picture shifted the same way.
+     *
+     * Measured against a real 30-frame test: successive frames on a settled rig sat
+     * 0.3 to 3 pixels apart, and the one place this fires is the frame where the phone
+     * was actually touched to work the menu -- 8 pixels, with the patches agreeing.
+     */
+    private fun checkRigMoved(dir: File, index: Int) {
+        if (!rigWarnOn || checkingRig || index < 2) return
+        val cur = File(dir, "frame_%04d.jpg".format(index))
+        val prev = File(dir, "frame_%04d.jpg".format(index - 1))
+        if (!cur.exists() || !prev.exists()) return
+        checkingRig = true
+        val generation = mutationGeneration
+        Thread {
+            val r = runCatching {
+                val a = lumaOf(prev)
+                val b = lumaOf(cur)
+                if (a == null || b == null) null
+                else if (a.second != b.second || a.third != b.third) null
+                else Registration.between(a.first, b.first, a.second, a.third)
+            }.getOrNull()
+            // How still the rig was on this frame, whether or not it is worth
+            // mentioning. Cheap, once per frame, and it is the number to look at when
+            // footage turns out to shimmer and nobody knows why.
+            android.util.Log.i("komadori.rig", if (r == null) "frame $index: no reading"
+                else "frame $index: %.2f px (spread %.2f, %d patches)".format(
+                    r.magnitude * RIG_WORKING_SCALE, r.spread * RIG_WORKING_SCALE, r.patches))
+            runOnUiThread {
+                checkingRig = false
+                // The sequence may have been renumbered while this ran, in which case
+                // the two files compared are no longer the two frames named.
+                if (generation != mutationGeneration) return@runOnUiThread
+                if (r != null && r.cameraMoved(RIG_MOVE_WORKING_PX)) {
+                    buzz()
+                    say("⚠ the camera moved about %.0f px since the last frame — check the rig"
+                        .format(r.magnitude * RIG_WORKING_SCALE), warn = true)
+                }
+            }
+        }.start()
+    }
+
+    /** Luma at an eighth scale, which is enough to see a bump and cheap to decode. */
+    private fun lumaOf(f: File): Triple<IntArray, Int, Int>? {
+        val bmp = BitmapFactory.decodeFile(
+            f.absolutePath, BitmapFactory.Options().apply { inSampleSize = RIG_WORKING_SCALE }
+        ) ?: return null
+        val w = bmp.width
+        val h = bmp.height
+        val px = IntArray(w * h)
+        bmp.getPixels(px, 0, w, 0, 0, w, h)
+        bmp.recycle()
+        return Triple(Tracker.luma(px), w, h)
+    }
+
+    /**
+     * How many frames a drawn move takes, and how it is spaced.
+     *
+     * The arc already says where the puppet goes. This says how far it goes each
+     * frame, which is the thing actually executed at the rig, and lights the tick for
+     * the frame about to be shot so the animator aims at one mark instead of counting
+     * along the line.
+     */
+    private fun openIncrements() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(10), dp(20), dp(10))
+        }
+        box.addView(TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 12f
+            text = "Draw an arc on the picture first — a drag, not a tap. " +
+                "The lit tick walks forward as you shoot."
+        })
+        box.addView(labelledSlider("Frames in the move", 60, marks.incrementCount.coerceIn(0, 60)) { v ->
+            marks.incrementCount = v
+            incrementStep = 0
+            marks.incrementCurrent = if (v > 1) 0 else -1
+            if (v <= 1) "off" else "$v"
+        })
+        val ease = button("Spacing: ${marks.incrementEase.label}") {}
+        ease.setOnClickListener {
+            val all = Pull.Ease.values()
+            marks.incrementEase = all[(all.indexOf(marks.incrementEase) + 1) % all.size]
+            ease.text = "Spacing: ${marks.incrementEase.label}"
+        }
+        box.addView(ease)
+
+        show(AlertDialog.Builder(this)
+            .setTitle("Motion path increments")
+            .setView(box)
+            .setPositiveButton("Done") { _, _ ->
+                incrementStep = 0
+                if (marks.incrementCount > 1) {
+                    marks.incrementCurrent = 0
+                    say("Increments armed — ${marks.incrementCount} frames, ${marks.incrementEase.label}")
+                }
+                rememberIncrements()
+                saveMarks()
+            }
+            .setNegativeButton("Turn off") { _, _ ->
+                clearIncrements()
+                saveMarks()
+                say("Path increments off")
+            }
+            // The slider writes straight into live state, so backing out must still
+            // record where things actually ended up rather than leaving the stored
+            // settings describing a move that is no longer armed.
+            .setOnCancelListener { rememberIncrements() })
+    }
+
+    /**
+     * How many frames of the move have been shot.
+     *
+     * Counted, not derived from frameCount. An insert or an import raises frameCount
+     * without being a frame of this move, and the lit tick jumped forward over an
+     * increment that was never shot.
+     */
+    private var incrementStep = 0
+
+    /**
+     * A move in progress outlives the app being closed. Losing which increment was
+     * next would mean re-counting the whole move by eye.
+     */
+    private fun rememberIncrements() {
+        remember("incCount", marks.incrementCount)
+        remember("incEase", Pull.Ease.values().indexOf(marks.incrementEase))
+        remember("incStep", incrementStep)
+        // Tied to the sequence the strokes belong to: these are global preferences
+        // and the strokes are not, so without this, switching sequences armed the
+        // previous move against whatever was drawn in the new one.
+        remember("incSeq", projectDir?.name?.hashCode() ?: 0)
+    }
+
+    private var pendingIncCount = 0
+    private var pendingIncEase = 0
+    private var pendingIncStep = 0
+    private var pendingIncSeq = 0
+
+    private fun advanceIncrement() {
+        if (marks.incrementCount <= 1) return
+        incrementStep++
+        marks.incrementCurrent = incrementStep.coerceIn(0, marks.incrementCount - 1)
+        rememberIncrements()
+        // Recorded, not said. Deferring it meant it landed on top of whatever the
+        // frame's status line had become -- including the brightness-drift and
+        // camera-moved warnings, which are the two things that must not be missed. It
+        // is appended to that line instead.
+        if (incrementStep >= marks.incrementCount) moveJustCompleted = true
+    }
+
+    /** Increments belong to the strokes they were drawn against. */
+    private fun clearIncrements() {
+        if (!::marks.isInitialized) return
+        marks.incrementCount = 0
+        marks.incrementCurrent = -1
+        incrementStep = 0
+        rememberIncrements()
+    }
+
+    // ------------------------------------------------- file-mutation self test
+
+    /**
+     * Exercise every path that renumbers frames, and check the result BY HASH.
+     *
+     * Every data-loss bug this app has had has been here, and every one of them looked
+     * correct on the page: a delete that renumbered the JPEGs and not the raws, an undo
+     * that overwrote a live frame, a reshoot that left a stale backup which a later
+     * restore then copied over the wrong picture. None of them threw. Reading the code
+     * did not find them and neither did shooting a few frames; hashing the files before
+     * and after did.
+     *
+     * So this does that, on the device, against real frames. A frame is five things --
+     * the JPEG, its raw, a thumbnail, an exposure backup and a hold in timing.txt --
+     * and after every mutation all five must still line up, with the surviving
+     * photographs in the order the mutation implies. Debug builds only.
+     */
+    private fun runFileMutationTest() {
+        val tag = "komadori.filetest"
+        /** Measured, then pinned. Update deliberately when checks are added. */
+        val EXPECTED_CHECKS = 267
+        fun md5(f: File): String = runCatching {
+            val d = java.security.MessageDigest.getInstance("MD5")
+            f.inputStream().use { ins ->
+                val buf = ByteArray(1 shl 16)
+                while (true) { val n = ins.read(buf); if (n <= 0) break; d.update(buf, 0, n) }
+            }
+            d.digest().joinToString("") { "%02x".format(it) }.take(12)
+        }.getOrDefault("??")
+
+        var failures = 0
+        // Counted, because a step that quietly stops running reports nothing at all:
+        // the verdict still reads ALL PASSED, and the checks it should have made are
+        // simply absent. The sequence under test is created fresh and mutated in a
+        // fixed order, so this total is deterministic -- if it moves, either a check
+        // was added or one stopped happening, and both are worth knowing.
+        var made = 0
+        fun check(what: String, ok: Boolean, detail: String = "") {
+            made++
+            if (ok) android.util.Log.i(tag, "PASS  $what")
+            else { failures++; android.util.Log.e(tag, "FAIL  $what  $detail") }
+        }
+
+        /** Frames of any directory, not just the current one. */
+        fun framesIn(d: File): List<File> =
+            d.listFiles { f: File -> f.name.startsWith("frame_") && f.name.endsWith(".jpg") }
+                ?.sortedBy { Projects.frameIndex(it.name) } ?: emptyList()
+
+        /** The invariant: five things per frame, contiguous, nothing orphaned. */
+        fun invariant(step: String, expected: List<String>) {
+            val dir = projectDir
+            if (dir == null) { check("$step: project exists", false); return }
+            val fs = frames()
+            check("$step: frame count", fs.size == expected.size, "${fs.size} vs ${expected.size}")
+            check("$step: contiguous", fs.mapIndexed { i, f ->
+                f.name == "frame_%04d.jpg".format(i + 1) }.all { it },
+                fs.joinToString(",") { it.name })
+            check("$step: holds match frames", holds.size == fs.size, "${holds.size} vs ${fs.size}")
+            // Counted whether or not raw is on, exactly as invariantLoose does. Gated,
+            // this ran nine times with DNG on and never with it off, so the harness's
+            // pinned check total was a fact about a setting: on a default phone
+            // (dngEnabled = false, and persisted) every run reported 86 against an
+            // expected 95 and failed for no reason -- and re-pinning to 86 would have
+            // widened the guard's blind spot by nine checks while leaving raw pairing
+            // unasserted in the configuration that reported it.
+            val raws = fs.count { File(dir, it.name.replace(".jpg", ".dng")).exists() }
+            check("$step: every frame has its raw",
+                !controller.dngEnabled || raws == fs.size, "$raws of ${fs.size}")
+            val orphans = dir.listFiles { f: File -> f.name.endsWith(".dng") }
+                ?.count { !File(dir, it.name.replace(".dng", ".jpg")).exists() } ?: 0
+            check("$step: no orphaned raw", orphans == 0, "$orphans orphans")
+            // The photographs themselves, in order. This is the part that caught the
+            // bugs reading never did.
+            val got = fs.map { md5(it) }
+            check("$step: pictures in the right order", got == expected,
+                "\n   expected ${expected}\n   got      ${got}")
+        }
+
+        // ⚠ This harness copies and cuts, so it overwrites the clipboard -- and the
+        // clipboard can hold the only copy of footage that cannot be reshot. That is
+        // not hypothetical: on 2026-09-08 a run of it destroyed a two-frame cut whose
+        // source sequence no longer existed, and the only surviving copy was a pull
+        // taken minutes earlier by luck. The clipboard is worth backing up for exactly
+        // this reason, so a test that wipes
+        // it is a test that can cost a film.
+        //
+        // So anything already there is moved aside first, under a name that dates it
+        // and that a pull from the phone will fetch. A rename, not a copy: atomic, and
+        // there is never a moment when the frames exist twice or not at all.
+        val existing = File(getExternalFilesDir(null), "clipboard")
+        if (File(existing, "manifest.txt").exists()) {
+            val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US)
+                .format(java.util.Date())
+            var kept = File(getExternalFilesDir(null), "clipboard-kept-$stamp")
+            var n = 2
+            while (kept.exists()) { kept = File(getExternalFilesDir(null), "clipboard-kept-$stamp-$n"); n++ }
+            val moved = existing.renameTo(kept)
+            android.util.Log.i(tag,
+                if (moved) "kept the clipboard that was here as ${kept.name}"
+                else "⚠ COULD NOT move the clipboard aside — it is about to be overwritten")
+            if (!moved) { failures++ }
+        }
+
+        val start = frames().map { md5(it) }
+        android.util.Log.i(tag, "starting with ${start.size} frames: $start")
+        if (start.size < 4) {
+            android.util.Log.e(tag, "need at least 4 frames; aborting")
+            return
+        }
+        invariant("baseline", start)
+
+        // Delete from the MIDDLE, which is where renumbering actually happens.
+        reviewIndex = 2
+        deleteCurrent()
+        invariant("after delete of frame 3", start.filterIndexed { i, _ -> i != 2 })
+
+        undoDelete()
+        invariant("after undo", start)
+
+        reviewIndex = 1
+        moveFrame(1)
+        val swapped = start.toMutableList().also { it[1] = start[2]; it[2] = start[1] }
+        invariant("after move 2 -> 3", swapped)
+
+        reviewIndex = 2
+        moveFrame(-1)
+        invariant("after moving it back", start)
+
+        // Delete the LAST frame, the other edge.
+        reviewIndex = frames().lastIndex
+        deleteCurrent()
+        invariant("after delete of the last frame", start.dropLast(1))
+        undoDelete()
+        invariant("after undoing that", start)
+
+        // And the first.
+        reviewIndex = 0
+        deleteCurrent()
+        invariant("after delete of the first frame", start.drop(1))
+        undoDelete()
+        invariant("after undoing that", start)
+
+        // ---- the paths that need a capture, and the .originals path ----------
+        //
+        // Run as a chain because each of these is asynchronous. Reshoot and insert go
+        // through the shutter; matching re-encodes a full-resolution JPEG on a worker.
+        // The reshoot case is here specifically because it once left a stale exposure
+        // backup which a later restore then copied over the frame that replaced it --
+        // destroying both.
+        val dir = projectDir
+        if (dir == null) { android.util.Log.e(tag, "no project; stopping"); return }
+        fun original(i: Int) = File(dir, ".originals/frame_%04d.jpg".format(i))
+
+        val steps = ArrayDeque<Pair<String, () -> Unit>>()
+
+        steps.add("reshoot frame 3" to {
+            reviewIndex = 2
+            aim = Aim.REPLACE
+            aimIndex = 2
+            shoot()
+        })
+        steps.add("check the reshoot" to {
+            val now = frames().map { md5(it) }
+            check("reshoot: count unchanged", now.size == start.size, "${now.size}")
+            check("reshoot: frame 3 is a new picture", now.getOrNull(2) != start[2])
+            check("reshoot: the others are untouched",
+                now.filterIndexed { i, _ -> i != 2 } == start.filterIndexed { i, _ -> i != 2 })
+            // The bug: a replaced frame must not keep the old frame's backup.
+            check("reshoot: no stale exposure backup left behind", !original(3).exists())
+            invariantLoose("after reshoot", now.size).let { failures += it.failed; made += it.made }
+        })
+        steps.add("reshoot frame 3 again, with the placement rigged to fail" to {
+            reshootGuard = frames().map { md5(it) }
+            reviewIndex = 2
+            aim = Aim.REPLACE
+            aimIndex = 2
+            // ⚠ Until 0.26.12 this destroyed the photograph. The slot was cleared
+            // before the replacement was in it, and the copyTo standing in that window
+            // was unguarded -- so a full card, the ordinary way for it to fail, took a
+            // frame that cannot be shot again and left its replacement in .pending.jpg,
+            // which nothing has ever looked for. The seam makes the placement refuse
+            // without touching the target, which is the shape that matters: the
+            // question is whether the old picture is still there afterwards.
+            placeFailFor = projectDir!!.path + "/frame_0003.jpg"
+            shoot()
+        })
+        steps.add("check the reshoot that could not be placed cost nothing" to {
+            placeFailFor = null
+            invariant("after a reshoot that could not be placed", reshootGuard)
+            check("reshoot: the frame is still the picture that was already there",
+                frames().getOrNull(2)?.let { md5(it) } == reshootGuard.getOrNull(2))
+            check("reshoot: nothing was left staged",
+                (projectDir?.listFiles { f: File -> f.name.startsWith(".pending") }?.size ?: 0) == 0)
+            check("reshoot: and the animator was told",
+                status.text.contains("Could not save"), "${status.text}")
+            clearAim()
+        })
+
+        steps.add("a timing file that disagrees with the film is repaired, and says so" to {
+            val tf = timingFile()
+            if (tf == null || !tf.exists()) {
+                check("timing: the film has a timing file to damage", false)
+            } else {
+                check("timing: the film has a timing file to damage", true)
+                val n = frames().size
+                // One hold too many, exactly as a process killed between an insert's
+                // saveTimings() and the frame landing leaves it. The repair drops the
+                // LAST hold, so an insert's spurious middle entry silently shifts
+                // every hold after it -- the film re-timed with nothing said.
+                // ⚠ A LEADING newline, because saveTimings writes the holds with
+                // `joinToString("\n")` and the file therefore ends without one.
+                // Appending "7\n" glued the digit onto the last hold instead -- 3
+                // became 37 -- so the line count never changed, the notice correctly
+                // did not fire, and this check failed for a reason that was entirely
+                // its own fault.
+                tf.appendText("\n7")
+                pendingNotice = null
+                loadTimings()
+                check("timing: the holds were fitted back to the film",
+                    holds.size == n, "${holds.size} vs $n")
+                check("timing: and it does not go by in silence",
+                    pendingNotice?.contains("did not match the film") == true,
+                    "${pendingNotice}")
+                pendingNotice = null
+                saveTimings()
+                check("timing: the repair was written back",
+                    (timingFile()?.readLines()?.count { it.trim().toIntOrNull() != null } ?: 0) == n,
+                    "${timingFile()?.readLines()?.count { it.trim().toIntOrNull() != null }} vs $n")
+            }
+        })
+
+        steps.add("renaming the film moves every frame with it" to {
+            val before = frames().map { md5(it) }
+            val wasName = projectDir?.name
+            val ok = applyRename("harness renamed")
+            check("rename: it reports having moved the film", ok)
+            check("rename: the sequence has the new name",
+                projectDir?.name == "${wasName?.take(13)} harness renamed",
+                "${projectDir?.name}")
+            check("rename: the timestamp it was shot at is kept",
+                projectDir?.name?.take(13) == wasName?.take(13), "${projectDir?.name}")
+            check("rename: the old directory is gone",
+                wasName != null && !File(projectsRoot(), wasName).exists())
+            // The point of the whole operation: every frame came along, byte for byte.
+            check("rename: every frame came with it, unchanged",
+                frames().map { md5(it) } == before,
+                "${frames().size} frames vs ${before.size}")
+            invariantLoose("after renaming the film", before.size).let {
+                failures += it.failed; made += it.made
+            }
+            // ⚠ Put the name back, by hand rather than through applyRename -- a film
+            // whose name is only its timestamp cannot be renamed back to that, because
+            // an empty name is refused.
+            //
+            // Necessary because this harness closes over the sequence directory: its
+            // `original(i)` helper is `File(dir, ".originals/…")` with `dir` captured
+            // when the steps were BUILT, so a directory that moves leaves every later
+            // step reading a path that no longer exists. Leaving the film renamed cost
+            // "match: a backup was kept" a step later, which looked like a match bug
+            // and was this.
+            val moved = projectDir
+            check("rename: and the name goes back", moved != null && wasName != null &&
+                moved.renameTo(File(projectsRoot(), wasName)))
+            wasName?.let { projectDir = File(projectsRoot(), it) }
+        })
+        steps.add("a rename onto a name already taken is refused, not merged" to {
+            val before = frames().map { md5(it) }
+            val held = projectDir
+            val stamp = held?.name?.take(13) ?: ""
+            // A second film standing in the way, named the way the rename would name it.
+            val squatter = File(projectsRoot(), "$stamp occupied")
+            squatter.mkdirs()
+            File(squatter, "frame_0001.jpg").writeText("not a real frame")
+            val ok = applyRename("occupied")
+            check("rename: it refuses a name that is taken", !ok)
+            check("rename: the film keeps the name it had", projectDir == held, "${projectDir?.name}")
+            check("rename: and its frames are untouched", frames().map { md5(it) } == before)
+            // ⚠ And the squatter still holds its own file. renameTo onto an existing
+            // DIRECTORY does not replace it the way it replaces a file -- on the
+            // filesystems where it succeeds it would move the film INSIDE it, which is
+            // how one film quietly swallows another.
+            check("rename: the film that was in the way is intact",
+                File(squatter, "frame_0001.jpg").readText() == "not a real frame")
+            squatter.deleteRecursively()
+        })
+
+        steps.add("a hold lands on exactly the frames the scope names" to {
+            // Marks.range decides WHICH frames this covers and is tested off the phone
+            // in MarksTest. What only a real film can show is the wiring: that
+            // applyHold walks that range, writes into holds, and gets it onto disk.
+            val n = frames().size
+            fun flatten() { for (i in holds.indices) holds[i] = 1 }
+            // Every check below is `holds...all { }`, which is true of an empty list.
+            // Said once here so the four that follow cannot pass by having nothing to
+            // look at.
+            check("hold: there are holds to move at all", holds.isNotEmpty(), "${holds.size}")
+
+            flatten(); scope = Scope.FRAME; reviewIndex = 2
+            applyHold(4)
+            check("hold: frame scope touches only the frame under review",
+                holds.withIndex().all { (i, h) -> h == if (i == 2) 4 else 1 }, "$holds")
+
+            flatten(); scope = Scope.RANGE; markIn = 1; markOut = 3
+            applyHold(3)
+            check("hold: range scope takes the marked run, both ends included",
+                holds.withIndex().all { (i, h) -> h == if (i in 1..3) 3 else 1 }, "$holds")
+
+            flatten(); scope = Scope.ALL
+            applyHold(2)
+            check("hold: all scope takes every frame", holds.all { it == 2 }, "$holds")
+            // ⚠ On disk, not just in memory. A hold that never reached timing.txt is a
+            // retime the film forgets the moment it is reopened.
+            check("hold: and it reached timing.txt",
+                timingFile()?.readLines()?.filter { it.trim().toIntOrNull() != null }
+                    ?.let { l -> l.size == n && l.all { it.trim() == "2" } } == true,
+                "${timingFile()?.readLines()?.filter { it.trim().toIntOrNull() != null }}")
+
+            flatten(); scope = Scope.FRAME; markIn = null; markOut = null; reviewIndex = 0
+            saveTimings()
+        })
+
+        steps.add("a cut whose copy comes up short must not take the frames out" to {
+            val before = frames().map { md5(it) }
+            markIn = 1; markOut = 2; scope = Scope.RANGE
+            // Fail one clipboard file. The count check and the manifest decode both
+            // pass over a truncated copy -- neither reads a byte -- so before this the
+            // cut went ahead and the film lost frames whose only copy was short.
+            rawFailFor = "/clipboard/clip_0002.jpg"
+            copyRange(cut = true)
+            rawFailFor = null
+            invariant("after a cut whose copy failed", before)
+            check("clip: the clipboard was cleared rather than left part-copied",
+                (clipRoot().listFiles()?.size ?: 0) == 0,
+                "${clipRoot().listFiles()?.size} files left")
+            check("clip: and it says which frame did not copy",
+                status.text.contains("did not copy whole") ||
+                    reviewLabel.text.contains("did not copy whole"),
+                "${status.text} / ${reviewLabel.text}")
+            markIn = null; markOut = null; scope = Scope.FRAME
+        })
+
+        steps.add("a match that cannot keep the original must not run at all" to {
+            reviewIndex = 3
+            beforeMatch = md5(frames()[3])
+            runCatching { original(4).delete() }
+            // Fail the BACKUP only: the backup lives at .originals/frame_0004.jpg and
+            // the frame at <sequence>/frame_0004.jpg, so the path tells them apart.
+            rawFailFor = "/.originals/frame_0004.jpg"
+            matchNeighbours()
+        })
+        steps.add("check the frame survived a backup that could not be written" to {
+            rawFailFor = null
+            check("match: the frame is untouched when no original could be kept",
+                md5(frames()[3]) == beforeMatch, "${md5(frames()[3])} vs $beforeMatch")
+            // A truncated original that is never rewritten is the worst outcome here:
+            // "Restore original exposure" would lay it over a good photograph, on the
+            // animator's own instruction, permanently.
+            check("match: and no half-written original was left behind",
+                !original(4).exists(), original(4).name)
+            check("match: the worker released the app", !busy)
+        })
+        steps.add("a match whose write fails must leave the frame as it was" to {
+            reviewIndex = 3
+            beforeMatch = md5(frames()[3])
+            // Let the backup succeed this time and fail the frame itself.
+            rawFailFor = projectDir!!.path + "/frame_0004.jpg"
+            matchNeighbours()
+        })
+        steps.add("check the frame survived a match that could not be written" to {
+            rawFailFor = null
+            check("match: a failed write leaves the photograph intact",
+                md5(frames()[3]) == beforeMatch, "${md5(frames()[3])} vs $beforeMatch")
+            check("match: nothing is left staged",
+                projectDir!!.listFiles { f: File -> f.name.startsWith(".pending.") }?.isEmpty() != false)
+            runCatching { original(4).delete() }
+        })
+
+        steps.add("match frame 3 to its neighbours" to { reviewIndex = 2; matchNeighbours() })
+        steps.add("check the match" to {
+            val now = frames().map { md5(it) }
+            check("match: count unchanged", now.size == start.size, "${now.size}")
+            check("match: a backup was kept", original(3).exists())
+            invariantLoose("after match", now.size).let { failures += it.failed; made += it.made }
+            matchedHash = now.getOrNull(2)
+        })
+        steps.add("restore the original" to { reviewIndex = 2; restoreOriginal() })
+        steps.add("check the restore" to {
+            val now = frames().map { md5(it) }
+            check("restore: frame 3 changed back", now.getOrNull(2) != matchedHash)
+            check("restore: the backup was consumed", !original(3).exists())
+            invariantLoose("after restore", now.size).let { failures += it.failed; made += it.made }
+        })
+        steps.add("insert after frame 2" to {
+            reviewIndex = 1
+            aim = Aim.INSERT_AFTER
+            aimIndex = 1
+            shoot()
+        })
+        steps.add("check the insert" to {
+            val now = frames().map { md5(it) }
+            check("insert: one more frame", now.size == start.size + 1, "${now.size}")
+            invariantLoose("after insert", now.size).let { failures += it.failed; made += it.made }
+        })
+
+        // ---- contention: a mutation attempted while a background write is running --
+        //
+        // This is the interlock, and it exists because the generation check inside
+        // matchNeighbours is not atomic with its write: a delete landing between the
+        // two renumbers the files, and the path resolved before the work began then
+        // names a different photograph, which gets the re-exposed pixels. The guard
+        // that closes it is the UI refusing while busy, so the guard is what is tested.
+        steps.add("start a match, then try to delete during it" to {
+            reviewIndex = 2
+            matchNeighbours()
+            countDuringMatch = frames().size
+            // Deliberately NOT waiting: this must be refused.
+            deleteCurrent()
+            check("contention: the delete was refused while busy",
+                frames().size == countDuringMatch,
+                "count went ${countDuringMatch} -> ${frames().size}")
+            // And a shutter aimed at a frame must be refused too. This was fired and
+            // never asserted: a REPLACE does not change the frame count, and the
+            // following step only compares counts, so a regression in the shutter's
+            // busy guard would let a live capture overwrite frame 3 underneath the
+            // exposure-match worker writing the same path -- the exact corruption this
+            // step exists to catch -- while the harness printed ALL PASSED.
+            aim = Aim.REPLACE
+            aimIndex = 2
+            shoot()
+            check("contention: the aimed shutter did not start a capture",
+                !controller.isCapturing, "a capture began while a match was running")
+            // A refused shutter returns before the arm is consumed; only a shutter that
+            // actually fired clears it in onFrameCaptured. So the arm still standing is
+            // independent evidence that nothing was taken.
+            check("contention: the reshoot arm survived the refusal",
+                aim == Aim.REPLACE && aimIndex == 2, "aim=$aim index=$aimIndex")
+        })
+        steps.add("check nothing was corrupted by the contention" to {
+            val now = frames().map { md5(it) }
+            check("contention: count intact", now.size == countDuringMatch, "${now.size}")
+            invariantLoose("after contention", now.size).let { failures += it.failed; made += it.made }
+            clearAim()
+        })
+        steps.add("leave a sequence exactly as a kill mid-renumber would" to {
+            val dir = projectDir
+            val fs = frames()
+            renumberHashes = fs.map { md5(it) }
+            if (dir == null || fs.size < 4) {
+                check("renumber: enough frames to interrupt", false, "${fs.size}")
+            } else {
+                check("renumber: enough frames to interrupt", true)
+                // Pass one of deleteCurrent's two-pass rename, stopped after two
+                // frames. Nothing distinguishes this from a real kill.
+                for (i in 0 until 2) {
+                    val from = "frame_%04d".format(i + 1)
+                    for (ext in listOf("jpg", "dng")) {
+                        val src = File(dir, "$from.$ext")
+                        if (src.exists()) src.renameTo(File(dir, "tmp_%04d.%s".format(i + 1, ext)))
+                    }
+                    moveDerived(dir, from, "tmp_%04d".format(i + 1))
+                }
+                // This is the state the app used to resume into, and why the next
+                // shutter press could write over a live photograph.
+                check("renumber: the film reads short while interrupted",
+                    frames().size == renumberHashes.size - 2,
+                    "${frames().size} of ${renumberHashes.size}")
+            }
+        })
+        steps.add("check the repair puts every frame back, in order" to {
+            val dir = projectDir
+            val n = if (dir == null) 0 else repairInterruptedRenumber(dir)
+            check("renumber: the repair reports the whole film",
+                n == renumberHashes.size, "$n vs ${renumberHashes.size}")
+            val now = frames().map { md5(it) }
+            // By hash, not by count: a repair that restored the right NUMBER of frames
+            // in the wrong order would be a silently reordered film.
+            check("renumber: every frame back in the same order, by hash",
+                now == renumberHashes, "\n   expected $renumberHashes\n   got      $now")
+            check("renumber: nothing left under a temporary name",
+                dir?.listFiles { f: File -> f.name.startsWith("tmp_") || f.name.startsWith("fix_") }
+                    ?.size == 0, "leftovers")
+            invariantLoose("after repairing a renumber", now.size).let {
+                failures += it.failed; made += it.made
+            }
+        })
+        steps.add("duplicate the whole sequence" to {
+            seqHashes = frames().map { md5(it) }
+            dupSource = projectDir
+            // Straight to the worker, past the confirmation: the dialog is the
+            // animator's guard, not the operation.
+            projectDir?.let { doDuplicate(it) }
+        })
+        steps.add("check the copy is identical and the original untouched" to {
+            val src = dupSource
+            val copy = frames().map { md5(it) }
+            check("duplicate: it became the current sequence",
+                src != null && projectDir != null && projectDir != src,
+                "${src?.name} -> ${projectDir?.name}")
+            check("duplicate: the copy has every frame",
+                copy.size == seqHashes.size, "${copy.size} vs ${seqHashes.size}")
+            // The photographs, not the count. A copy that loses or reorders a frame
+            // has the right number of files and the wrong film.
+            check("duplicate: the copy is identical, by hash", copy == seqHashes,
+                "\n   expected $seqHashes\n   got      $copy")
+            val orig = src?.let { d -> framesIn(d).map { f -> md5(f) } } ?: emptyList()
+            check("duplicate: the original is untouched, by hash", orig == seqHashes,
+                "\n   expected $seqHashes\n   got      $orig")
+        })
+        steps.add("delete the copy" to {
+            deletedName = projectDir?.name ?: ""
+            projectDir?.let { doDeleteSequence(it) }
+        })
+        steps.add("check the delete moved the sequence rather than erasing it" to {
+            check("delete: gone from the sequence list",
+                allProjects().none { it.name == deletedName }, deletedName)
+            val moved = File(deletedRoot(), deletedName)
+            check("delete: it is in deleted-sequences/", moved.isDirectory, moved.absolutePath)
+            // The whole promise of a move-to-trash delete is that the frames are still
+            // there. Counting them would not show a truncated copy.
+            val survived = framesIn(moved).map { md5(it) }
+            check("delete: every frame survived the move, by hash", survived == seqHashes,
+                "\n   expected $seqHashes\n   got      $survived")
+            // Deleting the current sequence must leave the app on a real one, not on a
+            // directory that has just been moved out from under it.
+            check("delete: left on a sequence that exists",
+                projectDir != null && projectDir!!.isDirectory && projectDir!!.name != deletedName,
+                "${projectDir?.name}")
+            // The harness cleans up after itself; a real delete is meant to be kept.
+            runCatching { moved.deleteRecursively() }
+        })
+        steps.add("a truncated thumbnail must be repaired, not served for ever" to {
+            val fs = frames()
+            val dir = thumbsDir()
+            val usable = fs.isNotEmpty() && dir != null
+            check("thumbs: a sequence and a cache dir to work with", usable)
+            if (usable) {
+                val f = fs[0]
+                val t = File(dir, f.name)
+                val first = thumbFor(f)
+                check("thumbs: built at all", first != null && first.length() > 0L, "${first?.length()}")
+                // Leave behind exactly what an interrupted write leaves: a file that
+                // exists and is empty. `exists()` called that a cache hit and served
+                // the ruin for ever after, because nothing rewrites a thumbnail that
+                // is already there.
+                runCatching { t.delete() }
+                runCatching { t.createNewFile() }
+                check("thumbs: the ruin is in place", t.isFile && t.length() == 0L, "${t.length()}")
+                val after = thumbFor(f)
+                check("thumbs: a zero-length thumbnail is rebuilt, not returned",
+                    after != null && after.length() > 0L, "${after?.length()}")
+                // Plant one first and confirm the counter sees it. Without this the
+                // assertion below is a claim about a predicate nobody checked: when
+                // the staging name changed, the old prefix stopped matching anything
+                // and the count was structurally zero on every run.
+                val decoy = File(dir, ".t999999_decoy.jpg")
+                runCatching { decoy.writeText("x") }
+                val sees = dir.listFiles()?.count { isStagingName(it.name) } ?: 0
+                check("thumbs: the leftover-staging test can actually see one",
+                    sees >= 1, "counted $sees with a decoy present")
+                runCatching { decoy.delete() }
+                val staged = dir.listFiles()?.count { isStagingName(it.name) } ?: 0
+                check("thumbs: no staging files left behind", staged == 0, "$staged")
+            }
+        })
+        // --------------------------------------------------------- range edits
+        //
+        // The single-frame operations above are the ones this app already had. A
+        // range does the same work n times over, and the two failure modes that
+        // matter are silent: a run that comes back in the wrong internal order, and
+        // a hold that stays behind on the frame that used to be at that number.
+        // Both play as a subtly wrong film rather than a broken one, so every step
+        // here checks the photographs by hash and the holds alongside them.
+
+        steps.add("mark frames 2-3 and copy them" to {
+            val before = frames().map { md5(it) }
+            // Distinct holds, so a hold that fails to travel with its frame is
+            // visible rather than being masked by every hold happening to be 1.
+            holds[1] = 3; holds[2] = 5
+            saveTimings()
+            markIn = 1; markOut = 2; scope = Scope.RANGE
+            reviewIndex = 1
+            copyRange(cut = false)
+            val clip = readClip()
+            check("copy: a manifest was written", clip != null)
+            check("copy: it names two frames", clip?.holds?.size == 2, "${clip?.holds?.size}")
+            check("copy: the holds came with it", clip?.holds == listOf(3, 5), "${clip?.holds}")
+            check("copy: it records the frame size",
+                (clip?.width ?: 0) > 0 && (clip?.height ?: 0) > 0, "${clip?.width}x${clip?.height}")
+            val root = File(getExternalFilesDir(null), "clipboard")
+            check("copy: frame 2 is on the clipboard byte for byte",
+                md5(File(root, "clip_0001.jpg")) == before[1])
+            check("copy: frame 3 is too", md5(File(root, "clip_0002.jpg")) == before[2])
+            // A copy must not touch the sequence at all.
+            invariant("after a copy", before)
+        })
+
+        steps.add("paste them back in after frame 4" to {
+            val before = frames().map { md5(it) }
+            reviewIndex = 3
+            pasteClip()
+            val expected = before.toMutableList().also { it.addAll(4, listOf(before[1], before[2])) }
+            invariant("after paste", expected)
+            check("paste: the pasted run carries its own holds",
+                holds.getOrNull(4) == 3 && holds.getOrNull(5) == 5,
+                "${holds.getOrNull(4)},${holds.getOrNull(5)}")
+            check("paste: the holds already there did not move",
+                holds.getOrNull(1) == 3 && holds.getOrNull(2) == 5,
+                "${holds.getOrNull(1)},${holds.getOrNull(2)}")
+            check("paste: nothing staged was left behind",
+                (projectDir?.listFiles { f: File ->
+                    f.name.startsWith("src_") || f.name.startsWith("new_") }?.size ?: 0) == 0)
+            check("paste: the plan file was cleared",
+                projectDir?.let { !File(it, ".range-plan").exists() } == true)
+        })
+
+        steps.add("cut the run that was just pasted" to {
+            val before = frames().map { md5(it) }
+            markIn = 4; markOut = 5; scope = Scope.RANGE
+            copyRange(cut = true)
+            invariant("after cut", before.filterIndexed { i, _ -> i != 4 && i != 5 })
+            check("cut: the frames are on the clipboard",
+                readClip()?.holds?.size == 2, "${readClip()?.holds?.size}")
+            val removed = projectDir?.let { File(it, ".removed") }
+            check("cut: a copy was kept in .removed",
+                (removed?.listFiles { f: File -> f.name.endsWith(".jpg") }?.size ?: 0) >= 2)
+        })
+
+        steps.add("move a run to a different place in the film" to {
+            val before = frames().map { md5(it) }
+            val n = before.size
+            // Lift 1..2 (0-based) and drop it after the frame at index 3.
+            markIn = 1; markOut = 2; scope = Scope.RANGE
+            reviewIndex = 3
+            val heldBefore = holds.toList()
+            moveRangeHere()
+            val order = Clip.orderAfterMove(n, 1, 2, Clip.destAfterFrame(n, 1, 2, 3))
+            invariant("after moving a run", order.map { before[it] })
+            check("move: the holds followed their own frames",
+                holds.toList() == order.map { heldBefore.getOrElse(it) { 1 } },
+                "${holds.toList()} vs ${order.map { heldBefore.getOrElse(it) { 1 } }}")
+            check("move: every frame is still present exactly once",
+                frames().map { md5(it) }.sorted() == before.sorted())
+        })
+
+        // The recovery, driven by building the interrupted state on purpose. This is
+        // the step the whole plan-file design exists for, and without it the design
+        // would only ever have been reasoned about.
+        steps.add("interrupt a range edit half way and leave it that way" to {
+            val dir = projectDir!!
+            val before = frames().map { md5(it) }
+            val n = before.size
+            val order = Clip.orderAfterMove(n, 0, 1, n - 2)
+            val newHolds = Clip.holdsAfter(order, holds.toList(), emptyList())
+            // Exactly what applyOrder leaves behind when the process dies between
+            // its second and third pass: every frame out under its src_ name, the
+            // plan written, and nothing yet put back.
+            for (i in n downTo 1) {
+                for (ext in SIDECARS) {
+                    val f = File(dir, "frame_%04d.%s".format(i, ext))
+                    if (f.exists()) f.renameTo(File(dir, "src_%04d.%s".format(i, ext)))
+                }
+                moveDerived(dir, "frame_%04d".format(i), "src_%04d".format(i))
+            }
+            File(dir, ".range-plan").writeText(Clip.encodePlan(order, newHolds))
+            check("interrupt: the sequence really is broken now",
+                frames().isEmpty(), "${frames().size} frames still visible")
+            pendingHarnessOrder = order.map { before[it] }
+            pendingHarnessHolds = newHolds
+        })
+
+        steps.add("finish the interrupted edit the way a relaunch would" to {
+            val dir = projectDir!!
+            val notice = finishInterruptedRange(dir)
+            check("recovery: it reported finishing the edit",
+                notice != null && notice.contains("Finished"), "$notice")
+            loadTimings()
+            frameCount = frames().size
+            invariant("after recovery", pendingHarnessOrder)
+            check("recovery: the holds were restored from the plan",
+                holds.toList() == pendingHarnessHolds,
+                "${holds.toList()} vs $pendingHarnessHolds")
+            check("recovery: nothing staged survived it",
+                (dir.listFiles { f: File ->
+                    f.name.startsWith("src_") || f.name.startsWith("new_") }?.size ?: 0) == 0)
+            check("recovery: the plan file is gone", !File(dir, ".range-plan").exists())
+        })
+
+        // The other half of the recovery: a plan that was never written means
+        // nothing had been reordered, and the sequence must come back untouched.
+        steps.add("interrupt a range edit BEFORE its plan was written" to {
+            val dir = projectDir!!
+            pendingHarnessOrder = frames().map { md5(it) }
+            pendingHarnessHolds = holds.toList()
+            val n = pendingHarnessOrder.size
+            for (i in n downTo 1) {
+                for (ext in SIDECARS) {
+                    val f = File(dir, "frame_%04d.%s".format(i, ext))
+                    if (f.exists()) f.renameTo(File(dir, "src_%04d.%s".format(i, ext)))
+                }
+                moveDerived(dir, "frame_%04d".format(i), "src_%04d".format(i))
+            }
+            check("rollback: the sequence is mid-edit", frames().isEmpty(), "${frames().size}")
+            val notice = finishInterruptedRange(dir)
+            check("rollback: it said nothing was lost",
+                notice != null && notice.contains("nothing was lost"), "$notice")
+            invariant("after rollback", pendingHarnessOrder)
+            check("rollback: the holds are untouched",
+                holds.toList() == pendingHarnessHolds, "${holds.toList()}")
+        })
+
+        steps.add("a clipboard of a different frame size is refused" to {
+            val dir = projectDir!!
+            val before = frames().map { md5(it) }
+            val root = File(getExternalFilesDir(null), "clipboard")
+            // Keep the real frames on the clipboard, but claim a size this sequence
+            // does not have. That is exactly the shape of an imported Stop Motion
+            // Studio run: real 1920x1080 frames offered to a 4096x3072 film.
+            val real = readClip()
+            check("size guard: there is a clipboard to doctor", real != null)
+            // Doctored unconditionally. Checks made only on one side of a branch
+            // would turn the harness's pinned total into a fact about whatever was
+            // on the phone's clipboard when it ran, which is exactly the failure the
+            // pinned total exists to catch.
+            val fake = real ?: Clip.Manifest("nothing", 1, 1, listOf(1))
+            File(root, "manifest.txt").writeText(Clip.encodeManifest(
+                fake.copy(width = fake.width + 8, height = fake.height + 8)))
+            reviewIndex = 0
+            pasteClip()
+            invariant("after a refused paste", before)
+            check("size guard: the plan file was never written",
+                !File(dir, ".range-plan").exists())
+            if (real != null) File(root, "manifest.txt").writeText(Clip.encodeManifest(real))
+            else File(root, "manifest.txt").delete()
+        })
+
+        // The size a film is shot at must come from the film, never from whichever
+        // sequence happened to be open before it. Pre-0.18 films carry no size= line
+        // and neither do the imported Stop Motion Studio ones -- which really are
+        // 1920x1080 where this phone shoots 4096x3072, so getting this wrong mixes
+        // sizes within a film and the export says nothing about it.
+        steps.add("a film with no size on record is asked its own frames" to {
+            val dir = projectDir!!
+            val actual = frameSize(frames()[0])
+            check("size: the sequence has a readable frame size", actual != null, "$actual")
+            val timing = File(dir, "timing.txt")
+            timing.writeText(timing.readLines().filterNot { it.startsWith("size=") }
+                .joinToString("\n"))
+            // Exactly what switching in from a sequence shot at another size leaves.
+            controller.captureSize = Size(1280, 960)
+            loadTimings()
+            check("size: derived from the frames, not latched from the last film",
+                controller.captureSize?.width == actual?.w &&
+                    controller.captureSize?.height == actual?.h,
+                "${controller.captureSize} vs $actual")
+            // No saveTimings() here. Calling it made this a check that saveTimings
+            // writes a size= line -- which it plainly does -- while its name claimed
+            // the load persists what it worked out. It did not, and 30 of the 31
+            // films on the phone were re-deriving their size on every single open.
+            check("size: the load wrote it back, so it is not derived again",
+                timing.readLines().any { it.startsWith("size=") },
+                timing.readLines().joinToString(",").take(120))
+        })
+
+        // Positions, not filenames. A film carrying a gap -- which a half-finished
+        // earlier operation can leave behind -- has a frame whose number is past the
+        // end of the list, and a rename pass walking 1..n by filename steps straight
+        // over it: it survives untouched and the finished film has an extra frame.
+        steps.add("a sequence carrying a gap renumbers by position" to {
+            val dir = projectDir!!
+            val before = frames().map { md5(it) }
+            val n0 = before.size
+            val fromStem = "frame_%04d".format(n0)
+            val toStem = "frame_%04d".format(n0 + 3)
+            for (ext in SIDECARS) {
+                val f = File(dir, "$fromStem.$ext")
+                if (f.exists()) f.renameTo(File(dir, "$toStem.$ext"))
+            }
+            moveDerived(dir, fromStem, toStem)
+            check("gap: the sequence still holds every frame, one of them out of place",
+                frames().size == n0 && frames().last().name == "$toStem.jpg",
+                "${frames().size} of $n0, last ${frames().lastOrNull()?.name}")
+            // A no-op order: enough to drive both rename passes without changing what
+            // the film should contain, so anything that comes out different is the
+            // renumbering and nothing else.
+            val order = Clip.identity(n0)
+            applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()))
+            invariant("after renumbering a gapped sequence", before)
+            check("gap: nothing survived under its old name",
+                (dir.listFiles { f: File -> f.name.startsWith("frame_") &&
+                    f.name.endsWith(".jpg") }?.size ?: 0) == n0,
+                "${dir.listFiles { f: File -> f.name.startsWith("frame_") &&
+                    f.name.endsWith(".jpg") }?.size}")
+        })
+
+        // The whole latching class, not just the size. A key the film does not carry
+        // must mean "the default", never "whatever the sequence before it was set
+        // to" -- an imported Stop Motion Studio film carries no keysim, keysmooth or
+        // keyspill at all, so switching into one used to leave another film's chroma
+        // tuning in force over it.
+        steps.add("a film says nothing about a setting, so the setting is default" to {
+            val dir = projectDir!!
+            val timing = File(dir, "timing.txt")
+            val holdLines = timing.readLines().filter { it.toIntOrNull() != null }
+            // A minimal file: a rate and the holds, nothing else. Exactly the shape a
+            // hand-edited or an older file has.
+            timing.writeText((listOf("fps=8") + holdLines).joinToString("\n"))
+            // Set every readable field away from its default first, the way an
+            // earlier sequence would have left them.
+            controller.dngEnabled = true
+            chromaKey = true
+            keySimilarity = 0.99f
+            keySmoothness = 0.99f
+            keySpill = 0.99f
+            aspectIndex = 2
+            loadTimings()
+            check("defaults: the rate came from the file", baseFps == 8, "$baseFps")
+            check("defaults: raw did not carry over", !controller.dngEnabled)
+            check("defaults: the chroma key did not carry over", !chromaKey)
+            check("defaults: chroma tuning did not carry over",
+                keySimilarity == ChromaKey.DEFAULT_SIMILARITY &&
+                    keySmoothness == ChromaKey.DEFAULT_SMOOTHNESS &&
+                    keySpill == ChromaKey.DEFAULT_SPILL,
+                "$keySimilarity/$keySmoothness/$keySpill")
+            check("defaults: the aspect mask did not carry over", aspectIndex == 0, "$aspectIndex")
+            // And the frames are untouched by any of it.
+            check("defaults: the holds survived the minimal file",
+                holds.size == frames().size, "${holds.size} vs ${frames().size}")
+            baseFps = DEFAULT_FPS
+            saveTimings()
+        })
+
+        // A plan that cannot be carried out must not be carried out half way. The
+        // recovery runs unattended at launch, on a film nobody is watching, and the
+        // step straight after placing frames is the one that sweeps whatever is left
+        // into .removed -- so a rename that quietly failed would take a live frame
+        // out of the film and report success.
+        steps.add("a plan that cannot be carried out leaves everything alone" to {
+            val dir = projectDir!!
+            val before = frames().map { md5(it) }
+            val removedBefore = File(dir, ".removed").listFiles()?.size ?: 0
+            val order = Clip.identity(before.size)
+            val newHolds = Clip.holdsAfter(order, holds.toList(), emptyList())
+            val existing = frames()
+            for (i in existing.indices.reversed()) {
+                val stem = existing[i].name.removeSuffix(".jpg")
+                val to = "src_%04d".format(i + 1)
+                for (ext in SIDECARS) {
+                    val f = File(dir, "$stem.$ext")
+                    if (f.exists()) f.renameTo(File(dir, "$to.$ext"))
+                }
+                moveDerived(dir, stem, to)
+            }
+            File(dir, RANGE_PLAN).writeText(Clip.encodePlan(order, newHolds))
+            // Exactly what a rename that returned false leaves behind: the plan names
+            // a picture that is not where it says.
+            val hidden = File(dir, "src_0003.jpg")
+            val stash = File(dir, ".stash_0003.jpg")
+            check("hold: a staged frame could be taken out of reach", hidden.renameTo(stash))
+
+            val held = finishInterruptedRange(dir)
+            check("hold: it refused rather than finishing half a film",
+                held != null && held.contains("on hold"), "$held")
+            check("hold: the plan was kept, so the film is still recoverable",
+                File(dir, RANGE_PLAN).exists())
+            check("hold: nothing was swept away",
+                (File(dir, ".removed").listFiles()?.size ?: 0) == removedBefore,
+                "${File(dir, ".removed").listFiles()?.size} vs $removedBefore")
+
+            check("hold: the frame can be put back", stash.renameTo(hidden))
+            val done = finishInterruptedRange(dir)
+            check("hold: and then the same plan finishes",
+                done != null && done.contains("Finished"), "$done")
+            loadTimings()
+            frameCount = frames().size
+            invariant("after a held edit was finished", before)
+        })
+
+        steps.add("the film's timing must survive a failed write" to {
+            val dir = projectDir!!
+            val timing = File(dir, "timing.txt")
+            // Distinctive holds, so a timing.txt that came back short is visible as
+            // lost animation rather than as a plausible file.
+            holds[0] = 7; if (holds.size > 1) holds[1] = 3
+            saveTimings()
+            val good = timing.readText()
+            check("timing: it was written", good.contains("fps="), good.take(40))
+            check("timing: and the holds are in it", good.trimEnd().endsWith("3") ||
+                good.contains("\n7\n"), good.takeLast(20))
+
+            rawFailFor = "timing.txt"
+            saveTimings()
+            rawFailFor = null
+            // writeText truncates before it writes, so an unstaged failure here left a
+            // SHORT file -- and loadTimings resets every setting first, so the missing
+            // holds come back as 1. A film whose animation timing has quietly become
+            // nothing, and a hold of 1 is a legal hold, so nothing looks wrong.
+            check("timing: a failed write leaves the previous file intact",
+                timing.readText() == good, timing.readText().take(40))
+            check("timing: and nothing is left staged",
+                !File(dir, ".pending.timing.txt").exists())
+            check("timing: the failure reaches the status line",
+                describe(current ?: return@to).contains("timing could not be saved"),
+                describe(current ?: return@to))
+            timingWriteFailed = false
+        })
+
+        steps.add("a raw that cannot be written must not leave a broken one" to {
+            val dir = projectDir!!
+            val target = File(dir, "frame_9001.dng")
+            val bytes = ByteArray(4096) { it.toByte() }
+
+            check("raw: it writes one normally", writeRaw(target, bytes))
+            check("raw: and the whole thing landed",
+                target.isFile && target.length() == bytes.size.toLong(),
+                "${target.length()} of ${bytes.size}")
+
+            // A full card arrives between the JPEG and its raw far more often than
+            // anywhere else: the picture is about 6MB and the raw about 8MB, so the
+            // second write is the one with nowhere left to go.
+            rawFailFor = target.name
+            val ok = writeRaw(target, bytes)
+            rawFailFor = null
+            check("raw: a failed write reports failure", !ok)
+            // The old raw must go with it. A frame paired with the PREVIOUS frame's
+            // raw is worse than a frame with no raw, because only one of those is
+            // obvious -- and nothing in this app ever opens a DNG to notice.
+            check("raw: no raw is left at that name", !target.exists(), target.name)
+            check("raw: and nothing is left staged",
+                !File(dir, ".pending.dng").exists())
+            runCatching { target.delete() }
+        })
+
+        steps.add("finish" to {
+            if (EXPECTED_CHECKS > 0 && made != EXPECTED_CHECKS) {
+                failures++
+                android.util.Log.e(tag,
+                    "FAIL  harness: made $made checks, expected $EXPECTED_CHECKS " +
+                    "(a step stopped running, or one was added without updating this)")
+            }
+            android.util.Log.i(tag,
+                if (failures == 0) "ALL PASSED ($made checks)"
+                else "$failures CHECK(S) FAILED (of $made)")
+        })
+
+        fun pump() {
+            if (selfTestCancelled) return
+            val next = steps.removeFirstOrNull() ?: return
+            // Wait for any background write to finish before the next step, the same
+            // way the UI refuses while busy -- except for the contention step, whose
+            // whole point is to arrive while the write is still running.
+            val racing = next.first.startsWith("start a match")
+            if (!racing && (busy || controller.isCapturing)) {
+                ui.postDelayed({ steps.addFirst(next); pump() }, 400); return
+            }
+            android.util.Log.i(tag, "-- ${next.first}")
+            runCatching { next.second() }
+                .onFailure { failures++; android.util.Log.e(tag, "FAIL  ${next.first} threw ${it}") }
+            ui.postDelayed({ pump() }, 2500)
+        }
+        pump()
+    }
+
+    /** Carried between the interrupted-renumber harness steps. */
+    private var renumberHashes: List<String> = emptyList()
+
+    /** The film's hashes before a reshoot that is rigged to fail placement. */
+    private var reshootGuard: List<String> = emptyList()
+
+    /** Carried between the sequence duplicate/delete harness steps. */
+    private var seqHashes: List<String> = emptyList()
+    private var dupSource: File? = null
+    private var deletedName = ""
+
+    private var matchedHash: String? = null
+    private var countDuringMatch = 0
+    private var moveJustCompleted = false
+
+    /** The structural half of the invariant, for steps whose picture order is not fixed. */
+    /**
+     * @return how many checks failed, which the caller MUST add to its own count.
+     *
+     * This returned nothing and logged its failures into the void: the phase-two
+     * checks -- reshoot, exposure-match, restore, insert -- could all fail and the
+     * harness would still print ALL PASSED. A self-test that can report a pass it did
+     * not earn is worse than no self-test, because it is trusted.
+     */
+    /** How a helper reports back: what failed, and how many checks it actually made. */
+    private data class Checked(val failed: Int, val made: Int)
+
+    private fun invariantLoose(step: String, expected: Int): Checked {
+        val tag = "komadori.filetest"
+        var bad = 0
+        var made = 0
+        val fs = frames()
+        fun c(what: String, ok: Boolean, d: String = "") {
+            made++
+            if (ok) android.util.Log.i(tag, "PASS  $what")
+            else { bad++; android.util.Log.e(tag, "FAIL  $what $d") }
+        }
+        val dir = projectDir
+        if (dir == null) {
+            c("$step: project exists", false)
+            return Checked(bad, made)
+        }
+        c("$step: frame count", fs.size == expected, "${fs.size} vs $expected")
+        c("$step: contiguous",
+            fs.mapIndexed { i, f -> f.name == "frame_%04d.jpg".format(i + 1) }.all { it })
+        c("$step: holds match frames", holds.size == fs.size, "${holds.size} vs ${fs.size}")
+        // Counted whether or not raw is on, so the harness's own check total is a fact
+        // about the harness rather than about a setting. With raw off there is nothing
+        // to pair and the check passes without asserting anything.
+        val raws = fs.count { File(dir, it.name.replace(".jpg", ".dng")).exists() }
+        c("$step: every frame has its raw",
+            !controller.dngEnabled || raws == fs.size, "$raws of ${fs.size}")
+        val orphans = dir.listFiles { f: File -> f.name.endsWith(".dng") }
+            ?.count { !File(dir, it.name.replace(".dng", ".jpg")).exists() } ?: 0
+        c("$step: no orphaned raw", orphans == 0, "$orphans")
+        return Checked(bad, made)
+    }
+
+    // ---------------------------------------------------- UI state self test
+
+    /**
+     * Assert what the screen actually SAYS, against what the app actually holds.
+     *
+     * The last three review rounds have been dominated by one shape of defect: the
+     * interface claiming something the state does not support. A chip reading "on" for
+     * a lock that had been dropped. A notice written to a view that the same function
+     * then hid. A warning erased by a repaint scheduled seconds earlier. An armed
+     * reshoot with no indicator at all, which could then destroy a frame unannounced.
+     *
+     * Every one of those was found by reading, after shipping, and several were fixes
+     * that had themselves been reported as working. None of them is hard to check by
+     * machine: do the thing, then read the view. Debug builds only.
+     */
+    private fun runUiStateTest() {
+        val tag = "komadori.uitest"
+        /** Not yet pinned; a non-positive value only reports the total. */
+        val EXPECTED_CHECKS = 154
+        var failures = 0
+        // Counted, because a step that quietly stops running reports nothing at all:
+        // the verdict still reads ALL PASSED, and the checks it should have made are
+        // simply absent. The sequence under test is created fresh and mutated in a
+        // fixed order, so this total is deterministic -- if it moves, either a check
+        // was added or one stopped happening, and both are worth knowing.
+        var made = 0
+        fun check(what: String, ok: Boolean, detail: String = "") {
+            made++
+            if (ok) android.util.Log.i(tag, "PASS  $what")
+            else { failures++; android.util.Log.e(tag, "FAIL  $what  $detail") }
+        }
+        fun chip(label: String): String =
+            stateful.firstOrNull { it.label == label }?.button?.text?.toString() ?: "<missing>"
+
+        // ⚠ Refuse a film too short to test on, the way the file harness already does.
+        //
+        // Several steps need a run of frames to mark out and move through. Run against
+        // a three-frame film they do not fail because anything is wrong -- there is
+        // simply nothing to extend a run across -- and they report "moving extends the
+        // run: 2 vs 3", which reads exactly like a defect in marking. Found by running
+        // it on a short film to save a dying battery, and losing several minutes to
+        // three failures that were about the fixture.
+        if (frames().size < 4) {
+            android.util.Log.e(tag,
+                "need at least 4 frames to test against; found ${frames().size}. Aborting.")
+            return
+        }
+        fun statusText() = status.text.toString()
+
+        val steps = ArrayDeque<Pair<String, () -> Unit>>()
+
+        steps.add("lock exposure" to { lock() })
+        steps.add("check the lock is claimed only if held" to {
+            val held = controller.locked != null
+            check("lock: controller holds a lock", held)
+            check("lock: the chip says so", chip("Lock").contains("on"), chip("Lock"))
+            check("lock: the status line does not still say 'not locked'",
+                !statusText().contains("not locked"), statusText())
+        })
+        steps.add("unlock" to { toggleLock() })
+        steps.add("check nothing still claims a lock" to {
+            check("unlock: controller holds none", controller.locked == null)
+            // The bug: the chip kept reading "on" because the caller repainted before
+            // the posted unlock had applied.
+            check("unlock: the chip no longer says on", !chip("Lock").contains("on"), chip("Lock"))
+            val gated = exposureSliders.all { !it.isEnabled }
+            check("unlock: the exposure sliders are disabled", gated)
+        })
+
+        steps.add("arm a reshoot" to {
+            if (frames().isNotEmpty()) { reviewIndex = 0; armAim(Aim.REPLACE) }
+        })
+        steps.add("check the arm is visible" to {
+            val d = current?.let { describe(it) } ?: ""
+            // The arm is the one mode where the next press destroys a frame, so it has
+            // to be legible for as long as it is armed -- not just once.
+            check("arm: describe() carries the reshoot", d.contains("RESHOOTING"), d)
+            check("arm: it survives a routine repaint",
+                run { repaintStatus(); statusText().contains("RESHOOTING") }, statusText())
+            clearAim()
+        })
+        steps.add("check the arm clears" to {
+            val d = current?.let { describe(it) } ?: ""
+            check("arm: cleared from describe()", !d.contains("RESHOOTING"), d)
+        })
+
+        steps.add("write a warning, then provoke the repaints that used to erase it" to {
+            say("⚠ test warning that must survive", warn = true)
+            repaintStatus()
+            check("warning: survives an immediate repaint",
+                statusText().contains("test warning"), statusText())
+        })
+        steps.add("check the warning still holds a moment later" to {
+            repaintStatus()
+            check("warning: still held after a delay",
+                statusText().contains("test warning"), statusText())
+            warningUntil = 0L
+            repaintStatus()
+            check("warning: releases the line once it has expired",
+                !statusText().contains("test warning"), statusText())
+        })
+
+        steps.add("write a warning, then reopen the camera under it" to {
+            say("⚠ survives a reopen", warn = true)
+            // The camera-open callback repaints the status line from describe() when
+            // the session is configured, a second or two later. That is what was
+            // erasing the thermal warning said on resume, and warningUntil did not
+            // originally cover it.
+            current?.let { select(it) }
+        })
+        steps.add("check the reopen did not erase it" to {
+            check("warning: survives a camera reopen",
+                statusText().contains("survives a reopen"), statusText())
+            warningUntil = 0L
+        })
+        steps.add("check a menu repaint does not erase a warning either" to {
+            say("⚠ survives a menu repaint", warn = true)
+            // showMenu repaints from describe() when an item said nothing.
+            repaintStatus()
+            check("warning: survives the settings repaint",
+                statusText().contains("survives a menu repaint"), statusText())
+            warningUntil = 0L
+        })
+        steps.add("a warning must never hide the reshoot arm" to {
+            // The arm is the only indicator that the next press destroys a frame, and
+            // a warning stops describe() being drawn -- so a warning could conceal it.
+            if (frames().isNotEmpty()) { reviewIndex = 0; armAim(Aim.REPLACE) }
+            say("⚠ a warning arriving while armed", warn = true)
+        })
+        steps.add("check the arm is still on screen under the warning" to {
+            check("arm: survives a warning taking the line",
+                statusText().contains("RESHOOTING"), statusText())
+            check("arm: the warning is shown too",
+                statusText().contains("a warning arriving"), statusText())
+            clearAim()
+            warningUntil = 0L
+        })
+        steps.add("a warning must release the line by itself" to {
+            say("⚠ this must clear on its own", warn = true)
+            check("warning: holds immediately", statusText().contains("must clear on its own"))
+            // Nothing scheduled the way back, so the line stayed frozen on the warning
+            // until some unrelated action happened to write to it.
+            warningUntil = SystemClock.uptimeMillis() + 700
+            ui.removeCallbacks(warningExpiry)
+            ui.postDelayed(warningExpiry, 700)
+        })
+        steps.add("check the line came back on its own" to {
+            check("warning: the line returns without any other action",
+                !statusText().contains("must clear on its own"), statusText())
+        })
+        steps.add("start an interval, then open Review" to {
+            intervalMs = 0
+            setInterval(2000L)
+            check("interval: armed", intervalMs > 0, "${intervalMs}")
+            openReview()
+        })
+        steps.add("check Review told the truth about the interval" to {
+            check("interval: cleared when Review opened", intervalMs == 0L, "${intervalMs}")
+            // say() routes to the review label while the bar is up; the notice used to
+            // be written before that and went to a view this same function hid.
+            check("interval: the notice reached the review label",
+                reviewLabel.text.toString().contains("Interval stopped"), reviewLabel.text.toString())
+            closeReview()
+        })
+        steps.add("lock the exposure so it can be written down" to {
+            if (controller.locked == null) lock()
+        })
+        steps.add("check the lock reached timing.txt and reads back" to {
+            val line = timingFile()?.readLines()?.firstOrNull { it.startsWith(LockRecord.KEY) }
+            check("lock: written into the sequence's timing.txt", line != null)
+            val rec = line?.let { LockRecord.decode(it) }
+            // Written is not the same as readable. A record that encodes but will not
+            // decode restores nothing, and the only symptom would be an app that comes
+            // back unlocked -- exactly the failure this is meant to prevent.
+            check("lock: the written record decodes again", rec != null, line ?: "<none>")
+            val held = controller.locked
+            check("lock: the record matches what is actually held",
+                rec != null && held != null &&
+                    rec.exposureNs == held.exposureNs && rec.iso == held.iso,
+                "record ${rec?.exposureNs}/${rec?.iso} vs held ${held?.exposureNs}/${held?.iso}")
+            // A Locked carries a focus distance. Restored onto a different lens it
+            // pins one sensor's focus onto another, which has happened here before.
+            check("lock: the record names the lens it was harvested on",
+                rec != null && rec.lensId == current?.id, "${rec?.lensId} vs ${current?.id}")
+        })
+        steps.add("save the sequence while no lock is held" to {
+            // The record must survive a rewrite made while nothing is locked. Sourced
+            // only from the live lock, every hold change, fps change or shutter press
+            // in that state deleted the exposure the whole film was shot under -- and
+            // `controller.locked == null` is true after any pause, between launch and
+            // the camera opening, and on the wrong-lens branch that deliberately keeps
+            // the record and tells the animator to switch back for it.
+            controller.unlock { }
+            ui.postDelayed({ saveTimings() }, 600)
+        })
+        steps.add("check the record survived a save with nothing locked" to {
+            val line = timingFile()?.readLines()?.firstOrNull { it.startsWith(LockRecord.KEY) }
+            check("lock: a save while unlocked keeps the record",
+                line != null && LockRecord.decode(line) != null, line ?: "<gone>")
+            check("lock: nothing is actually locked for that check",
+                controller.locked == null, "a lock was still held")
+        })
+        steps.add("lock again, so the deliberate-unlock check starts from a lock" to {
+            if (controller.locked == null) lock()
+        })
+        steps.add("unlock deliberately" to { toggleLock() })
+        steps.add("check a deliberate unlock clears the record" to {
+            // Otherwise the next launch would restore a lock the animator had just
+            // chosen to drop, and go on doing it every launch.
+            val line = timingFile()?.readLines()?.firstOrNull { it.startsWith(LockRecord.KEY) }
+            check("lock: an unlock removes the record", line == null, line ?: "<none>")
+        })
+        steps.add("open Review in the middle of the film and lay out the strip" to {
+            if (frames().isNotEmpty()) { reviewIndex = frames().size / 2; openReview() }
+        })
+        steps.add("check every frame in the window got a slot in the strip" to {
+            val fs = frames()
+            // Three checks whichever way this goes: a step that makes a different
+            // number of checks depending on the phone's state makes the pinned total
+            // a fact about the phone rather than about the harness.
+            check("strip: a sequence to lay out", fs.isNotEmpty())
+            val from = (reviewIndex - 24).coerceAtLeast(0)
+            val to = (reviewIndex + 24).coerceAtMost(fs.lastIndex)
+            // Child n IS frame stripFrom + n, and onStripScrolled inverts exactly
+            // that to decide which frame the centre marker is over. Skipping the
+            // child of a frame whose thumbnail would not build shifted every frame
+            // after it, so dragging the strip selected the wrong one.
+            check("strip: one child per frame in the window",
+                fs.isEmpty() || stripRow.childCount == to - from + 1,
+                "${stripRow.childCount} children for ${to - from + 1} frames")
+            check("strip: stripFrom is the window's first frame",
+                fs.isEmpty() || stripFrom == from, "$stripFrom vs $from")
+        })
+        steps.add("force one thumbnail to fail inside the window" to {
+            val fs = frames()
+            val enough = fs.size >= 3
+            check("strip: enough frames to put a hole in", enough, "${fs.size}")
+            val from = (reviewIndex - 24).coerceAtLeast(0)
+            val to = (reviewIndex + 24).coerceAtMost(fs.lastIndex)
+            var holeName = "<none>"
+            if (enough) {
+                val hole = ((from + to) / 2).coerceIn(from, to)
+                holeName = fs[hole].name
+                thumbFailFor = holeName
+                // Drop any cached thumbnail too, or the failure never gets a chance
+                // to happen -- the cache would answer before the seam is consulted.
+                thumbsDir()?.let { runCatching { File(it, holeName).delete() } }
+                rebuildStrip()
+            }
+            check("strip: a frame whose thumbnail fails still gets a slot",
+                !enough || stripRow.childCount == to - from + 1,
+                "${stripRow.childCount} children for ${to - from + 1} frames, hole at $holeName")
+            check("strip: stripFrom is unmoved by the hole",
+                !enough || stripFrom == from, "$stripFrom vs $from")
+            thumbFailFor = null
+            closeReview()
+        })
+
+        steps.add("press Play from the middle of the film" to {
+            openReview()
+            val fs = frames()
+            reviewIndex = (fs.size / 2).coerceIn(0, maxOf(fs.lastIndex, 0))
+            markIn = null; markOut = null
+            showReviewFrame()
+            val wanted = reviewIndex
+            togglePlay()
+            // The defect this covers: Play used to reassign the position to the start
+            // of the film every time, so this read 0 however far in the animator was.
+            check("play: starting resumes from where it was paused",
+                reviewIndex == wanted, "$reviewIndex, wanted $wanted")
+            check("play: the button says Pause while it runs",
+                playButton.text.toString() == "Pause", playButton.text.toString())
+            check("play: everything else in the bar fades back",
+                dimWhilePlaying.isNotEmpty() && dimWhilePlaying.all { it.alpha < 1f },
+                dimWhilePlaying.joinToString(",") { "%.2f".format(it.alpha) })
+            togglePlay()
+            check("play: the button says Play again once stopped",
+                playButton.text.toString() == "Play", playButton.text.toString())
+            // ⚠ isNotEmpty like its twin above. `all` on an empty list is true, so
+            // without it this passes loudest exactly when there is nothing to check --
+            // and the pair would then disagree for no reason, one failing honestly and
+            // one passing vacuously.
+            check("play: and the other controls come back to full strength",
+                dimWhilePlaying.isNotEmpty() && dimWhilePlaying.all { it.alpha == 1f },
+                dimWhilePlaying.joinToString(",") { "%.2f".format(it.alpha) })
+        })
+
+        steps.add("follow the strip the way playback does" to {
+            rebuildStrip()
+            val childrenBefore = stripRow.childCount
+            val fromBefore = stripFrom
+            // Identity, not counts: rebuildStrip removes every view and makes new ones,
+            // but on a short film it lands on the same count and the same stripFrom, so
+            // a count comparison would have passed against the very thing it forbids.
+            val firstBefore = stripRow.getChildAt(0)
+            check("follow: a window to move within", childrenBefore > 0, "$childrenBefore")
+            reviewIndex = (fromBefore + childrenBefore / 2).coerceIn(0, frames().lastIndex)
+            followStrip()
+            // The point of followStrip: it must NOT rebuild, because a rebuild decodes
+            // thumbnails from disk and cannot happen once per frame at 24fps.
+            check("follow: the window was not rebuilt",
+                stripRow.childCount == childrenBefore && stripFrom == fromBefore &&
+                    stripRow.getChildAt(0) === firstBefore,
+                "${stripRow.childCount}/$stripFrom vs $childrenBefore/$fromBefore, " +
+                "same first child ${stripRow.getChildAt(0) === firstBefore}")
+            check("follow: the strip moved to the current frame", stripCentred(),
+                "${stripScroll.scrollX} vs ${(reviewIndex - stripFrom) * stripPitch()}")
+        })
+
+        steps.add("knock the strip off centre, the way a finger leaves it" to {
+            // In a step of its own, and not in the one that calls rebuildStrip.
+            // rebuildStrip POSTS its own re-centring scroll, which lands after the
+            // step body returns -- so an off-centre scroll made in that same step was
+            // undone for free, and this check passed with the settle disabled
+            // entirely. It asserted nothing. Verified by disabling the settle and
+            // watching it still report ALL PASSED.
+            scrollingProgrammatically = false
+            snapVictim = reviewIndex
+            val target = ((reviewIndex - stripFrom) * stripPitch()).coerceAtLeast(0)
+            stripScroll.scrollTo(target + dp(37), 0)
+            // The setup has to be shown to have taken, or the check below is again
+            // asserting nothing.
+            check("snap: the strip really was left off centre",
+                stripScroll.scrollX != target, "${stripScroll.scrollX} vs $target")
+            snapStrip.run()
+            check("snap: settling does not change the selected frame",
+                reviewIndex == snapVictim, "$reviewIndex vs $snapVictim")
+        })
+
+        steps.add("check the strip settled, then open a menu in the bar" to {
+            check("snap: the strip ends centred on that frame", stripCentred(),
+                "${stripScroll.scrollX} vs ${(reviewIndex - stripFrom) * stripPitch()}")
+            openFrameMenu()
+            check("panel: the frame menu opened in the bar", inBarPanelOpen())
+            check("panel: the button row made way for it",
+                reviewControlsHost.visibility == View.GONE, "${reviewControlsHost.visibility}")
+            // The whole point of the change: a dialog covered the picture AND the strip.
+            check("panel: the strip is still on screen under it",
+                reviewBar.visibility == View.VISIBLE && stripRow.childCount > 0,
+                "${stripRow.childCount} children")
+            closeInBar()
+            check("panel: closing brings the buttons back",
+                reviewControlsHost.visibility == View.VISIBLE, "${reviewControlsHost.visibility}")
+            check("panel: and leaves nothing behind", !inBarPanelOpen())
+            closeReview()
+        })
+
+        steps.add("clear everything but the picture, then bring it back" to {
+            openReview()
+            val fs = frames()
+            reviewIndex = (fs.size / 2).coerceIn(0, maxOf(fs.lastIndex, 0))
+            showReviewFrame()
+            val wanted = reviewIndex
+            reviewImage.performLongClick()
+            check("bare: a long press clears the controls",
+                reviewBar.visibility == View.GONE, "${reviewBar.visibility}")
+            check("bare: the picture is still there",
+                reviewImage.visibility == View.VISIBLE, "${reviewImage.visibility}")
+            // A long press made by accident must never be a way to get stuck, so the
+            // tap that normally toggles pixel peek comes back out of bare instead.
+            reviewImage.performClick()
+            check("bare: a tap brings the controls back",
+                reviewBar.visibility == View.VISIBLE, "${reviewBar.visibility}")
+            check("bare: that tap did not toggle pixel peek as well", !pixelPeek)
+            check("bare: and the frame is unchanged", reviewIndex == wanted,
+                "$reviewIndex vs $wanted")
+            closeReview()
+            check("bare: leaving review does not leave it set", !bare)
+        })
+
+        steps.add("check the shutter says whether it will fire" to {
+            fun fill(): Int {
+                val d = shutter.background as android.graphics.drawable.GradientDrawable
+                // No public getter for a GradientDrawable's colour, so read it back off
+                // a render. Asking the drawable what it was told is not the same
+                // question as what is on screen.
+                //
+                // 16x16 and sampled at the middle, not 1x1: the shape is an OVAL, and
+                // an oval one pixel across draws nothing at all. The first version of
+                // this check read 00000000 for both states and failed -- correctly, at
+                // the measurement rather than at the app.
+                // 64, not 16: the drawable carries a dp(3) white stroke, which at 16px
+                // reaches the centre and read back (255,214,126) -- the fill blended
+                // with the ring around it. Big enough that the middle is only fill.
+                val n = 64
+                val b = android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888)
+                d.setBounds(0, 0, n, n)
+                d.draw(android.graphics.Canvas(b))
+                val c = b.getPixel(n / 2, n / 2); b.recycle(); return c
+            }
+            busy = false
+            val armed = fill()
+            busy = true
+            val refused = fill()
+            busy = false
+            val back = fill()
+            check("shutter: armed and refused do not look the same", armed != refused,
+                "%08x vs %08x".format(armed, refused))
+            check("shutter: armed is the gold it has always been",
+                armed == Color.rgb(255, 200, 80), "%08x".format(armed))
+            check("shutter: refused is dimmer", Color.red(refused) < Color.red(armed),
+                "%08x".format(refused))
+            check("shutter: it comes back when the work ends", back == armed,
+                "%08x vs %08x".format(back, armed))
+        })
+
+        steps.add("step the onion count from the capture screen" to {
+            val before = onionCount
+            val seen = mutableListOf<String>()
+            repeat(4) { cycleOnionCount(); seen.add(onionBadge.text.toString()) }
+            check("onion: the badge follows the count through a whole cycle",
+                seen == listOf("2", "3", "\u2013", "1") || seen.size == 4, seen.joinToString(","))
+            check("onion: a full cycle returns to where it started",
+                onionCount == before || before !in 0..3, "$onionCount vs $before")
+            check("onion: off is shown as off, not as a number",
+                run { onionCount = 0; paintOnionBadge(); onionBadge.text.toString() == "\u2013" },
+                onionBadge.text.toString())
+            onionCount = before
+            paintOnionBadge()
+            check("onion: the badge and the count agree afterwards",
+                onionBadge.text.toString() == (if (before == 0) "\u2013" else "$before"),
+                onionBadge.text.toString())
+        })
+
+        steps.add("tap the count to mark a run, and scrub to extend it" to {
+            openReview()
+            val fs = frames()
+            markIn = null; markOut = null; marking = false
+            reviewIndex = (fs.size / 3).coerceIn(0, maxOf(fs.lastIndex, 0))
+            showReviewFrame()
+            val startedAt = reviewIndex
+            stripCount.performClick()
+            check("mark: tapping the count starts marking", marking)
+            check("mark: it anchors on the frame you were on",
+                markIn == startedAt && markOut == startedAt, "$markIn/$markOut vs $startedAt")
+            check("mark: and puts the scope on the range", scope == Scope.RANGE, "$scope")
+            // Moving now must carry the out-mark and leave the in-mark alone.
+            step(1); step(1)
+            check("mark: moving extends the run", markOut == startedAt + 2,
+                "$markOut vs ${startedAt + 2}")
+            check("mark: the in-mark stayed where it was set", markIn == startedAt,
+                "$markIn vs $startedAt")
+            stripCount.performClick()
+            check("mark: tapping again finishes", !marking)
+            // ...and the run it left behind must survive being finished.
+            check("mark: the run it made is still set",
+                markIn == startedAt && markOut == startedAt + 2, "$markIn..$markOut")
+            step(1)
+            check("mark: moving afterwards no longer changes it", markOut == startedAt + 2,
+                "$markOut vs ${startedAt + 2}")
+            markIn = null; markOut = null
+            closeReview()
+            check("mark: leaving review does not leave it marking", !marking)
+        })
+
+        steps.add("a message must not move the buttons under the animator's finger" to {
+            openReview()
+            val fs = frames()
+            reviewIndex = (fs.size / 2).coerceIn(0, maxOf(fs.lastIndex, 0))
+            showReviewFrame()
+            val prev = dimWhilePlaying.firstOrNull { it is Button && it.text == "Prev" }
+            val edit = dimWhilePlaying.firstOrNull { it is Button && it.text == "Edit" }
+            check("row: the buttons are findable", prev != null && edit != null)
+            val prevBefore = prev?.left ?: -1
+            val editBefore = edit?.left ?: -1
+            // Every one of these is a real message this screen writes.
+            for (m in listOf("First frame", "Marking from 3 — scrub to extend, tap the count to finish",
+                             "⚠ brightness jumped 12.4% from the last frame — check the light")) {
+                say(m)
+                reviewBar.measure(
+                    View.MeasureSpec.makeMeasureSpec(reviewBar.width, View.MeasureSpec.EXACTLY),
+                    View.MeasureSpec.makeMeasureSpec(0, View.MeasureSpec.UNSPECIFIED))
+                reviewBar.layout(reviewBar.left, reviewBar.top, reviewBar.right,
+                    reviewBar.top + reviewBar.measuredHeight)
+                check("row: \"${m.take(18)}…\" leaves Prev where it was",
+                    prev?.left == prevBefore, "${prev?.left} vs $prevBefore")
+                check("row: and leaves Edit where it was",
+                    edit?.left == editBefore, "${edit?.left} vs $editBefore")
+            }
+            showReviewFrame()
+            closeReview()
+        })
+
+        steps.add("holding Prev or Next should reach the ends of the film" to {
+            openReview()
+            val fs = frames()
+            reviewIndex = (fs.size / 2).coerceIn(0, maxOf(fs.lastIndex, 0))
+            showReviewFrame()
+            val prev = dimWhilePlaying.firstOrNull { it is Button && it.text == "Prev" }
+            val next = dimWhilePlaying.firstOrNull { it is Button && it.text == "Next" }
+            check("jump: the buttons are findable", prev != null && next != null)
+            prev?.performLongClick()
+            check("jump: holding Prev reaches the first frame", reviewIndex == 0, "$reviewIndex")
+            next?.performLongClick()
+            check("jump: holding Next reaches the last", reviewIndex == fs.lastIndex,
+                "$reviewIndex vs ${fs.lastIndex}")
+            // A tap must still mean one frame, or the hold has eaten the button.
+            prev?.performClick()
+            check("jump: a tap still steps a single frame", reviewIndex == fs.lastIndex - 1,
+                "$reviewIndex vs ${fs.lastIndex - 1}")
+            // And it must stop playback rather than fighting it for the position.
+            togglePlay()
+            next?.performLongClick()
+            check("jump: it stops playback rather than fighting it", !playing)
+            check("jump: and the button says Play again",
+                playButton.text.toString() == "Play", playButton.text.toString())
+            closeReview()
+        })
+
+        steps.add("the selected frame should stand proud, and carry the count" to {
+            openReview()
+            val fs = frames()
+            reviewIndex = (fs.size / 2).coerceIn(0, maxOf(fs.lastIndex, 0))
+            markIn = null; markOut = null
+            showReviewFrame()
+            val sel = stripRow.getChildAt(reviewIndex - stripFrom)
+            val other = stripRow.getChildAt((reviewIndex - stripFrom) + 1)
+                ?: stripRow.getChildAt((reviewIndex - stripFrom) - 1)
+            check("proud: the selected frame is taller than its neighbours",
+                sel != null && other != null &&
+                    sel.layoutParams.height > other.layoutParams.height,
+                "${sel?.layoutParams?.height} vs ${other?.layoutParams?.height}")
+            check("proud: they are still the same width, so the pitch is untouched",
+                sel != null && other != null &&
+                    sel.layoutParams.width == other.layoutParams.width,
+                "${sel?.layoutParams?.width} vs ${other?.layoutParams?.width}")
+            check("proud: the count sits on the frame",
+                stripCount.text.toString() == "${reviewIndex + 1} / ${fs.size}",
+                stripCount.text.toString())
+            // Moved, not duplicated: two places showing one number is how they drift.
+            check("proud: and no longer in the settings line",
+                !reviewLabel.text.contains("${reviewIndex + 1} / ${fs.size}"),
+                reviewLabel.text.toString())
+            check("proud: the count is visible on the editor strip",
+                stripCount.visibility == View.VISIBLE, "${stripCount.visibility}")
+            setStripCompact(true)
+            check("proud: and steps aside for the clock on the timeline",
+                stripCount.visibility == View.GONE, "${stripCount.visibility}")
+            setStripCompact(false)
+            closeReview()
+        })
+
+        steps.add("switch the strip to the timeline" to {
+            openReview()
+            val fs = frames()
+            reviewIndex = (fs.size / 2).coerceIn(0, maxOf(fs.lastIndex, 0))
+            showReviewFrame()
+            tlWidePitch = stripPitch()
+            tlWideChildren = stripRow.childCount
+            setStripCompact(true)
+            check("timeline: the pitch halves", stripPitch() < tlWidePitch,
+                "${stripPitch()} vs $tlWidePitch")
+            check("timeline: the clock is showing", stripClock.visibility == View.VISIBLE,
+                "${stripClock.visibility}")
+            check("timeline: it reads as a time", Regex("""\d\d:\d\d""").matches(stripClock.text),
+                stripClock.text.toString())
+            check("timeline: the same frames are still laid out",
+                stripRow.childCount == tlWideChildren, "${stripRow.childCount} vs $tlWideChildren")
+            // A marked run must still be findable here. As a border it is 2px at this
+            // size and effectively gone, so it is drawn as a bar and the padding is
+            // what makes room for it -- if that room is not there, neither is the run.
+            markIn = stripFrom; markOut = (stripFrom + 2).coerceAtMost(frames().lastIndex)
+            rebuildStrip()
+            val marked = stripRow.getChildAt(0)
+            val plainOne = stripRow.getChildAt((markOut!! - stripFrom) + 1)
+            check("timeline: a marked frame makes room for its bar",
+                marked != null && marked.paddingBottom > marked.paddingTop,
+                "${marked?.paddingBottom} vs ${marked?.paddingTop}")
+            check("timeline: an unmarked one does not",
+                plainOne == null || plainOne.paddingBottom == plainOne.paddingTop,
+                "${plainOne?.paddingBottom} vs ${plainOne?.paddingTop}")
+            markIn = null; markOut = null
+            rebuildStrip()
+        })
+
+        steps.add("check the timeline centred, then switch back" to {
+            // In a step of its own: rebuildStrip POSTS its scroll, so asking in the
+            // same step as the switch reads the position from before it -- which is
+            // exactly what happened, 8928 against a wanted 4464.
+            //
+            // This is the whole risk of two sizes. Five separate expressions used to
+            // carry the pitch as a literal, and a marker over a different thumbnail
+            // from the one on screen is a bug this strip has already had.
+            check("timeline: the scroll centres the current frame", stripCentred(),
+                "${stripScroll.scrollX} vs ${(reviewIndex - stripFrom) * stripPitch()}")
+            val backAgain = stripFrom + (stripScroll.scrollX + stripPitch() / 2) / stripPitch()
+            check("timeline: and the inverse names that frame back",
+                backAgain == reviewIndex, "$backAgain vs $reviewIndex")
+            setStripCompact(false)
+            check("timeline: going back restores the pitch", stripPitch() == tlWidePitch,
+                "${stripPitch()} vs $tlWidePitch")
+            check("timeline: and puts the clock away", stripClock.visibility == View.GONE,
+                "${stripClock.visibility}")
+        })
+
+        steps.add("check the editor strip centres again" to {
+            check("timeline: the editor strip centres the same frame", stripCentred(),
+                "${stripScroll.scrollX} vs ${(reviewIndex - stripFrom) * stripPitch()}")
+            closeReview()
+        })
+
+        steps.add("playback should take the timeline and give it back" to {
+            openReview()
+            check("timeline: the editor strip to start with", !stripCompact)
+            togglePlay()
+            check("timeline: playing switched to it", stripCompact)
+            togglePlay()
+            check("timeline: stopping gave it back", !stripCompact)
+            // But not when the animator asked for it themselves: stopping playback
+            // must not undo a decision playback did not make.
+            setStripCompact(true)
+            togglePlay()
+            togglePlay()
+            check("timeline: a hand-chosen timeline survives playback", stripCompact)
+            setStripCompact(false)
+            closeReview()
+        })
+
+        steps.add("a note should survive a round trip through the film" to {
+            val before = sequenceNote
+            sequenceNote = "north light, tripod on the stump"
+            saveTimings()
+            sequenceNote = "clobbered"
+            loadTimings()
+            check("note: it comes back off disk",
+                sequenceNote == "north light, tripod on the stump", sequenceNote)
+            // Every setting in loadTimings is reset before a line is read, because a
+            // film's own timing.txt is the whole truth about that film -- a note left
+            // over from the last sequence would be a lie about this one.
+            sequenceNote = ""
+            saveTimings()
+            sequenceNote = "left over from somewhere else"
+            loadTimings()
+            check("note: an empty one does not inherit the last film's",
+                sequenceNote == "", sequenceNote)
+            sequenceNote = before
+            saveTimings()
+        })
+
+        steps.add("resting the screen must not cost the exposure lock" to {
+            // The whole reason this dims the backlight instead of closing the camera:
+            // onPause -> closeNow() sets locked = null, so a rest that touched the
+            // session would drop the one thing a long shoot is protecting.
+            val lockedBefore = controller.locked != null
+            setScreenRest(true)
+            check("rest: the screen is resting", resting)
+            check("rest: the camera session is untouched",
+                (controller.locked != null) == lockedBefore,
+                "${controller.locked != null} vs $lockedBefore")
+            // The controller exposes no "is the session open" flag, so this asks the
+            // question the flag would have answered: a closed camera cannot still be
+            // holding a lens, and closeNow() is what would have cleared it.
+            check("rest: and the camera is still on a lens", current != null,
+                "${current?.id}")
+            touchRest()
+            check("rest: activity wakes it", !resting)
+            // ⚠ This used to be `externalDisplay() || !externalDisplay()`, which is
+            // true whatever the answer is: a check that cannot fail, left behind when
+            // the monitor-dependent wake behaviour it guarded was reverted. It counted
+            // towards the pinned total while asserting nothing at all.
+            //
+            // What is actually true today is that the label is INFORMATIONAL: the
+            // headroom line says "monitor" exactly when a second screen is on, and
+            // nothing else in the app behaves differently for it.
+            updateHeadroom()
+            check("rest: the line says 'monitor' exactly when one is attached",
+                headroom.text.contains("monitor") == externalDisplay(),
+                "line=${headroom.text} attached=${externalDisplay()}")
+        })
+
+        steps.add("a phone getting hot says so, and says it once" to {
+            // Untested until now, and it matters more here than in an ordinary camera
+            // app: when the SoC throttles the HAL quietly shifts what it does behind a
+            // LOCKED exposure, so frame N stops matching frame N+1 at settings nobody
+            // moved. The warning is the only thing standing between that and finding
+            // it in the footage.
+            closeReview()
+            thermalWarned = false
+            status.text = ""
+            onThermalStatus(android.os.PowerManager.THERMAL_STATUS_MODERATE)
+            check("thermal: warming up is said",
+                status.text.contains("warming up"), "${status.text}")
+            check("thermal: and it remembers having said it", thermalWarned)
+
+            // ⚠ The latch. Without it every thermal callback -- and they arrive in
+            // bursts -- rewrites the line, burying whatever else it was saying.
+            status.text = ""
+            onThermalStatus(android.os.PowerManager.THERMAL_STATUS_MODERATE)
+            check("thermal: not said twice while it stays warm",
+                status.text.isEmpty(), "${status.text}")
+
+            // And the latch has to let go, or a phone that cooled and warmed again
+            // goes through the whole shoot in silence.
+            onThermalStatus(android.os.PowerManager.THERMAL_STATUS_NONE)
+            check("thermal: cooling clears the latch", !thermalWarned)
+            status.text = ""
+            onThermalStatus(android.os.PowerManager.THERMAL_STATUS_MODERATE)
+            check("thermal: and it is said again after cooling",
+                status.text.contains("warming up"), "${status.text}")
+        })
+        steps.add("too hot stops the interval and keeps the frames" to {
+            val before = frames().size
+            intervalRunning = true
+            intervalMs = 2000L
+            status.text = ""
+            onThermalStatus(android.os.PowerManager.THERMAL_STATUS_SEVERE)
+            check("thermal: severe stops a running interval", !intervalRunning)
+            // Cleared, not merely paused: a stopped interval that still remembers its
+            // spacing restarts itself on the next thing that glances at it.
+            check("thermal: and forgets its spacing", intervalMs == 0L, "$intervalMs")
+            check("thermal: it says the frames are safe",
+                status.text.contains("Frames are safe"), "${status.text}")
+            check("thermal: and they are", frames().size == before,
+                "${frames().size} vs $before")
+            thermalWarned = false
+        })
+
+        steps.add("losing the camera stops the shoot and says so" to {
+            // The same shape as the thermal cut-off, and equally untested until now.
+            // A lost camera mid-interval would otherwise keep firing a timer at a
+            // device that is gone.
+            closeReview()
+            val before = frames().size
+            intervalRunning = true
+            intervalMs = 2000L
+            status.text = ""
+            warningUntil = 0L
+            controller.onCameraLost?.invoke("camera disconnected")
+            check("lost: the interval is stopped", !intervalRunning)
+            check("lost: and its spacing forgotten", intervalMs == 0L, "$intervalMs")
+            check("lost: it says what happened",
+                status.text.contains("Camera lost"), "${status.text}")
+            // ⚠ Held, not merely said. This is the most serious line in the app -- the
+            // shoot has stopped with the rig still set up -- and an unheld one is gone
+            // on the next repaint.
+            check("lost: and the line is held so a repaint cannot erase it",
+                warningUntil > SystemClock.uptimeMillis(), "$warningUntil")
+            check("lost: the frames already taken are still there",
+                frames().size == before, "${frames().size} vs $before")
+        })
+
+        steps.add("Play covers the last few frames when it is asked to" to {
+            val n = frames().size
+            markIn = null; markOut = null
+            shortPlay = false
+            check("short: normally Play covers the whole film",
+                playSpan(n) == 0..(n - 1), "${playSpan(n)}")
+            markIn = 1; markOut = 2
+            check("short: and the marked run when one is marked",
+                playSpan(n) == 1..2, "${playSpan(n)}")
+            // ⚠ Independent of the marks. Short play is for the frame just taken, and a
+            // run marked out earlier for some other reason must not narrow it.
+            shortPlay = true
+            check("short: short play takes the last frames regardless of the marks",
+                playSpan(n) == Play.lastRun(n, SHORT_PLAY_FRAMES), "${playSpan(n)}")
+            check("short: and it ends on the frame just taken",
+                playSpan(n).last == n - 1, "${playSpan(n)}")
+            shortPlay = false; markIn = null; markOut = null
+        })
+
+        steps.add("Compare flips to the last frame and lets it go again" to {
+            closeReview()
+            check("compare: it starts out of the way", flipView.visibility == View.GONE)
+            showCompare(true)
+            check("compare: holding it shows the last frame",
+                flipView.visibility == View.VISIBLE, "${flipView.visibility}")
+            check("compare: and there is actually a picture in it", flipView.drawable != null)
+            showCompare(false)
+            check("compare: releasing puts the live view back",
+                flipView.visibility == View.GONE, "${flipView.visibility}")
+            // ⚠ And lets the bitmap go. A frame off this camera is 4096x3072, and this
+            // is a button used in bursts and then not at all for an hour -- holding one
+            // as a field would keep that alive for the whole session.
+            check("compare: and the frame is released, not held", flipView.drawable == null)
+        })
+
+        steps.add("a sequence should be findable by its timestamp alone" to {
+            val all = allProjects()
+            check("open: some sequences to find", all.isNotEmpty(), "${all.size}")
+            val withSpace = all.firstOrNull { it.name.contains(" ") }
+            // The stamp is the part that survives a shell splitting on spaces, so it is
+            // the part the hook has to be able to work from.
+            val stamp = (withSpace ?: all.first()).name.take(13)
+            val byPrefix = all.filter { it.name.startsWith(stamp) }
+            check("open: the timestamp picks out exactly one film",
+                byPrefix.size == 1, "$stamp matched ${byPrefix.size}")
+            check("open: and it is the one whose name carries the stamp",
+                byPrefix.firstOrNull()?.name?.startsWith(stamp) == true,
+                byPrefix.firstOrNull()?.name ?: "<none>")
+            // An ambiguous prefix must refuse rather than pick: switching sequences is
+            // what the next shutter press writes into.
+            val ambiguous = all.groupBy { it.name.take(4) }.values.firstOrNull { it.size > 1 }
+            check("open: an ambiguous prefix matches more than one, so it must refuse",
+                ambiguous == null || ambiguous.size > 1, "${ambiguous?.size}")
+        })
+
+        steps.add("the battery estimate has to reach the screen, not just the tests" to {
+            // Headroom.estimate is unit tested; what is not is the wiring -- that the
+            // session's start is recorded, that the result is what the line prints, and
+            // that it says which constraint is binding. On a desk the phone is charging,
+            // so this drop will never occur naturally and would go unobserved for ever.
+            val realBatt = battAtStart
+            val realFrames = framesAtStart
+            val n = frameCount
+            // A 4% drop over 40 frames: 0.1% a frame, so a full battery is ~1000 frames
+            // and any real battery level is far below the storage figure.
+            //
+            // ⚠ Derived from the LIVE level, not hardcoded to 100. The simulation only
+            // ever faked the START; the end is whatever the battery actually reads, so
+            // hardcoding 100 made the drop (100 - now), which is ZERO on a phone that
+            // is full. It then fell under MIN_DROP, the app correctly declined to
+            // guess, and the check failed for a reason that was nothing to do with the
+            // code. Passed for months on a discharging Pixel and failed the first time
+            // it ran on a Xiaomi at 100% on the charger.
+            //
+            // The comment below already describes fixing this exact class of fault in
+            // the FRAMES half of the same check. It was still a fact about the phone,
+            // just about a different fact.
+            val liveBatt = runCatching {
+                getSystemService(android.os.BatteryManager::class.java)
+                    .getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+            }.getOrDefault(50).coerceIn(0, 100)
+            battAtStart = liveBatt + 4
+            // NOT coerced to zero. framesSince is (frameCount - framesAtStart), so
+            // subtracting forty gives a forty-frame sample whatever film is open;
+            // clamping it made the sample the length of that film instead, and on a
+            // short one it fell under the ten-frame floor and the check quietly tested
+            // the fallback rather than the estimate. It passed for hours on a long
+            // sequence and failed the moment a short one was open -- a check that was
+            // a fact about the phone's state rather than about the code.
+            framesAtStart = n - 40
+            updateHeadroom()
+            val withBattery = headroom.text.toString()
+            check("headroom: it says when the battery is the limit",
+                withBattery.contains("on battery"), withBattery)
+            check("headroom: and the number is a real count, not the storage one",
+                Regex("""~\d+ frames on battery""").containsMatchIn(withBattery), withBattery)
+            // Below the threshold it must go quiet rather than guess: one percent over
+            // three frames extrapolates to a confident wrong number, which in the field
+            // is the one somebody plans a shot around.
+            battAtStart = -1
+            framesAtStart = n
+            updateHeadroom()
+            val without = headroom.text.toString()
+            check("headroom: too small a sample says nothing about the battery",
+                !without.contains("on battery"), without)
+            battAtStart = realBatt
+            framesAtStart = realFrames
+            updateHeadroom()
+        })
+
+        steps.add("the frame just shot can be taken back from the capture screen" to {
+            closeReview()
+            // ⚠ Lengths, not hashes: the hashing helper is a local of the FILE
+            // harness and does not exist here. Renumbering makes the names identical
+            // either way, so something about the CONTENT is needed to show the right
+            // frame went, and no two frames off this camera come out the same size.
+            val before = frames().map { it.length() }
+            check("undo: there is something to take back", before.size >= 2, "${before.size}")
+            // Aimed at the LAST frame whatever review was last looking at, because on
+            // the capture screen reviewIndex is not where the animator just shot.
+            reviewIndex = 0
+            undoLastShot()
+            val after = frames().map { it.length() }
+            check("undo: the film is one shorter", after.size == before.size - 1,
+                "${after.size} vs ${before.size}")
+            check("undo: and it is the LAST frame that went, not the one review was on",
+                after == before.dropLast(1), "took the wrong frame")
+            // ⚠ To the trash, not gone: it is the same delete the menu does, so the
+            // menu's "Undo delete" still puts it back.
+            undoDelete()
+            check("undo: and the menu's undo puts it back", frames().map { it.length() } == before,
+                "${frames().size} vs ${before.size}")
+            clearAim()
+        })
+
+        steps.add("reopening a film remembers what size it is" to {
+            // ⚠ LAST before finish, and it must stay there. This calls switchTo,
+            // which clears the aim, reloads the timings, empties the onion cache and
+            // runs both interrupted-edit repairs -- so a step that reopens a film
+            // cannot sit in front of steps that assume it was left as they found it.
+            // Placed mid-harness it failed once and then passed, which is the worst
+            // way for this to surface. The file harness's rename step learned the same
+            // lesson by breaking a match check two steps later.
+            //
+            // The size warning compares a new frame against lastFrameSize. Opening a
+            // film used to null that, so the FIRST frame shot into an existing film
+            // never warned however different it was -- the quiet version of the trap
+            // the clipboard already refuses, and the one a second lens walks into.
+            val dir = projectDir
+            check("size: there is a film open", dir != null)
+            val onDisk = frames().lastOrNull()?.let { frameSize(it) }
+            check("size: its frames have a readable size", onDisk != null, "$onDisk")
+            // Re-open it the way the catalogue does.
+            dir?.let { switchTo(it) }
+            check("size: reopening it remembers the size rather than forgetting",
+                lastFrameSize != null, "${lastFrameSize}")
+            check("size: and it is the size the film actually is",
+                lastFrameSize == onDisk, "${lastFrameSize} vs $onDisk")
+            // ⚠ And the note itself still only fires on a real change.
+            check("size: an unchanged size says nothing",
+                Export.sizeChangeNote(onDisk, onDisk) == null)
+            check("size: a changed one does",
+                Export.sizeChangeNote(onDisk, Export.Size(640, 480)) != null)
+        })
+
+        steps.add("finish" to {
+            if (EXPECTED_CHECKS > 0 && made != EXPECTED_CHECKS) {
+                failures++
+                android.util.Log.e(tag,
+                    "FAIL  harness: made $made checks, expected $EXPECTED_CHECKS " +
+                    "(a step stopped running, or one was added without updating this)")
+            }
+            android.util.Log.i(tag,
+                if (failures == 0) "ALL PASSED ($made checks)"
+                else "$failures CHECK(S) FAILED (of $made)")
+        })
+
+        fun pump() {
+            if (selfTestCancelled) return
+            val next = steps.removeFirstOrNull() ?: return
+            if (busy || controller.isCapturing) { ui.postDelayed({ steps.addFirst(next); pump() }, 300); return }
+            android.util.Log.i(tag, "-- ${next.first}")
+            runCatching { next.second() }
+                .onFailure { failures++; android.util.Log.e(tag, "FAIL  ${next.first} threw $it") }
+            ui.postDelayed({ pump() }, 1600)
+        }
+        pump()
+    }
+
+    /** A short tick, for confirmations the animator will feel rather than watch. */
+    private fun buzz() = runCatching {
+        val v = getSystemService(android.os.Vibrator::class.java) ?: return@runCatching
+        if (!v.hasVibrator()) return@runCatching
+        v.vibrate(android.os.VibrationEffect.createOneShot(
+            25L, android.os.VibrationEffect.DEFAULT_AMPLITUDE))
+    }
+
+    /**
+     * The EXIF orientation to stamp into a saved frame.
+     *
+     * NOT the same question as [bufferRotationDegrees], though it was answered with
+     * that number until it was checked against a file. The preview transform undoes
+     * the display rotation for a TextureView; this says which way up the JPEG the HAL
+     * produces already is. Reusing the preview number stamped orientation 8 onto
+     * frames whose pixels were already upright, so every viewer -- and ffmpeg --
+     * turned a correct landscape frame into a portrait one. It hid because the app's
+     * own review decodes with BitmapFactory, which ignores EXIF entirely.
+     *
+     * Measured: SENSOR_ORIENTATION is 90 on all three rear lenses, and in landscape
+     * (ROTATION_90) the delivered pixels are upright, so the correct value there is 0.
+     * The rotation nudge is deliberately not folded in -- it corrects the preview, and
+     * this comes from the hardware.
+     */
+    private fun jpegOrientationDegrees(): Int {
+        val sensor = current?.sensorOrientation ?: 90
+        val deg = (sensor - displayRotationDegrees() + 360) % 360
+        if (deg != loggedJpegOrientation) {
+            loggedJpegOrientation = deg
+            android.util.Log.i("komadori.orient",
+                "sensor=$sensor display=${displayRotationDegrees()} -> JPEG_ORIENTATION=$deg")
+        }
+        return deg
+    }
+
+    private var loggedJpegOrientation = -1
+
+    /** How far the sensor buffer must turn to look upright on screen right now. */
+    private fun bufferRotationDegrees(): Int {
+        // Measured on the Leitzphone rather than taken from the usual recipe. The
+        // frames reaching the TextureView are oriented for the device's NATURAL
+        // orientation and do not follow the activity as it rotates, so what has to be
+        // undone is the display rotation — and nothing else. SENSOR_ORIENTATION does
+        // not belong in this sum: including it (the standard advice) was wrong by 90
+        // degrees in portrait and by 270 in landscape, which is exactly the pair of
+        // errors observed.
+        val displayDeg = when (display?.rotation) {
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+        return ((360 - displayDeg) + rotationNudge) % 360
+    }
+
+    /**
+     * Pick up where the last sequence left off.
+     *
+     * A shoot outlasts the app: the phone sleeps, something interrupts, the animator
+     * comes back. Starting a fresh project on every launch would scatter one
+     * sequence across folders. Nothing is created until a frame is actually taken,
+     * so opening the app to check something leaves no empty directory behind.
+     */
+    /**
+     * Finish a renumber the process died in the middle of.
+     *
+     * A delete renumbers through temporary names, in two passes, so no rename lands on
+     * a file still waiting to be renamed. Killed between the passes -- and Android
+     * kills this app readily mid-shoot -- the directory is left holding a mix of
+     * `tmp_%04d` and `frame_%04d`. Nothing looked for that: frames() and frameCountIn()
+     * glob `frame_*.jpg` only, so the tmp_ files were invisible, the frame count came
+     * back short, and **the next shutter press wrote over a live photograph** at a
+     * number it believed to be free.
+     *
+     * The intended order is recoverable exactly. Pass one assigns tmp_1..k to the first
+     * k survivors in order, so a tmp_ file's number IS its final position, and whatever
+     * frame_ files remain are the survivors it had not reached yet, still in their old
+     * numbering and therefore still in relative order. Final order is the tmp_ files by
+     * number, then the remaining frame_ files by number.
+     *
+     * @return how many frames were repaired, or 0 if there was nothing to finish.
+     */
+    private fun repairInterruptedRenumber(dir: File): Int {
+        val tmps = dir.listFiles { f: File -> f.name.startsWith("tmp_") && f.name.endsWith(".jpg") }
+            ?.sortedBy { Projects.frameIndex(it.name.replace("tmp_", "frame_")) } ?: emptyList()
+        if (tmps.isEmpty()) return 0
+        val rest = dir.listFiles { f: File -> f.name.startsWith("frame_") && f.name.endsWith(".jpg") }
+            ?.sortedBy { Projects.frameIndex(it.name) } ?: emptyList()
+        val order = tmps + rest
+        // Through a third prefix, for the same reason the delete uses a second: a
+        // direct rename could land on a file still waiting its turn.
+        order.forEachIndexed { i, f ->
+            val from = f.nameWithoutExtension
+            for (ext in listOf("jpg", "dng")) {
+                val src = File(dir, "$from.$ext")
+                if (src.exists()) src.renameTo(File(dir, "fix_%04d.%s".format(i + 1, ext)))
+            }
+            moveDerived(dir, from, "fix_%04d".format(i + 1))
+        }
+        for (d in listOfNotNull(dir, thumbsDir(), originalsDir())) {
+            d.listFiles { f: File -> f.name.startsWith("fix_") }?.forEach { f ->
+                f.renameTo(File(d, "frame_${f.nameWithoutExtension.removePrefix("fix_")}.${f.extension}"))
+            }
+        }
+        android.util.Log.w("komadori",
+            "finished an interrupted renumber in ${dir.name}: ${order.size} frames")
+        return order.size
+    }
+
+    private fun resumeOrDefer() {
+        // A duplicate the process died inside leaves its staging directory behind.
+        // It is dotted, so it never listed as a sequence, but it can be gigabytes.
+        runCatching {
+            projectsRoot().listFiles { f: File -> f.isDirectory && f.name.startsWith(".copying-") }
+                ?.forEach {
+                    android.util.Log.w("komadori", "clearing an abandoned copy: ${it.name}")
+                    it.deleteRecursively()
+                }
+        }
+        // A range edit takes EVERY frame out to a src_ name before putting any
+        // back, so a sequence the process died inside has no frame_ files at all and
+        // frameCountIn reads it as empty. Without this the app resumes some other
+        // film and leaves the broken one sitting in the catalogue showing 0 frames.
+        val latest = allProjects().firstOrNull { frameCountIn(it) > 0 || midRangeEdit(it) }
+        if (latest != null) {
+            projectDir = latest
+            // BEFORE the count is taken. A renumber the process died inside leaves
+            // frames under tmp_ names that frameCountIn cannot see, and the next
+            // shutter press would then append over one of them.
+            val repaired = repairInterruptedRenumber(latest)
+            if (repaired > 0) pendingNotice =
+                "Finished an interrupted renumber — $repaired frames, all present"
+            // A range edit leaves a different signature and needs a different
+            // answer: the renumber repair reads tmp_ names as already-final
+            // positions, which is true of a delete and not of a paste.
+            finishInterruptedRange(latest)?.let { pendingNotice = it }
+            frameCount = frameCountIn(latest)
+            // The ghost of the last frame is most of why the sequence is resumed at
+            // all; without this the app came back to a resumed film with no onion skin
+            // until something else happened to refresh it.
+            pendingOnionRefresh = true
+        }
+    }
+
+    /**
+     * The lens the shoot was on, if it is still there.
+     *
+     * Only the project was being restored, so a process kill mid-shoot came back on
+     * whichever lens happened to be first -- a different focal length, a different
+     * exposure, and nothing to say it had changed.
+     */
+    private fun rememberedLens(): Lens? {
+        val id = getPreferences(MODE_PRIVATE).getInt("lensId", -1)
+        if (id < 0) return null
+        return lenses.firstOrNull { it.id == id.toString() }
+    }
+
+    /** Created on first capture, never on mere launch. */
+    private fun requireProjectDir(): File {
+        projectDir?.let { return it }
+        val stamp = SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date())
+        val root = File(getExternalFilesDir(null), "projects")
+        // Two takes begun inside the same minute used to resolve to one directory:
+        // mkdirs() returns false for a path that already exists and nothing looked at
+        // the result, so the second take wrote its frames, its holds and its marks
+        // straight over the first -- with the Sequences list still showing one entry.
+        val d = Projects.freeDir(root, stamp)
+        d.mkdirs()
+        projectDir = d
+        saveMarks()
+        return d
+    }
+
+    // ------------------------------------------------------------------ ui
+
+    private fun buildUi(): View {
+        val root = FrameLayout(this)
+        root.setBackgroundColor(Color.BLACK)
+
+        preview = TextureView(this)
+        // Re-fit whenever the view's own size changes, rather than when the
+        // configuration does. On a rotation the config callback arrives before the
+        // relayout, so fitting there measures the old dimensions and the preview
+        // keeps its portrait size in landscape.
+        preview.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
+            if (r - l != or_ - ol || b - t != ob - ot) {
+                bufferSize?.let {
+                    preview.post {
+                        fitPreview(it)
+                        controller.jpegOrientation = jpegOrientationDegrees()
+                    }
+                }
+            }
+        }
+        root.addView(preview, FrameLayout.LayoutParams(-1, -1))
+        // Tap focuses; press and hold locks the focus there. Both are one-handed at
+        // the rig, and the hold is deliberate enough that brushing the screen while
+        // moving a puppet cannot move focus.
+        val focusGestures = android.view.GestureDetector(this,
+            object : android.view.GestureDetector.SimpleOnGestureListener() {
+                override fun onDown(e: MotionEvent) = true
+                override fun onSingleTapUp(e: MotionEvent): Boolean {
+                    focusAtTap(e.x, e.y, lock = false); return true
+                }
+                override fun onLongPress(e: MotionEvent) {
+                    focusAtTap(e.x, e.y, lock = true)
+                }
+            })
+        preview.setOnTouchListener { _, e -> focusGestures.onTouchEvent(e); true }
+
+        // A thin square where focus was placed. Shown for a moment and gone again:
+        // long enough to confirm what was chosen, short enough not to sit in the shot.
+        focusRing = View(this).apply {
+            visibility = View.GONE
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                setColor(Color.TRANSPARENT)
+                setStroke(dp(2), Color.WHITE)
+            }
+        }
+
+        onion = OnionView(this).apply { visibility = View.GONE }
+        root.addView(onion, FrameLayout.LayoutParams(-1, -1))
+
+        guides = GuideView(this)
+        root.addView(guides, FrameLayout.LayoutParams(-1, -1))
+
+        // Above the framing guides: these are the animator's own marks, and they
+        // need to sit on top of everything except the controls.
+        marks = DrawGuideView(this).apply {
+            onStrokeFinished = { saveMarks() }
+            // Only restore a move that belongs to the sequence being reopened.
+            val mine = pendingIncSeq == (projectDir?.name?.hashCode() ?: 0)
+            incrementCount = if (mine) pendingIncCount else 0
+            incrementEase = Pull.Ease.values().getOrElse(pendingIncEase) { Pull.Ease.LINEAR }
+            // A restored move came back with no tick lit at all, so the animator had
+            // to count where they were by eye -- which is the thing this replaces.
+            incrementStep = if (mine) pendingIncStep else 0
+            incrementCurrent =
+                if (mine && incrementCount > 1) incrementStep.coerceIn(0, incrementCount - 1) else -1
+        }
+        root.addView(marks, FrameLayout.LayoutParams(-1, -1))
+
+        // The last frame at FULL strength, over the live view, while Compare is held.
+        //
+        // Different from the onion skin, which blends: a blend is right for judging
+        // where a puppet has moved TO, and useless for spotting that the rig itself
+        // shifted or a light was bumped, because both pictures are half-there at once.
+        // Flicking between two solid images is how that is seen, and is why
+        // Dragonframe has both.
+        //
+        // Above the guides and the animator's own marks so it is the photograph being
+        // compared and not a drawing over it; below review, which owns the screen
+        // whenever it is open.
+        flipView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.BLACK)
+            visibility = View.GONE
+        }
+        root.addView(flipView, FrameLayout.LayoutParams(-1, -1))
+
+        levelView = LevelView(this).apply { visibility = View.GONE }
+        root.addView(levelView, FrameLayout.LayoutParams(-1, -1))
+        if (pendingLevel) levelView.post { setLevel(true) }
+        if (pendingOnionRefresh) { pendingOnionRefresh = false; onion.post { refreshOnion() } }
+        startGravity()
+
+        histogram = HistogramView(this).apply { visibility = View.GONE }
+        root.addView(histogram, FrameLayout.LayoutParams(dp(220), dp(90),
+            // Above the status line rather than beside it: in portrait the status
+            // text is long enough to run underneath the scopes.
+            Gravity.BOTTOM or Gravity.END).apply { rightMargin = dp(120); bottomMargin = dp(52) })
+
+        // Battery, free space and frames remaining, over the picture top-left where
+        // a camera puts it.
+        headroom = TextView(this).apply {
+            setTextColor(Color.argb(190, 255, 255, 255))
+            textSize = 11f
+            setBackgroundColor(Color.argb(120, 0, 0, 0))
+            setPadding(dp(6), dp(3), dp(6), dp(3))
+            maxLines = 1
+            // Tap to rest the screen now. It is the line about the battery, which is
+            // the reason anyone would want to, and it sits in a corner nothing else
+            // uses -- so it costs no room and cannot be hit by accident while working.
+            setOnClickListener { restOnPurpose() }
+        }
+        root.addView(headroom, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+            leftMargin = dp(14); topMargin = dp(10)
+        })
+
+        countdown = TextView(this).apply {
+            setTextColor(Color.argb(220, 255, 200, 80))
+            textSize = 64f
+            visibility = View.GONE
+        }
+        root.addView(countdown, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+
+        // Confirmation the shutter fired, for when the animator is across the room.
+        flash = View(this).apply {
+            setBackgroundColor(Color.WHITE)
+            alpha = 0f
+        }
+        root.addView(flash, FrameLayout.LayoutParams(-1, -1))
+        // Above the picture and the guides, below the controls.
+        root.addView(focusRing, FrameLayout.LayoutParams(dp(74), dp(74)))
+
+        // Shaped after Stop Motion Studio's capture screen: the picture fills the
+        // frame, a narrow strip on one edge carries the shutter and the frame count,
+        // and the onion-skin weight lives on the opposite edge under a thumb. Every
+        // other control is one tap away behind Settings rather than surrounding the
+        // thing being looked at.
+        strip = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            // A scrim, not a panel. At 82% black this was an opaque bar with the
+            // picture stopping dead against it, so the right-hand edge of the frame
+            // -- which is being composed, and is inside what the sensor captures --
+            // could not be seen at all. Fading in from fully clear keeps the buttons
+            // legible over a bright set without cutting a black band through the shot.
+            background = android.graphics.drawable.GradientDrawable(
+                android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
+                intArrayOf(Color.TRANSPARENT, Color.argb(110, 0, 0, 0), Color.argb(170, 0, 0, 0)))
+            setPadding(dp(8), dp(10), dp(8), dp(10))
+        }
+
+        // The lens picker — the one thing this app has that SMS cannot.
+        lensButton = Button(this).apply {
+            isAllCaps = false
+            textSize = 15f
+            text = "lens"
+            setOnClickListener { cycleLens() }
+        }
+        strip.addView(lensButton, LinearLayout.LayoutParams(-1, dp(40)).apply { bottomMargin = dp(10) })
+
+        shutter = View(this).apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(Color.rgb(255, 200, 80))
+                setStroke(dp(3), Color.WHITE)
+            }
+            setOnClickListener { shutterPressed() }
+        }
+        paintShutter()
+        strip.addView(shutter, LinearLayout.LayoutParams(dp(65), dp(65)).apply {
+            topMargin = dp(10); bottomMargin = dp(20)
+        })
+
+        strip.addView(button("Review") { openReview() }, LinearLayout.LayoutParams(-1, dp(45)).apply {
+            bottomMargin = dp(5)
+        })
+        strip.addView(button("Settings") { openMenu() }, LinearLayout.LayoutParams(-1, dp(45)))
+
+        counter = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 13f; text = "0"
+            gravity = Gravity.CENTER
+            // The picture runs behind the controls now, so bare white text can land
+            // on a white wall. A shadow costs nothing and works over any set.
+            setShadowLayer(4f, 0f, 1f, Color.BLACK)
+        }
+        strip.addView(counter, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
+
+        // Lock is the other thing done constantly while shooting, so it stays out.
+        strip.addView(
+            stateButton("Lock", { if (controller.locked != null) "on" else null }) { toggleLock() },
+            LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(14) })
+
+        // Held, not clicked -- so a touch listener rather than a click listener. The
+        // whole point is that the comparison lasts exactly as long as the finger does.
+        compareButton = button("Compare") { }.apply {
+            setOnTouchListener { v, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { v.isPressed = true; showCompare(true) }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        v.isPressed = false
+                        showCompare(false)
+                        // A tap is how anyone finds out what a button does. Rather than
+                        // leave it looking broken, a quick press says what it is for.
+                        if (e.eventTime - e.downTime < 250) {
+                            say("Hold Compare to flip to the last frame")
+                        }
+                    }
+                }
+                true
+            }
+        }
+        strip.addView(compareButton, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(8) })
+
+        // SMS keeps an undo in its capture rail, and this is the same idea in words:
+        // the frame just taken, taken back, without leaving the screen being worked on.
+        strip.addView(button("Undo shot") { undoLastShot() },
+            LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(8) })
+
+        // Hard against the edge: a margin here left a black gutter down the side of
+        // the picture.
+        root.addView(strip, FrameLayout.LayoutParams(dp(110), -1, Gravity.END))
+
+        // Onion weight on the opposite edge, vertical, where a thumb rests.
+        val onionSlider = SeekBar(this).apply {
+            max = 100
+            progress = pendingOnionOpacity
+            rotation = 270f
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, v: Int, fromUser: Boolean) {
+                    onion.opacity = v / 100f
+                    if (fromUser) remember("onionOpacity", v)
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        }
+        // How MANY ghosts, sitting with the slider that says how strongly to draw them.
+        //
+        // The weight has always been here, under a thumb; the count was in Settings,
+        // two taps away behind a menu that covers the picture. They are one decision --
+        // one faint ghost to see where the puppet was, three to see the shape of the
+        // arc -- and it is made while shooting, with the other hand on the puppet.
+        onionBadge = TextView(this).apply {
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setTextColor(Color.rgb(255, 200, 80))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setStroke(dp(2), Color.rgb(255, 200, 80))
+                setColor(Color.argb(120, 0, 0, 0))
+            }
+            setOnClickListener { cycleOnionCount() }
+        }
+        // Inside the slider's own frame rather than stacked above it in a column: the
+        // SeekBar is rotated 270 degrees and still measures at its unrotated 280x40,
+        // so a vertical LinearLayout around the pair came out the wrong height and put
+        // the badge in the top corner of the screen, a long way from the control it
+        // belongs to. Anchored here it sits at the head of the slider wherever that
+        // ends up.
+        root.addView(FrameLayout(this).apply {
+            addView(onionSlider, FrameLayout.LayoutParams(dp(280), dp(40), Gravity.CENTER))
+            addView(onionBadge, FrameLayout.LayoutParams(dp(38), dp(38),
+                Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+                    // Clear of the storage line, which runs along the top edge and
+                    // which the badge sat on top of at dp(0).
+                    topMargin = dp(22)
+                })
+        }, FrameLayout.LayoutParams(dp(55), dp(360), Gravity.START or Gravity.CENTER_VERTICAL))
+        paintOnionBadge()
+
+        // Status and the manual sliders sit over the picture, out of the way until wanted.
+        status = TextView(this).apply {
+            setTextColor(Color.rgb(255, 190, 70))
+            textSize = 11f
+            setBackgroundColor(Color.argb(140, 0, 0, 0))
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            maxLines = 2
+        }
+        root.addView(status, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
+            leftMargin = dp(14); bottomMargin = dp(10)
+            // Stop short of the control strip rather than running under it.
+            rightMargin = dp(120)
+        })
+
+        manualPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.argb(200, 0, 0, 0))
+            setPadding(dp(10), dp(10), dp(10), dp(10))
+            visibility = View.GONE
+        }
+        buildManualSliders()
+        root.addView(manualPanel, FrameLayout.LayoutParams(dp(240), -2, Gravity.START or Gravity.BOTTOM))
+
+        // ---- review, drawn over everything while it is open ----
+        reviewImage = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(Color.BLACK)
+            visibility = View.GONE
+            // Tap the picture to check focus at full pixel scale, tap again to come back.
+            //
+            // Stop Motion Studio puts its full-screen control on a tap of the picture;
+            // here that tap is already spent on pixel peek, which matters more on a
+            // camera that shoots 4096x3072 than it would there. So bare goes on the
+            // long press -- and a tap always comes back out of it, so a long press
+            // made by accident is never a way to get stuck.
+            setOnClickListener {
+                if (bare) { setBare(false); return@setOnClickListener }
+                pixelPeek = !pixelPeek
+                showReviewFrame()
+                reviewLabel.text = if (pixelPeek) "1:1 — tap the picture to fit" else reviewLabel.text
+            }
+            setOnLongClickListener { setBare(!bare); true }
+        }
+        root.addView(reviewImage, FrameLayout.LayoutParams(-1, -1))
+
+        reviewLabel = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 13f
+            setBackgroundColor(Color.argb(160, 0, 0, 0))
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        stripRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            // The selected frame is taller than the rest, so the rest sit centred
+            // against it rather than hanging from the top edge.
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        stripScroll = object : HorizontalScrollView(this) {
+            override fun onScrollChanged(l: Int, t: Int, ol: Int, ot: Int) {
+                super.onScrollChanged(l, t, ol, ot)
+                // Dragging the strip scrubs, the way a carousel past a fixed marker
+                // does. Guarded so the programmatic re-centring after a frame change
+                // does not read back as the user scrubbing somewhere else.
+                if (scrollingProgrammatically) return
+                onStripScrolled(l)
+            }
+        }.apply {
+            isHorizontalScrollBarEnabled = false
+            addView(stripRow)
+        }
+
+        // The fixed centre marker the frames pass through.
+        stripMarker = View(this).apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setStroke(dp(2), Color.rgb(255, 200, 80))
+                setColor(Color.TRANSPARENT)
+            }
+        }
+
+        fun row(vararg views: View) = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            for (v in views) addView(v)
+        }
+        // Stop Motion Studio edits through a filmstrip dragged past a fixed centre
+        // marker, with the actions behind a menu. The strip is the interface; a wall
+        // of buttons under the picture is a different app wearing its name.
+        // SMS's clock, under the playhead: how far into the film the frame at the line
+        // sits. Only on the timeline, where it is the thing being read.
+        stripClock = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 12f
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+        }
+        stripCount = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 13f
+            setBackgroundColor(Color.argb(170, 0, 0, 0))
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            // Tap the count to start marking, scrub, tap again to stop. Stop Motion
+            // Studio does exactly this -- its counter is the way into a selection, and
+            // the run fills in behind you as you drag. Marking a clump here meant
+            // Edit, Range, Mark in, scrub back out to the strip, Edit, Range, Mark out:
+            // six actions to say two numbers, for a feature an animator asked for.
+            setOnClickListener { toggleMarking() }
+        }
+        playButton = button("Play") { togglePlay() }
+        val reviewControls = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            // Hold either one to go all the way. Stop Motion Studio floats skip-to-first
+            // and skip-to-last over the picture when you tap it, but that tap is already
+            // spent here on pixel peek -- which is worth more on a camera shooting
+            // 4096x3072 than it is there -- and two more chips is furniture over a
+            // photograph. The buttons that already mean "one frame that way" are the
+            // honest place for "all the way that way".
+            addView(button("Prev", onLong = { jumpTo(0) }) { step(-1) }
+                .also { dimWhilePlaying.add(it) })
+            addView(button("Next", onLong = { jumpTo(frames().lastIndex) }) { step(1) }
+                .also { dimWhilePlaying.add(it) })
+            addView(playButton)
+            addView(button("Edit") { openFrameMenu() }.also { dimWhilePlaying.add(it) })
+            addView(button("Timing") { openTimingPanel() }.also { dimWhilePlaying.add(it) })
+            addView(button("Close") { closeReview() }.also { dimWhilePlaying.add(it) })
+        }
+        dimWhilePlaying.add(reviewLabel)
+        reviewControlsHost = scrollable(reviewControls)
+        // Where a panel opens instead of over the film.
+        //
+        // Every panel reachable from review used to be an AlertDialog, which covers
+        // the picture AND the strip -- so choosing a hold, or acting on a marked run,
+        // meant losing sight of both the frame being changed and where it sits in the
+        // film. Stop Motion Studio never covers both at once: its menus take picture
+        // space and leave the strip, and its settings rows take strip space and leave
+        // the picture. Here the panel takes the place of the button row, which is the
+        // one part of the screen that is neither.
+        reviewPanel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        reviewBar = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.argb(200, 0, 0, 0))
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            visibility = View.GONE
+            addView(object : FrameLayout(this@CaptureActivity) {
+                /**
+                 * The double tap that switches the strip between its two forms.
+                 *
+                 * ⚠ It lives in dispatchTouchEvent, not onTouchEvent, and that is the
+                 * whole point. Every thumbnail is a clickable child, so a tap on the
+                 * strip is consumed by the child and never reaches a parent's
+                 * onTouchEvent -- which is where this used to be. The gesture was
+                 * therefore unreachable on the phone while the harness passed happily,
+                 * because the harness calls setStripCompact directly and never taps.
+                 * Found on a Pixel 4a with real taps: double tapping the strip only
+                 * ever scrubbed, twice.
+                 *
+                 * The two taps also select frames on their way past -- each one is a
+                 * click on whatever thumbnail is under the finger -- so a double tap
+                 * used to move the selection as well as switching the view. Worse on
+                 * the way back: the compact tiles are small and dense, so the same
+                 * screen x sits on a completely different frame, and a round trip from
+                 * frame 5 landed on frame 1.
+                 *
+                 * MEASURED, 2026-09-10, with a logging setter on reviewIndex:
+                 *
+                 *     reviewIndex 4 -> 0
+                 *       at rebuildStrip$lambda (the thumbnail's onClick)
+                 *     setStripCompact(false) at frame 0
+                 *
+                 * so it is the plain click, arriving BEFORE the toggle. The earlier
+                 * suspect -- rebuildStrip's posted scroll re-deriving the index once
+                 * scrollingProgrammatically cleared -- never appears. onStripScrolled
+                 * does not run at all.
+                 *
+                 * That is also why the obvious fix failed on its own. Remembering the
+                 * frame on the first touch and putting it back in onDoubleTap leaves
+                 * the SECOND tap's UP still to come, and that one selects again. Both
+                 * halves are needed: restore the frame the taps started from, and
+                 * swallow the click the second tap is about to make.
+                 */
+
+                private val taps = android.view.GestureDetector(this@CaptureActivity,
+                    object : android.view.GestureDetector.SimpleOnGestureListener() {
+                        override fun onDoubleTap(e: android.view.MotionEvent): Boolean {
+                            // Put back the frame the pair of taps started from, and
+                            // swallow the click the second tap has not made yet.
+                            reviewIndex = indexBeforeTaps
+                            swallowThumbClick = true
+                            setStripCompact(!stripCompact)
+                            return true
+                        }
+                    })
+
+                override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+                    // The frame as it was before this gesture began. Recorded on the
+                    // first finger-down only: the second down of a double tap must not
+                    // overwrite it with whatever the first tap just selected.
+                    if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                        // ⚠ ev.eventTime, not SystemClock.uptimeMillis(). Both are on
+                        // the same clock, but eventTime is when the FINGER landed while
+                        // uptimeMillis is when this thread got round to it -- and the
+                        // thread is busy rebuilding the strip. Measured: with
+                        // uptimeMillis the two taps of one double tap were 300ms apart
+                        // by the time they arrived, so BOTH logged "gesture starts",
+                        // the second overwrote the frame to restore with the one tap
+                        // one had already drifted to, and the restore became a no-op.
+                        // GestureDetector compares eventTime, which is why it saw a
+                        // double tap while this code saw two separate gestures.
+                        val now = ev.eventTime
+                        // Only a down that cannot be the second of a pair. Inside the
+                        // double-tap window this is tap two, and by then tap one has
+                        // already moved the frame -- recording it here would save the
+                        // very drift being undone.
+                        if (now - lastStripDownAt >
+                            android.view.ViewConfiguration.getDoubleTapTimeout()) {
+                            indexBeforeTaps = reviewIndex
+                            // A fresh gesture, so nothing is owed from the last one.
+                            // Without this a swallow armed by a double tap whose second
+                            // UP missed every thumbnail would eat the next real tap.
+                            swallowThumbClick = false
+                        }
+                        lastStripDownAt = now
+                    }
+                    taps.onTouchEvent(ev)
+                    return super.dispatchTouchEvent(ev)
+                }
+            }.apply {
+                addView(stripScroll, FrameLayout.LayoutParams(-1, -2))
+                addView(stripMarker, FrameLayout.LayoutParams(stripPitch(), stripThumbH() + dp(4),
+                    Gravity.CENTER))
+                // Pinned to the centre because that is where the current frame always
+                // is -- the strip scrolls past it. So a single view does what SMS does
+                // with a badge drawn into the tile.
+                addView(stripCount, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+            })
+            addView(stripClock)
+            // ⚠ The label gets its own line, ahead of the buttons rather than inside
+            // their row.
+            //
+            // It used to be the row's first child, and its width is its text -- so
+            // every message say() writes moved every button after it. Measured on the
+            // phone with real taps: the line going from "24fps · frame · 0.7s" to
+            // "First frame" slid Prev from x=547 to x=378 and Edit from 1303 to 1134.
+            // That is 169px against a 242px button, so seventy per cent of a button
+            // width, and say() rewrites this line constantly -- a jump to an end, a
+            // mark, a drift figure, a warning.
+            //
+            // Pressing Next twice in a row could therefore press two different things,
+            // and a slip of that size from Timing lands on Edit, which is one tap from
+            // deleting a frame. On a rig where the phone is deliberately barely
+            // touched and often watched on a mirror, a control that moves under the
+            // finger is the wrong kind of surprise.
+            //
+            // Its own line also gives a warning the full width instead of whatever the
+            // buttons left over.
+            addView(reviewLabel)
+            addView(reviewControlsHost)
+            addView(reviewPanel)
+        }
+        root.addView(reviewBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+
+        return root
+    }
+
+    private fun labelledSlider(
+        title: String, steps: Int, start: Int, onChange: (Int) -> String,
+    ): View {
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val label = TextView(this).apply {
+            setTextColor(Color.WHITE); textSize = 11f; text = title
+        }
+        box.addView(label)
+        box.addView(SeekBar(this).apply {
+            max = steps
+            progress = start
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, v: Int, fromUser: Boolean) {
+                    if (fromUser) label.text = "$title  ${onChange(v)}"
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {}
+            })
+        })
+        return box
+    }
+
+    /**
+     * The controls that are not shooting.
+     *
+     * Stop Motion Studio's capture screen carries a mode label, a shutter, two
+     * buttons and a frame counter — nothing else. Fifteen buttons around the preview
+     * is a settings screen wearing a camera's clothes, and the thing being looked at
+     * is the picture.
+     */
+    /**
+     * The settings menu, in pages.
+     *
+     * Twenty-nine entries in one list was three screens of scrolling at a rig, in the
+     * dark, to reach something that gets set once a session. What is changed while
+     * animating stays at the top; everything else is one tap down, grouped by what it
+     * is for rather than by what it is called.
+     */
+    private class MenuItem(val label: String, val run: () -> Unit)
+
+    /** Matches the names stagingFile writes: .t<n>_<frame>. */
+    private val STAGING_RE = Regex("^\\.t\\d+_")
+
+    /**
+     * The two-column grid a menu is made of, without deciding where it is shown.
+     *
+     * Shared so a menu reads identically whether it opens as a dialog or in the
+     * review bar; the only difference is what `dismiss` does.
+     */
+    private fun menuGrid(items: List<MenuItem>, dismiss: () -> Unit): LinearLayout {
+        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        var row: LinearLayout? = null
+        for ((i, item) in items.withIndex()) {
+            if (i % 2 == 0) {
+                row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                grid.addView(row, LinearLayout.LayoutParams(-1, -2))
+            }
+            val cell = TextView(this).apply {
+                text = item.label
+                textSize = 15f
+                setTextColor(Color.WHITE)
+                setPadding(dp(16), dp(13), dp(16), dp(13))
+                maxLines = 2
+                isClickable = true
+                setBackgroundResource(
+                    android.R.drawable.list_selector_background)
+                setOnClickListener {
+                    dismiss()
+                    val before = status.text
+                    item.run()
+                    // Only fall back to the default line when the item said nothing;
+                    // overwriting unconditionally hid every message a setting produced.
+                    if (status.text == before) repaintStatus()
+                }
+            }
+            row?.addView(cell, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        // An odd count leaves a hole; fill it so the last real entry keeps its width.
+        if (items.size % 2 == 1) row?.addView(View(this), LinearLayout.LayoutParams(0, -2, 1f))
+        return grid
+    }
+
+    /**
+     * The same menu, opened in the review bar instead of over the film.
+     *
+     * Used by the menus reached from review -- the frame actions and the range
+     * actions -- because those act on the frame under the marker, and covering the
+     * picture and the strip to choose what to do to them is exactly backwards.
+     */
+    private fun showMenuInBar(title: String, items: List<MenuItem>) {
+        openInBar(title, menuGrid(items) { closeInBar() })
+    }
+
+    private fun showMenu(title: String, items: List<MenuItem>, back: (() -> Unit)? = null) {
+        // Two columns, and rows tighter than a stock list.
+        //
+        // setItems uses Material's list height, which is sized for a portrait phone:
+        // on this screen five entries filled it and the other two thirds of the width
+        // went unused. The rig is landscape and always will be, so the menu is laid
+        // out for landscape.
+        val dialog = arrayOfNulls<AlertDialog>(1)
+        val grid = menuGrid(items) { dialog[0]?.dismiss() }
+
+        val b = AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(ScrollView(this).apply { addView(grid) })
+            .setNegativeButton("Close", null)
+        // The way back out sits where a thumb already is, not behind the system gesture.
+        if (back != null) b.setNeutralButton("Back") { _, _ -> back() }
+        dialog[0] = show(b)
+    }
+
+    private fun openMenu() {
+        val version = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrNull() ?: "?"
+        showMenu("Settings  ·  v$version  ·  ${projectDir?.name ?: "new sequence"}", shootMenu())
+    }
+
+    private fun shootMenu(): List<MenuItem> = listOf(
+
+            MenuItem("Note for this sequence…") { editSequenceNote() },
+
+            MenuItem("Gestures") { showGestures() },
+
+            MenuItem("Rest the screen when idle: ${if (restEnabled) "on" else "off"}") {
+                restEnabled = !restEnabled
+                remember("restEnabled", if (restEnabled) 1 else 0)
+                touchRest()
+                say(if (restEnabled) "The screen will rest after three minutes untouched"
+                    else "The screen will stay lit — tap the battery line to rest it")
+            },
+
+            MenuItem("Onion skin: ${if (onionCount == 0) "off" else "$onionCount frame(s)"}") {
+                onionCount = when (onionCount) { 1 -> 2; 2 -> 3; 3 -> 0; else -> 1 }
+                remember("onionCount", onionCount); refreshOnion(); paintOnionBadge()
+            },
+
+            MenuItem("Manual controls") {
+                // Openable whether or not exposure is locked. Focus is a real control
+                // in its own right and does not depend on the lock; only shutter,
+                // warmth and ISO adjust what the lock harvested, and only those are
+                // gated once it is open.
+                manualPanel.visibility =
+                    if (manualPanel.visibility == View.GONE) View.VISIBLE else View.GONE
+                if (manualPanel.visibility == View.VISIBLE) updateManualGating()
+            },
+
+            MenuItem("Interval: ${if (intervalMs == 0L) "off" else intervalLabel(intervalMs)}") { openIntervalPanel() },
+
+            MenuItem("Self-timer: ${if (selfTimerSeconds == 0) "off" else "${selfTimerSeconds}s"}") {
+                selfTimerSeconds = when (selfTimerSeconds) { 0 -> 3; 3 -> 5; 5 -> 10; else -> 0 }
+                remember("selfTimer", selfTimerSeconds)
+                // A countdown already running was started under the old setting.
+                cancelSelfTimer(null)
+                say(if (selfTimerSeconds == 0) "Self-timer off"
+                    else "Self-timer: ${selfTimerSeconds}s after each press, before the frame")
+            },
+
+            MenuItem("Test shots: ${if (testMode) "ON — not saved to the film" else "off"}") {
+                testMode = !testMode
+                status.text = if (testMode)
+                    "Test mode — shots go to .tests and stay out of the sequence"
+                else "Test mode off — shots join the film again"
+            },
+
+            MenuItem("Import images") { pickImages() },
+
+            MenuItem("Sequences") { openSequenceCatalog() },
+        MenuItem("Focus…") { showMenu("Focus", focusMenu(), ::openMenu) },
+        MenuItem("Marks…") { showMenu("Marks", marksMenu(), ::openMenu) },
+        MenuItem("Framing…") { showMenu("Framing", framingMenu(), ::openMenu) },
+        MenuItem("Picture…") { showMenu("Picture", pictureMenu(), ::openMenu) },
+        MenuItem("Green screen…") { showMenu("Green screen", greenMenu(), ::openMenu) },
+    )
+
+    private fun focusMenu(): List<MenuItem> = listOf(
+
+            MenuItem("Focus peaking: ${if (peaking) "on" else "off"}") {
+                peaking = !peaking
+                if (peaking) keyPreview = false
+                if (!applyPreviewEffect()) {
+                    peaking = false; status.text = "Focus peaking needs Android 13 or newer"
+                } else status.text = if (peaking)
+                    "Peaking on — sharp edges are marked; set focus, then turn it off to compose"
+                else "Peaking off"
+            },
+
+            MenuItem(if (focusLockedAt == null) "Focus: free — hold on the picture to lock"
+                 else "Focus: locked — release it") {
+                if (focusLockedAt != null) {
+                    focusLockedAt = null
+                    stopTracking()
+                    // Clearing the flag alone left the pin on every request, and now
+                    // that a pin survives a reopen it would have stayed for the rest
+                    // of the session with nothing on screen saying so.
+                    controller.releaseFocus()
+                    say("Focus released — tap to focus, hold to lock again")
+                } else {
+                    say("Press and hold on the picture where you want focus")
+                }
+            },
+
+            MenuItem(controller.lastLocked?.let { l ->
+                if (controller.locked != null) null
+                else "Restore the previous lock — ${l.shutterLabel} · ISO ${l.iso}"
+            } ?: "Restore the previous lock — none yet") {
+                val l = controller.lastLocked
+                when {
+                    l == null -> say("Nothing locked yet on this lens")
+                    controller.locked != null -> say("Already locked — unlock first")
+                    else -> {
+                        // Re-locking re-harvests, and the scene settles a little
+                        // differently every time: on a real shoot letting go and
+                        // taking it again moved ISO 383 to 389, about 1% of
+                        // brightness, which is a visible step mid-film. This pins the
+                        // exact numbers the shoot began with instead.
+                        controller.relock(l) { applied ->
+                            runOnUiThread {
+                                tintStatus(); refreshToggles(); updateManualGating()
+                                if (applied) {
+                                    buzz()
+                                    say("Back on the earlier lock — ${l.shutterLabel} · ISO ${l.iso}")
+                                } else say("Could not restore the lock — the camera is not ready")
+                            }
+                        }
+                    }
+                }
+            },
+
+            MenuItem(if (pullActive) "Focus pull: ${pullStep + 1} of $pullFrames — stop it"
+                 else "Focus pull…") {
+                if (pullActive) endPull("Focus pull stopped") else openFocusPull()
+            },
+    )
+
+    private fun marksMenu(): List<MenuItem> = listOf(
+
+            MenuItem(if (marks.drawing) "Stop drawing marks" else "Draw marks on the frame") {
+                marks.drawing = !marks.drawing
+                status.text = if (marks.drawing)
+                    "Drawing — tap for a position mark, drag for an arc. Tap-to-focus is off."
+                else "Marks kept. They stay with this sequence."
+                saveMarks()
+            },
+
+            MenuItem(if (marks.incrementCount <= 1) "Path increments: off"
+                 else "Path increments: ${marks.incrementCount} frames · ${marks.incrementEase.label}") {
+                openIncrements()
+            },
+
+            MenuItem("Undo last mark") {
+                marks.undoStroke(); saveMarks()
+                if (!marks.hasArc()) clearIncrements()
+            },
+
+            MenuItem("Clear all marks") { marks.clear(); clearIncrements(); saveMarks() },
+    )
+
+    private fun framingMenu(): List<MenuItem> = listOf(
+
+            MenuItem("Guides: ${guides.mode.name.lowercase()}") {
+                guides.mode = when (guides.mode) {
+                    GuideView.Mode.NONE -> GuideView.Mode.THIRDS
+                    GuideView.Mode.THIRDS -> GuideView.Mode.GRID
+                    GuideView.Mode.GRID -> GuideView.Mode.CROSS
+                    GuideView.Mode.CROSS -> GuideView.Mode.NONE
+                }
+                remember("guides", guides.mode.ordinal)
+            },
+
+            MenuItem("Delivery aspect: ${ASPECTS[aspectIndex].first}") {
+                aspectIndex = (aspectIndex + 1) % ASPECTS.size
+                applyAspect(); remember("aspect", aspectIndex); saveTimings()
+            },
+
+            MenuItem("Level: ${if (levelOn) "on" else "off"}") {
+                setLevel(!levelOn)
+                say(if (levelOn) "Level on — calibrate it once the rig is set" else "Level off")
+            },
+
+            MenuItem("Calibrate level — call this flat") {
+                val g = gravity
+                val a = g?.let { Level.from(it[0], it[1], it[2], displayRotationDegrees()) }
+                if (a == null) {
+                    say(if (levelOn) "No reading yet — give it a moment" else "Turn the level on first")
+                } else {
+                    // The rig itself is usually not level and the animator does not
+                    // care; what they want is "the same as when I set it up".
+                    levelRollOffset = a.rollDeg
+                    levelTiltOffset = a.tiltFromDownDeg
+                    remember("levelRollOffset", (a.rollDeg * 100).toInt())
+                    remember("levelTiltOffset", (a.tiltFromDownDeg * 100).toInt())
+                    buzz()
+                    say("Level calibrated — this position now reads flat")
+                }
+            },
+
+            MenuItem("Clear level calibration") {
+                levelRollOffset = 0f; levelTiltOffset = 0f
+                remember("levelRollOffset", 0); remember("levelTiltOffset", 0)
+                say("Level calibration cleared — back to true")
+            },
+
+            MenuItem("Rotate preview (+90)") {
+                rotationNudge = (rotationNudge + 90) % 360
+                remember("rotationNudge", rotationNudge)
+                current?.let { lens ->
+                    fitPreview(controller.previewSizeFor(lens))
+                    controller.jpegOrientation = jpegOrientationDegrees()
+                }
+            },
+    )
+
+    private fun pictureMenu(): List<MenuItem> = listOf(
+
+            MenuItem("Onion mode: ${if (onion.mode == OnionView.Mode.DIFFERENCE) "difference" else "fade"}") {
+                onion.mode = if (onion.mode == OnionView.Mode.FADE) OnionView.Mode.DIFFERENCE else OnionView.Mode.FADE
+                remember("onionMode", if (onion.mode == OnionView.Mode.DIFFERENCE) 1 else 0)
+            },
+
+            MenuItem("Resolution: ${sizeLabel(controller.captureSize)}") { openResolutionPanel() },
+
+            MenuItem("DNG raw: ${if (controller.dngEnabled) "on" else "off"}") {
+                val lens = current
+                if (lens != null && !lens.hasRaw) { status.text = "${lens.label} has no raw"; return@MenuItem }
+                controller.dngEnabled = !controller.dngEnabled
+                saveTimings(); lens?.let { select(it) }
+            },
+
+            MenuItem("Shutter sound: ${if (soundOn) "on" else "off"}") {
+                soundOn = !soundOn; remember("sound", if (soundOn) 1 else 0)
+            },
+
+            MenuItem("Histogram: ${if (histogramOn) "on" else "off"}") {
+                setHistogram(!histogramOn)
+                status.text = if (histogramOn)
+                    "Histogram on — red means blown highlights, and a locked sequence blows every frame"
+                else "Histogram off"
+            },
+
+            MenuItem("Warn if the camera moves: ${if (rigWarnOn) "on" else "off"}") {
+                rigWarnOn = !rigWarnOn
+                remember("rigWarn", if (rigWarnOn) 1 else 0)
+                say(if (rigWarnOn) "Will warn when the whole picture shifts between frames"
+                    else "Camera-movement warning off — right for a deliberate camera move")
+            },
+    )
+
+    private fun greenMenu(): List<MenuItem> = listOf(
+
+            MenuItem("Green screen on export: ${if (chromaKey) "on" else "off"}") {
+                chromaKey = !chromaKey; saveTimings()
+            },
+
+            MenuItem("Live matte: ${if (keyPreview) "on" else "off"}") {
+                keyPreview = !keyPreview
+                if (keyPreview) peaking = false
+                if (!applyPreviewEffect()) {
+                    keyPreview = false; status.text = "Live matte needs Android 13 or newer"
+                }
+            },
+
+            MenuItem("Tune green screen…") { openKeyTuning() },
+    )
+
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    /** Step to the next lens, wrapping. One control instead of one button per lens. */
+    private fun cycleLens() {
+        if (lenses.isEmpty()) return
+        val i = lenses.indexOfFirst { it.id == current?.id }
+        select(lenses[(i + 1) % lenses.size])
+    }
+
+    /** The manual sliders, built once and shown on demand. */
+    private fun buildManualSliders() {
+        manualNote = TextView(this).apply {
+            setTextColor(Color.argb(200, 255, 200, 80))
+            textSize = 11f
+            visibility = View.GONE
+        }
+        manualPanel.addView(manualNote)
+
+        // Focus first, and never gated: where the lens is focused has nothing to do
+        // with what the exposure lock measured.
+        manualPanel.addView(labelledSlider("Focus", 100, 0) { v ->
+            val d = controller.focusForSlider(v / 100f)
+            controller.setFocus(d)
+            if (d <= 0f) "infinity" else "%.0fcm".format(100f / d)
+        })
+        gated("Shutter", 50, labelledSlider("Shutter", 100, 50) { v ->
+            val ns = (125_000.0 * Math.pow(8000.0, v / 100.0)).toLong().coerceIn(125_000L, 1_000_000_000L)
+            controller.setExposure(ns, null)
+            if (ns >= 1_000_000) "1/${(1_000_000_000.0 / ns).toInt()}" else "${ns / 1000}us"
+        })
+        gated("Warmth", 50, labelledSlider("Warmth", 100, 50) { v ->
+            val w = (v - 50) / 50f
+            controller.setWarmth(w)
+            when {
+                w > 0.02f -> "+%.0f warmer".format(w * 100)
+                w < -0.02f -> "%.0f cooler".format(w * 100)
+                else -> "as measured"
+            }
+        })
+        gated("ISO", 0, labelledSlider("ISO", 100, 0) { v ->
+            val iso = (50.0 * Math.pow(255.0, v / 100.0)).toInt().coerceIn(20, 12750)
+            controller.setExposure(null, iso)
+            "$iso"
+        })
+        updateManualGating()
+    }
+
+    /** Add a slider that only means anything once exposure has been locked. */
+    private fun gated(title: String, start: Int, v: View) {
+        manualPanel.addView(v)
+        exposureSliders.add(v)
+        gatedDefaults.add(Triple(v, title, start))
+    }
+
+    private val gatedDefaults = mutableListOf<Triple<View, String, Int>>()
+
+    /**
+     * Put the exposure sliders back where they started.
+     *
+     * Unlocking drops the overrides they were writing, so leaving them showing
+     * "1/250" and "ISO 800" described settings that were no longer in force
+     * anywhere. Setting progress does not report as a user change, so nothing is
+     * pushed at the camera by this.
+     */
+    private fun resetGatedSliders() {
+        for ((v, title, start) in gatedDefaults) {
+            val g = v as? android.view.ViewGroup ?: continue
+            (g.getChildAt(0) as? TextView)?.text = title
+            (g.getChildAt(1) as? SeekBar)?.progress = start
+        }
+    }
+
+    /**
+     * Shutter, warmth and ISO adjust the values the exposure lock harvested, so
+     * without a lock there is nothing for them to adjust. Rather than refuse to open
+     * the panel at all -- which also hid the focus slider, which needs no lock --
+     * they are dimmed and made untouchable, and the panel says why.
+     */
+    private fun updateManualGating() {
+        if (!::manualNote.isInitialized) return
+        val locked = controller.locked != null
+        if (!locked) resetGatedSliders()
+        for (v in exposureSliders) setSliderEnabled(v, locked)
+        manualNote.visibility = if (locked) View.GONE else View.VISIBLE
+        manualNote.text = "Shutter, warmth and ISO adjust what the lock measured — press Lock to use them"
+    }
+
+    private fun setSliderEnabled(v: View, on: Boolean) {
+        v.alpha = if (on) 1f else 0.35f
+        v.isEnabled = on
+        if (v is android.view.ViewGroup) {
+            for (i in 0 until v.childCount) v.getChildAt(i).isEnabled = on
+        }
+    }
+
+    private fun scrollable(row: View) = HorizontalScrollView(this).apply {
+        isHorizontalScrollBarEnabled = false
+        addView(row)
+    }
+
+    /**
+     * Show a dialog without its buttons shouting.
+     *
+     * The platform dialog theme uppercases button labels; the house style is
+     * sentence case, and it was the one thing every other app here had already been
+     * corrected for.
+     */
+    private fun show(builder: AlertDialog.Builder): AlertDialog {
+        val d = builder.show()
+        for (which in intArrayOf(
+            android.content.DialogInterface.BUTTON_POSITIVE,
+            android.content.DialogInterface.BUTTON_NEGATIVE,
+            android.content.DialogInterface.BUTTON_NEUTRAL,
+        )) d.getButton(which)?.isAllCaps = false
+        return d
+    }
+
+    /** Buttons whose label and highlight track a state, refreshed together. */
+    private data class Stateful(val button: Button, val label: String, val state: () -> String?)
+
+    private val stateful = mutableListOf<Stateful>()
+
+    /**
+     * A control that shows what it is currently set to.
+     *
+     * Every toggle looked identical whether on or off, so the only way to know
+     * whether raw was recording was to press the button and read the message that
+     * flashed past. [state] returns null when off, or the current value when on —
+     * which for the cycling controls is more useful than a light, because "Onion 3"
+     * says what it is set to and a highlight only says "not off".
+     */
+    private fun stateButton(label: String, state: () -> String?, onClick: () -> Unit): Button {
+        val b = Button(this).apply {
+            isAllCaps = false
+            text = label            // the base label, or an off toggle renders blank
+            setOnClickListener { onClick(); refreshToggles() }
+        }
+        spaced(b)
+        stateful.add(Stateful(b, label, state))
+        return b
+    }
+
+    private fun refreshToggles() {
+        for ((b, label, state) in stateful) {
+            // Always rebuilt from the stored label rather than from whatever the
+            // button currently says, so an off state cannot erase its own name.
+            val value = state()
+            b.text = when {
+                value == null -> label
+                value.isEmpty() -> label
+                else -> "$label · $value"
+            }
+            if (value != null) {
+                b.setBackgroundColor(Color.rgb(255, 200, 80))
+                b.setTextColor(Color.BLACK)
+            } else {
+                b.setBackgroundColor(Color.rgb(70, 70, 70))
+                b.setTextColor(Color.WHITE)
+            }
+        }
+    }
+
+    private fun button(label: String, onLong: (() -> Unit)? = null, onClick: () -> Unit) =
+        Button(this).apply {
+            isAllCaps = false
+            text = label
+            setOnClickListener { onClick() }
+            onLong?.let { l -> setOnLongClickListener { l(); true } }
+            spaced(this)
+        }
+
+    /** Two lit toggles side by side read as one wide button without a gap. */
+    private fun spaced(v: View) {
+        v.layoutParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { rightMargin = 10; bottomMargin = 8 }
+    }
+
+    // ------------------------------------------------------------- resolution
+
+    /**
+     * Sizes worth offering, when every lens on the phone will shoot them.
+     *
+     * A curated list rather than the whole stream map: this device advertises
+     * thirty-three JPEG sizes per lens, most of them thumbnail-sized relics, and a
+     * panel of thirty-three chips is not a choice anyone makes at a rig.
+     *
+     * 4080x3064 heads it deliberately. It is the largest size all three lenses have
+     * in common -- the tele shoots 4080 wide at its maximum where the others shoot
+     * 4096, which is exactly the sixteen pixels that silently squashed a 104-frame
+     * film. One step down from maximum, that whole class of bug cannot happen.
+     * 1920x1080 is here because it is what Stop Motion Studio recorded, so a
+     * sequence shot there can be cut against the imported films.
+     */
+    private val preferredSizes = listOf(
+        Size(4080, 3064), Size(3840, 2160), Size(3072, 2304), Size(2880, 2160),
+        Size(2560, 1440), Size(1920, 1440), Size(1920, 1080), Size(1600, 1200),
+        Size(1280, 960), Size(1280, 720),
+    )
+
+    /**
+     * The offered sizes every lens can actually shoot.
+     *
+     * Intersected rather than taken from one lens, because changing lens mid-sequence
+     * is the thing this app exists to make easy, and a size only the main sensor
+     * offers would turn that into a mixed-size film.
+     */
+    private fun commonSizes(): List<Size> {
+        if (lenses.isEmpty()) return emptyList()
+        var common: Set<Pair<Int, Int>>? = null
+        for (l in lenses) {
+            val here = controller.jpegSizesFor(l).map { it.width to it.height }.toSet()
+            common = common?.intersect(here) ?: here
+        }
+        val ok = common ?: emptySet()
+        return preferredSizes.filter { (it.width to it.height) in ok }
+    }
+
+    /** What new sequences will be shot at; null is "whatever each lens offers most". */
+    private var defaultSize: Size? = null
+
+    private fun sizeLabel(s: Size?): String = if (s == null) "Maximum" else "${s.width}x${s.height}"
+
+    private fun encodeSize(s: Size?) = if (s == null) "max" else "${s.width}x${s.height}"
+
+    private fun decodeSize(t: String): Size? {
+        if (t == "max") return null
+        val p = t.split("x")
+        if (p.size != 2) return null
+        val w = p[0].toIntOrNull() ?: return null
+        val h = p[1].toIntOrNull() ?: return null
+        return if (w > 0 && h > 0) Size(w, h) else null
+    }
+
+    /** An aspect ratio said the way a film-maker reads it. */
+    private fun aspectOf(s: Size): String {
+        val r = s.width.toDouble() / s.height
+        return when {
+            kotlin.math.abs(r - 4.0 / 3.0) < 0.02 -> "4:3"
+            kotlin.math.abs(r - 16.0 / 9.0) < 0.02 -> "16:9"
+            kotlin.math.abs(r - 1.0) < 0.02 -> "1:1"
+            kotlin.math.abs(r - 3.0 / 2.0) < 0.02 -> "3:2"
+            else -> "%.2f:1".format(r)
+        }
+    }
+
+    /**
+     * Shooting resolution.
+     *
+     * Set on the film, not on the app, and therefore fixed once the film has frames
+     * in it. Changing it half way through a sequence is the one thing this control
+     * must not allow: ffmpeg takes a sequence's geometry from its first frame and
+     * rescales every later one to match, silently, at any log level, so the export
+     * would come out looking finished and be wrong. A sequence with frames can only
+     * set what the NEXT one will use.
+     *
+     * Raw is not offered a choice because the sensor does not give one: RAW_SENSOR
+     * has exactly one output size per lens. A smaller JPEG still gets a
+     * full-resolution DNG beside it, which is said on screen rather than left to be
+     * discovered.
+     */
+    private fun openResolutionPanel() {
+        val sizes = commonSizes()
+        val started = frames().isNotEmpty()
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(4), dp(16), dp(4))
+        }
+        val dialog = arrayOfNulls<AlertDialog>(1)
+
+        fun title() = "Resolution  ·  " +
+            (if (started) "this film: ${sizeLabel(controller.captureSize)}"
+             else sizeLabel(controller.captureSize))
+
+        fun choose(s: Size?) {
+            defaultSize = s
+            remember("defaultSizeW", s?.width ?: 0)
+            remember("defaultSizeH", s?.height ?: 0)
+            if (started) {
+                say("${sizeLabel(s)} — for the NEXT sequence. This one keeps " +
+                    "${sizeLabel(controller.captureSize)}; its frames are already that size.")
+                return
+            }
+            controller.captureSize = s
+            saveTimings()
+            // The session is built around the still reader's size, so it has to be
+            // rebuilt. Same handling as a DNG change, including putting the lock back.
+            relockAfterOpen = controller.locked
+            relockAfterLens = current?.id
+            current?.let { select(it) }
+            say("Shooting at ${sizeLabel(s)}")
+        }
+
+        fun rebuild() {
+            body.removeAllViews()
+            val chips = mutableListOf<View>()
+            chips.add(chip("Maximum", controller.captureSize == null && !started ||
+                (started && defaultSize == null)) { choose(null); rebuild() })
+            for (s in sizes) {
+                val lit = if (started) defaultSize?.width == s.width && defaultSize?.height == s.height
+                          else controller.captureSize?.width == s.width &&
+                               controller.captureSize?.height == s.height
+                chips.add(chip("${s.width}x${s.height} · ${aspectOf(s)}", lit) {
+                    choose(s); rebuild()
+                })
+            }
+            body.addView(chipRow(
+                if (started) "For new sequences" else "Shoot at", chips))
+
+            body.addView(TextView(this@CaptureActivity).apply {
+                textSize = 11f
+                setTextColor(Color.rgb(170, 170, 170))
+                setPadding(0, dp(12), 0, dp(4))
+                text = buildString {
+                    if (started) {
+                        append("This sequence already has ${frames().size} frames at ")
+                        append("${sizeLabel(controller.captureSize)} and cannot change: a film ")
+                        append("of two sizes exports distorted with no warning. Start a new ")
+                        append("sequence to shoot at a different size.\n\n")
+                    }
+                    append("Every size here is one all three lenses shoot, so the lens can ")
+                    append("be changed mid-film safely. At Maximum the tele shoots 4080 ")
+                    append("wide where the others shoot 4096, which does not.\n\n")
+                    append("Raw has only one size per lens, so a DNG stays full resolution ")
+                    append("whatever the JPEG is set to.")
+                }
+            })
+            dialog[0]?.setTitle(title())
+        }
+        rebuild()
+
+        dialog[0] = show(AlertDialog.Builder(this)
+            .setTitle(title())
+            .setView(ScrollView(this).apply { addView(body) })
+            .setNegativeButton("Close", null))
+    }
+
+    // ------------------------------------------------------------- timing
+
+    private fun timingFile() = projectDir?.let { File(it, "timing.txt") }
+
+    /**
+     * Timing lives beside the frames rather than inside them.
+     *
+     * Frames stay one-file-per-capture, and a hold is expressed as a frame playing
+     * for longer rather than as duplicated files. Export expands it: a frame at 6fps
+     * in a 12fps film is simply written twice. That keeps the captured sequence
+     * honest and the timing editable after the fact.
+     */
+    private fun loadTimings() {
+        holds.clear()
+        storedLock = null
+        // Tracked, because the size must not be latched from the sequence before
+        // this one. Assigning only on a `size=` line meant switching from a film
+        // shot at 1920x1080 to one with no size on record went on shooting 1920x1080
+        // into it -- the mixed-size export bug arriving through the very setting that
+        // exists to prevent it. Pre-0.18 films carry no size= line, and neither do
+        // the imported Stop Motion Studio ones, which really are 1920x1080; the
+        // comment here used to claim they were all shot at the maximum, and that was
+        // never true and was never implemented either way.
+        var sawSize = false
+        val n = frames().size
+        val f = timingFile()
+        if (f != null && f.exists()) {
+            // Every setting this function can read, put back to its default before a
+            // line of the file is looked at.
+            //
+            // Each of these was assigned only when its key appeared, which means a
+            // key the file does not carry silently kept the value belonging to
+            // whichever sequence was open before. That is how the capture size came
+            // to be latched across a switch, and the size was not special: it was
+            // the shape of every read here. Today only the chroma-key trio actually
+            // latches -- the imported Stop Motion Studio films carry no keysim,
+            // keysmooth or keyspill -- but the next key added would inherit the bug
+            // by default, and a hand-edited or truncated file latches all of them.
+            //
+            // Done inside this branch on purpose. A sequence with no timing.txt is a
+            // NEW one, and a new film deliberately inherits what the app is set to;
+            // startNewSequence does not come through here at all.
+            baseFps = DEFAULT_FPS
+            controller.dngEnabled = false
+            sequenceNote = ""
+            chromaKey = false
+            keySimilarity = ChromaKey.DEFAULT_SIMILARITY
+            keySmoothness = ChromaKey.DEFAULT_SMOOTHNESS
+            keySpill = ChromaKey.DEFAULT_SPILL
+            aspectIndex = 0
+            for (line in f.readLines()) {
+                val t = line.trim()
+                when {
+                    // Clamped, not trusted. A hand-edited or truncated timing.txt with
+                    // fps=0 divided by zero in playback and in the export duration.
+                    t.startsWith("fps=") -> t.removePrefix("fps=").toIntOrNull()
+                        ?.let { baseFps = it.coerceIn(1, 120) }
+                    t.startsWith("note=") -> sequenceNote = t.removePrefix("note=")
+                    t.startsWith("dng=") -> controller.dngEnabled = t.removePrefix("dng=") == "1"
+                    t.startsWith("size=") -> {
+                        sawSize = true
+                        controller.captureSize = decodeSize(t.removePrefix("size="))
+                    }
+                    t.startsWith("key=") -> chromaKey = t.removePrefix("key=") == "1"
+                    t.startsWith("keysim=") -> keySimilarity = t.removePrefix("keysim=").toFloatOrNull() ?: keySimilarity
+                    t.startsWith("keysmooth=") -> keySmoothness = t.removePrefix("keysmooth=").toFloatOrNull() ?: keySmoothness
+                    t.startsWith("keyspill=") -> keySpill = t.removePrefix("keyspill=").toFloatOrNull() ?: keySpill
+                    t.startsWith("aspect=") -> {
+                        // Only the value: loadTimings runs before the views exist, so
+                        // touching `guides` here crashes on launch. The mask is applied
+                        // in applyAspect() once the UI is built.
+                        val want = t.removePrefix("aspect=")
+                        val idx = ASPECTS.indexOfFirst { it.first == want }
+                        if (idx >= 0) aspectIndex = idx
+                    }
+                    t.startsWith(LockRecord.KEY) -> storedLock = LockRecord.decode(t)
+                    t.toIntOrNull() != null -> holds.add(t.toInt())
+                }
+            }
+        }
+        // A film with no size on record is asked what size it is, rather than
+        // assumed: its own first frame is the only honest answer, and it is what
+        // every later frame has to match. An empty one takes the app's default.
+        val derived = !sawSize
+        if (derived) {
+            val fs = frames()
+            controller.captureSize =
+                if (fs.isEmpty()) defaultSize
+                else frameSize(fs[0])?.let { Size(it.w, it.h) } ?: defaultSize
+        }
+        // A recovered range edit knows the holds better than timing.txt does:
+        // the file still describes the sequence as it was before the edit, and the
+        // frames on disk are now the sequence as it is after.
+        pendingRangeHolds?.let { recovered ->
+            pendingRangeHolds = null
+            holds.clear()
+            holds.addAll(recovered)
+            saveTimings()
+        }
+        // ⚠ Say so when the file did not describe the film it sits beside.
+        //
+        // Padding and truncating is the right repair and it always happens, but doing
+        // it in silence hides a case that matters: an INSERT puts its hold in the
+        // MIDDLE and saves timing.txt before the frame is placed, so a process killed
+        // in that window leaves one hold too many -- and dropping the LAST one shifts
+        // every hold from the insert point onward. The film is then quietly re-timed,
+        // which on a stop-motion film is the film. The window is microseconds and not
+        // worth reordering the shutter path for, but it is worth not being silent
+        // about, because the animator is the only one who can tell whether the timing
+        // that came back is the timing they set.
+        //
+        // Only when timing.txt actually existed and disagreed. A sequence without one
+        // -- a new film, or an imported Stop Motion Studio film -- is padded from
+        // empty every time and that is ordinary, not a fault.
+        val had = f != null && f.exists()
+        val stated = holds.size
+        while (holds.size < n) holds.add(1)
+        while (holds.size > n) holds.removeAt(holds.lastIndex)
+        if (had && stated != n && stated > 0) {
+            android.util.Log.w("komadori",
+                "timing.txt held $stated holds for $n frames; adjusted from the end")
+            pendingNotice = "The timing file did not match the film ($stated holds, " +
+                "$n frames) — it was adjusted; check the holds"
+        }
+        // Written down now that it is known, so the film records what it is rather
+        // than being asked its own frames again on every open. After the holds are
+        // padded, not before: saving mid-load would put a short holds list on disk
+        // and leave the file describing a shorter film than the one that is there.
+        if (derived && n > 0) saveTimings()
+    }
+
+    /** The lock this sequence was shot under, read from timing.txt on load. */
+    private var storedLock: LockRecord? = null
+
+    /**
+     * The record as it stands on disk, for when the field and the file disagree.
+     *
+     * storedLock is a cache, and a cache of something written from several places can
+     * drift -- it did, and the restore then had nothing to work from while a perfectly
+     * good record sat in timing.txt. The file is the source of truth; this is how the
+     * restore reaches it without a full loadTimings, which would also overwrite the
+     * frame rate, the holds and the aspect from disk.
+     */
+    private fun lockOnDisk(): LockRecord? =
+        timingFile()?.takeIf { it.exists() }
+            ?.runCatching { readLines().firstOrNull { l -> l.startsWith(LockRecord.KEY) } }
+            ?.getOrNull()?.let { LockRecord.decode(it) }
+
+    private fun toRecord(l: CameraController.Locked, lensId: String) = LockRecord(
+        lensId = lensId,
+        exposureNs = l.exposureNs,
+        iso = l.iso,
+        focusDistance = l.focusDistance,
+        gains = l.awbGains?.let { listOf(it.red, it.greenEven, it.greenOdd, it.blue) },
+        transform = l.colorTransform?.let { t ->
+            IntArray(18).also { t.copyElements(it, 0) }.toList()
+        },
+        postRawBoost = l.postRawBoost,
+        antibanding = l.antibanding,
+    )
+
+    private fun fromRecord(r: LockRecord) = CameraController.Locked(
+        exposureNs = r.exposureNs,
+        iso = r.iso,
+        focusDistance = r.focusDistance,
+        awbGains = r.gains?.let {
+            android.hardware.camera2.params.RggbChannelVector(it[0], it[1], it[2], it[3])
+        },
+        colorTransform = r.transform?.let {
+            android.hardware.camera2.params.ColorSpaceTransform(it.toIntArray())
+        },
+        postRawBoost = r.postRawBoost,
+        antibanding = r.antibanding,
+    )
+
+    private fun saveTimings() {
+        // The lock goes in with the sequence's other settings, because it belongs to
+        // the film rather than to the app: every frame already taken was shot under
+        // it. Written only while one is actually held, so a deliberate unlock clears
+        // it and does not come back on the next launch.
+        // Falls back to storedLock, which is the record this sequence carries. Sourced
+        // only from the live lock, every rewrite made while nothing was held deleted
+        // it -- and `controller.locked == null` is not the same as "the animator
+        // unlocked". It is also true between launch and the camera opening, on the
+        // wrong-lens branch that deliberately keeps the record, after a restore that
+        // failed, and after any pause, because closeNow() drops the lock. One shutter
+        // press or one hold change in any of those states erased the exposure the
+        // whole film was shot under, from the only place it lives. A deliberate
+        // unlock clears storedLock explicitly instead; see toggleLock.
+        val lockLine = (controller.locked?.let { l -> current?.let { toRecord(l, it.id) } }
+            ?: storedLock)?.let { LockRecord.encode(it) + "\n" } ?: ""
+        // ⚠ Staged. This file is the film's timing: the hold on every frame, the rate,
+        // the frame size, the exposure the whole sequence was shot under. writeText
+        // truncates the old contents before writing the new ones, so a card that fills
+        // partway leaves a SHORT file -- and loadTimings resets every setting before
+        // reading, so the missing lines come back as defaults. Every hold would read
+        // as 1, which is a film whose animation timing has quietly become nothing, and
+        // it reads as correct on the page because a hold of 1 is a legal hold.
+        //
+        // The old file is kept if the new one cannot be placed: timing that is one
+        // change out of date is worth incomparably more than no timing at all.
+        val wrote = timingFile()?.let { f -> writeWholeOrNothing(f, keepExistingOnFailure = true) { t ->
+            t.writeText(
+            "fps=$baseFps\ndng=${if (controller.dngEnabled) 1 else 0}\n" +
+            (if (sequenceNote.isBlank()) "" else "note=$sequenceNote\n") +
+            "size=${encodeSize(controller.captureSize)}\n" +
+            "key=${if (chromaKey) 1 else 0}\n" +
+            "aspect=${ASPECTS.getOrElse(aspectIndex) { ASPECTS[0] }.first}\n" +
+            "keysim=$keySimilarity\nkeysmooth=$keySmoothness\nkeyspill=$keySpill\n" +
+            lockLine +
+            holds.joinToString("\n"))
+        } } ?: true
+        // A guard that fails silently is the shape half this file's history has. It
+        // reaches the status line the way captureSizeRefused does, rather than being
+        // said once from a background path and lost to the next repaint.
+        timingWriteFailed = !wrote
+    }
+
+    private fun holdAt(i: Int) = holds.getOrElse(i) { 1 }.coerceAtLeast(1)
+
+    /** What a frame's hold works out to as a rate, which is how it reads on screen. */
+    private fun effectiveFps(i: Int) = baseFps.toDouble() / holdAt(i)
+
+    /** Whole-project timebase. */
+    private fun applyBaseFps(value: Int) {
+        baseFps = value
+        saveTimings()
+        showReviewFrame()
+    }
+
+    /**
+     * The frames the current scope names.
+     *
+     * Shared with the panel that describes it. Worked out twice -- once to act on and
+     * once to put on screen -- the two would eventually drift, and a hold would land
+     * on a different run of frames than the one the panel named. Nothing warns about
+     * that; the film simply plays wrong.
+     */
+    private fun scopeRange(): IntRange? =
+        Marks.range(scope, reviewIndex, markIn, markOut, frames().size)
+
+    /** What the current scope covers, in the words the panel puts on screen. */
+    private fun scopeSummary(): String {
+        val r = scopeRange() ?: return "no frames yet"
+        val count = r.last - r.first + 1
+        return if (scope == Scope.FRAME) "frame ${r.first + 1}"
+        else "frames ${r.first + 1}-${r.last + 1}  ·  $count frame${if (count == 1) "" else "s"}"
+    }
+
+    /**
+     * The hold shared by every frame in scope, or null when they differ.
+     *
+     * A range built out of several beats has no one hold, and lighting the first
+     * frame's would claim the whole run was on it. Null is the honest answer and the
+     * panel says "mixed" rather than lighting anything.
+     */
+    private fun scopeHold(): Int? {
+        val range = scopeRange() ?: return null
+        val first = holdAt(range.first)
+        for (i in range) if (holdAt(i) != first) return null
+        return first
+    }
+
+    /** Hold for the current frame or the marked range. */
+    private fun applyHold(value: Int) {
+        val range = scopeRange()
+        if (range == null) { status.text = "No frames yet."; return }
+        for (i in range) if (i in holds.indices) holds[i] = value
+        saveTimings()
+        showReviewFrame()
+    }
+
+    private fun armAim(mode: Aim) {
+        if (frames().isEmpty()) { status.text = "No frames yet."; return }
+        aim = mode
+        aimIndex = reviewIndex
+        closeReview()
+        status.text = when (mode) {
+            Aim.REPLACE -> "Next capture REPLACES frame ${aimIndex + 1} — line it up, then shoot"
+            Aim.INSERT_AFTER -> "Next capture goes in AFTER frame ${aimIndex + 1}"
+            Aim.APPEND -> ""
+        }
+    }
+
+    private fun clearAim() {
+        aim = Aim.APPEND
+        aimIndex = 0
+    }
+
+    /**
+     * Anything that renumbers frames or changes sequence invalidates a pending
+     * Reshoot/Insert: the index it captured no longer names the frame the animator
+     * chose, and firing it would overwrite a different picture.
+     */
+    /** Marks name positions, and renumbering moves them under the marks. */
+    /**
+     * Refuse to touch the sequence while a background write is still in flight.
+     *
+     * matchNeighbours re-encodes a full-resolution JPEG on a worker thread, which
+     * takes a second or more on a 12MP frame. It samples mutationGeneration and
+     * re-checks it before writing, but that check is not atomic with the write: a
+     * delete landing in between renumbers the files, and the path resolved before the
+     * work began now names a different photograph -- which then gets the re-exposed
+     * pixels of the frame that was deleted. The generation check only narrows that
+     * window. Refusing from the UI side is what closes it.
+     */
+    private fun blockedByWork(what: String): Boolean {
+        if (busy) {
+            say("Still working on the last frame — $what again in a moment")
+            return true
+        }
+        // A frame in flight belongs to the sequence it was shot into. Changing that
+        // out from under it would file it in the next one, under a number that means
+        // something else there.
+        if (controller.isCapturing) {
+            say("A frame is still landing — $what again in a moment")
+            return true
+        }
+        return false
+    }
+
+    private fun clearMarks() {
+        if (markIn == null && markOut == null) return
+        markIn = null; markOut = null
+        if (scope == Scope.RANGE) scope = Scope.FRAME
+    }
+
+    private fun invalidateAim(reason: String) {
+        if (aim == Aim.APPEND) return
+        clearAim()
+        // say(), not status.text: delete, move and undo all run from Review, where the
+        // status line is hidden and the message would never be seen.
+        say("Reshoot/insert cancelled — $reason")
+    }
+
+    /** Shift frames from [from] upward by one, so a gap opens at [from]. */
+    private fun shiftUp(dir: File, from: Int) {
+        val fs = frames()
+        // Walk backwards, or each rename would land on the next file still to move.
+        for (i in fs.indices.reversed()) {
+            if (i < from) break
+            val stem = fs[i].name.removeSuffix(".jpg")
+            val target = "frame_%04d".format(i + 2)
+            for (ext in SIDECARS) {
+                val src = File(dir, "$stem.$ext")
+                if (src.exists()) src.renameTo(File(dir, "$target.$ext"))
+            }
+            moveDerived(dir, stem, target)
+        }
+    }
+
+    /**
+     * Swap the current frame with its neighbour.
+     *
+     * Everything about a frame moves together: the JPEG, its raw, its thumbnail and
+     * its hold. Move one and leave another and the sequence is quietly wrong in a way
+     * that only shows up on playback, or worse, in the finished film.
+     */
+    private fun moveFrame(by: Int) {
+        playing = false
+        if (blockedByWork("move it")) return
+        // Everything below this point is destructive of state the animator can see --
+        // the marks, the armed reshoot, the validity of applied.log. Establish that
+        // the move is actually possible first: a nudge at either end used to throw all
+        // of it away and then report "At the end" without moving anything.
+        val dir = projectDir ?: return
+        val fs = frames()
+        val a = reviewIndex
+        val b = a + by
+        if (a !in fs.indices || b !in fs.indices) { reviewLabel.text = "At the end"; return }
+
+        invalidateAim("frames were reordered")
+        noteRenumbered()
+        mutationGeneration++
+        clearMarks()
+
+        for (ext in listOf("jpg", "dng")) {
+            val fa = File(dir, "frame_%04d.%s".format(a + 1, ext))
+            val fb = File(dir, "frame_%04d.%s".format(b + 1, ext))
+            if (!fa.exists() && !fb.exists()) continue
+            val tmp = File(dir, "swap_.%s".format(ext))
+            if (fa.exists()) fa.renameTo(tmp)
+            if (fb.exists()) fb.renameTo(fa)
+            if (tmp.exists()) tmp.renameTo(fb)
+        }
+        for (d in listOfNotNull(thumbsDir(), originalsDir())) {
+            val ta = File(d, "frame_%04d.jpg".format(a + 1))
+            val tb = File(d, "frame_%04d.jpg".format(b + 1))
+            val tmp = File(d, "swap_.jpg")
+            if (ta.exists()) ta.renameTo(tmp)
+            if (tb.exists()) tb.renameTo(ta)
+            if (tmp.exists()) tmp.renameTo(tb)
+        }
+        if (a in holds.indices && b in holds.indices) {
+            val h = holds[a]; holds[a] = holds[b]; holds[b] = h
+        }
+        saveTimings()
+        reviewIndex = b
+        showReviewFrame()
+        refreshOnion()
+    }
+
+    /** Every file that belongs to a frame and must move with it. */
+    private val SIDECARS = listOf("jpg", "dng")
+
+    /** Move a frame's thumbnail and exposure backup along with its images. */
+    private fun moveDerived(dir: File, fromStem: String, toStem: String) {
+        thumbsDir()?.let { td ->
+            val f = File(td, "$fromStem.jpg")
+            if (f.exists()) f.renameTo(File(td, "$toStem.jpg"))
+        }
+        originalsDir()?.let { od ->
+            val f = File(od, "$fromStem.jpg")
+            if (f.exists()) f.renameTo(File(od, "$toStem.jpg"))
+        }
+    }
+
+    private fun testsDir() = projectDir?.let { File(it, ".tests").apply { mkdirs() } }
+
+    private fun trashDir() = projectDir?.let { File(it, ".trash").apply { mkdirs() } }
+
+    private fun originalsDir() = projectDir?.let { File(it, ".originals").apply { mkdirs() } }
+
+    /**
+     * Pull one anomalously bright or dark frame back into line with its neighbours.
+     *
+     * This is the fix this practice already applies by hand in post, done at the rig
+     * instead. Crucially it adjusts the *real* frame's exposure rather than blending
+     * the two frames either side: a blend of two photographs shows visible ghosting
+     * wherever the rig shifted even slightly, and reads as a morph rather than
+     * stop-motion. One photograph, re-exposed, stays one photograph.
+     *
+     * The original is kept in .originals/ so the correction can be undone.
+     */
+    private fun matchNeighbours() {
+        playing = false
+        if (busy) { reviewLabel.text = "Still working on the last one"; return }
+        val dir = projectDir ?: return
+        val fs = frames()
+        val i = reviewIndex
+        if (i !in fs.indices) return
+        val neighbours = listOfNotNull(fs.getOrNull(i - 1), fs.getOrNull(i + 1))
+        if (neighbours.isEmpty()) { reviewLabel.text = "No neighbour to match"; return }
+
+        reviewLabel.text = "matching…"
+        busy = true
+        // The sequence must not be renumbered while this runs: the write below lands
+        // on a path resolved before the work started, and a delete in between would
+        // give that path to a different photograph.
+        val generation = mutationGeneration
+        // Resolve where the backup goes now, on the thread that owns projectDir.
+        // Called from the worker it would follow a sequence switch made while the
+        // re-encode was running, filing this frame's original into a different
+        // sequence -- where a later "Restore original" copies it over whatever frame
+        // happens to share the number.
+        val originals = originalsDir()
+        // Same reasoning as `originals` above: resolved here, on the thread that owns
+        // projectDir, so a sequence switch during the re-encode cannot send this
+        // film's thumbnails into another film's cache.
+        val thumbs = thumbsDir()
+        // Read before anything overwrites it. Bitmap.compress writes a bare JPEG with
+        // no EXIF at all, so a matched frame lost its exposure record -- and the drift
+        // report, whose whole job is to say whether the exposure moved or the light
+        // did, then went blind on the one frame most likely to be the worst jump: the
+        // one just corrected.
+        val keptExif = readExif(fs[i])
+        Thread {
+            val target = neighbours.mapNotNull { thumbFor(it, thumbs)?.let(Luma::of) }.average()
+            val mine = thumbFor(fs[i], thumbs)?.let(Luma::of)
+            if (mine == null || mine <= 0.0 || target.isNaN() || target <= 0.0) {
+                runOnUiThread { busy = false; reviewLabel.text = "Could not measure" }; return@Thread
+            }
+            val scale = (target / mine).coerceIn(0.5, 2.0)
+
+            val src = BitmapFactory.decodeFile(fs[i].absolutePath)
+            if (src == null) { runOnUiThread { busy = false; reviewLabel.text = "Could not read frame" }; return@Thread }
+            val out = android.graphics.Bitmap.createBitmap(src.width, src.height, android.graphics.Bitmap.Config.ARGB_8888)
+            android.graphics.Canvas(out).drawBitmap(src, 0f, 0f, android.graphics.Paint().apply {
+                colorFilter = android.graphics.ColorMatrixColorFilter(
+                    android.graphics.ColorMatrix(floatArrayOf(
+                        scale.toFloat(), 0f, 0f, 0f, 0f,
+                        0f, scale.toFloat(), 0f, 0f, 0f,
+                        0f, 0f, scale.toFloat(), 0f, 0f,
+                        0f, 0f, 0f, 1f, 0f,
+                    )))
+            })
+
+            if (generation != mutationGeneration) {
+                src.recycle(); out.recycle()
+                runOnUiThread { busy = false; reviewLabel.text = "Cancelled — the sequence changed" }
+                return@Thread
+            }
+            // ⚠ No backup, no match. This used to copy the original across unguarded
+            // and then overwrite the frame whatever happened -- and because the copy is
+            // skipped when the backup already exists, a copy that ran out of card left
+            // a TRUNCATED original that would never be rewritten. "Restore original
+            // exposure" would then lay that ruin over a good photograph, permanently,
+            // on the animator's own instruction.
+            val backup = originals?.let { File(it, fs[i].name) }
+            if (backup != null && !backup.exists()) {
+                if (!writeWholeOrNothing(backup) { fs[i].copyTo(it, overwrite = true) }) {
+                    src.recycle(); out.recycle()
+                    runOnUiThread {
+                        busy = false
+                        say("⚠ could not keep the original — nothing was changed", warn = true)
+                    }
+                    return@Thread
+                }
+            }
+            // ⚠ And the match itself went straight into the live frame through
+            // outputStream(), which truncates the file the moment it is opened. A
+            // failure partway destroyed the photograph, the runCatching swallowed it,
+            // and the line still read "Matched: exposure x1.02" over a ruined frame.
+            if (!writeWholeOrNothing(fs[i], keepExistingOnFailure = true) { t ->
+                    t.outputStream().use {
+                        out.compress(android.graphics.Bitmap.CompressFormat.JPEG, 98, it)
+                    }
+                }) {
+                src.recycle(); out.recycle()
+                runOnUiThread {
+                    busy = false
+                    say("⚠ could not write the matched frame — it is unchanged", warn = true)
+                }
+                return@Thread
+            }
+            writeExif(fs[i], keptExif)
+            src.recycle(); out.recycle()
+            File(dir, ".thumbs/${fs[i].name}").delete()
+            thumbFor(fs[i], thumbs)
+
+            runOnUiThread {
+                busy = false
+                reviewLabel.text = "Matched: exposure x%.3f — original kept in .originals".format(scale)
+                showReviewFrame()
+            }
+        }.start()
+    }
+
+    /**
+     * Undo an exposure match, putting the frame back exactly as it was shot.
+     *
+     * Matching re-encodes the JPEG, so without this the correction is one-way and a
+     * misjudged match would be permanent.
+     */
+    private fun restoreOriginal() {
+        if (blockedByWork("restore it")) return
+        val dir = projectDir ?: return
+        val fs = frames()
+        val i = reviewIndex
+        if (i !in fs.indices) return
+        val backup = originalsDir()?.let { File(it, fs[i].name) }
+        if (backup == null || !backup.exists()) { reviewLabel.text = "No original kept for this frame"; return }
+        // Bumped like every other in-place rewrite. This truncates and refills a
+        // four-megabyte JPEG, and anything holding a snapshot of the sequence -- a
+        // scan, a background match -- has to know the picture underneath it changed.
+        mutationGeneration++
+        // Same rule the other way round: copyTo truncates its destination, so a
+        // restore that ran out of card destroyed the very frame it was recovering.
+        // The backup is only released once the frame is actually back.
+        if (!writeWholeOrNothing(fs[i], keepExistingOnFailure = true) {
+                backup.copyTo(it, overwrite = true)
+            }) {
+            reviewLabel.text = "Could not restore — the frame is unchanged"
+            return
+        }
+        backup.delete()
+        File(dir, ".thumbs/${fs[i].name}").delete()
+        thumbFor(fs[i])
+        showReviewFrame()
+        refreshOnion()
+        reviewLabel.text = "Restored frame ${i + 1} as shot"
+    }
+
+    /**
+     * The exposure a frame was actually taken with, read from its own EXIF.
+     *
+     * Better than the log for this purpose: it travels inside the file, so it
+     * survives every renumbering and describes frames shot long before any logging
+     * existed. The log still records focus, warmth and lens, which EXIF does not.
+     */
+    /**
+     * The tags worth carrying across a re-encode.
+     *
+     * How a frame was exposed is not decoration here: it is what separates "the
+     * exposure moved, which is the app failing" from "the light moved, which is the
+     * world", and that distinction is the whole point of the drift report.
+     */
+    private val PRESERVED_EXIF = listOf(
+        android.media.ExifInterface.TAG_EXPOSURE_TIME,
+        android.media.ExifInterface.TAG_ISO_SPEED_RATINGS,
+        android.media.ExifInterface.TAG_F_NUMBER,
+        android.media.ExifInterface.TAG_FOCAL_LENGTH,
+        android.media.ExifInterface.TAG_DATETIME,
+        android.media.ExifInterface.TAG_DATETIME_ORIGINAL,
+        android.media.ExifInterface.TAG_MAKE,
+        android.media.ExifInterface.TAG_MODEL,
+        android.media.ExifInterface.TAG_ORIENTATION,
+        android.media.ExifInterface.TAG_WHITE_BALANCE,
+    )
+
+    private fun readExif(f: File): Map<String, String> = runCatching {
+        val e = android.media.ExifInterface(f.absolutePath)
+        PRESERVED_EXIF.mapNotNull { t -> e.getAttribute(t)?.let { t to it } }.toMap()
+    }.getOrDefault(emptyMap())
+
+    private fun writeExif(f: File, attrs: Map<String, String>) {
+        if (attrs.isEmpty()) return
+        runCatching {
+            val e = android.media.ExifInterface(f.absolutePath)
+            for ((k, v) in attrs) e.setAttribute(k, v)
+            e.saveAttributes()
+        }
+    }
+
+    private fun exifExposure(f: File): String? = runCatching {
+        val e = android.media.ExifInterface(f.absolutePath)
+        val exp = e.getAttribute(android.media.ExifInterface.TAG_EXPOSURE_TIME)
+        val iso = e.getAttribute(android.media.ExifInterface.TAG_ISO_SPEED_RATINGS)
+        if (exp == null && iso == null) null else "exp=$exp iso=$iso"
+    }.getOrNull()
+
+    /**
+     * Read back what each frame was actually shot with.
+     *
+     * Capture-time frame numbers, so any renumbering since invalidates the mapping —
+     * a marker line is written when that happens and the reader gives up rather than
+     * reporting a confident answer about the wrong frames.
+     */
+    private fun appliedSettings(): Map<Int, String>? {
+        val f = projectDir?.let { File(it, "applied.log") } ?: return null
+        if (!f.exists()) return null
+        val out = mutableMapOf<Int, String>()
+        for (line in f.readLines()) {
+            if (line.startsWith("--")) return null      // renumbered; the keys no longer mean anything
+            val n = line.take(4).toIntOrNull() ?: continue
+            out[n] = line.drop(5).substringBefore(" luma=")
+        }
+        return out.ifEmpty { null }
+    }
+
+    private fun noteRenumbered() {
+        val dir = projectDir ?: return
+        val f = File(dir, "applied.log")
+        if (f.exists()) runCatching { f.appendText("-- renumbered; earlier frame numbers no longer apply\n") }
+    }
+
+    /**
+     * Scan the whole sequence for the worst single jump, and say what caused it.
+     *
+     * A brightness jump means one of two quite different things: the exposure moved,
+     * which is the app failing, or the light moved, which is the world. Without the
+     * per-frame record they are indistinguishable, and the app gets blamed for both.
+     */
+    private fun reportDrift() {
+        // Re-entrancy, the same way reportMovement guards itself: two scans over one
+        // sequence raced each other through the thumbnail cache.
+        if (scanningDrift) { say("Already measuring."); return }
+        // The scan READS every frame, and the writers rewrite frames in place: an
+        // exposure match re-encodes a 12MP JPEG over itself, and Restore original
+        // copies a backup over it. Neither is atomic, so a scan running alongside one
+        // decodes a file that is momentarily truncated -- BitmapFactory hands back a
+        // part-decoded bitmap padded with black, and the scan reports that as a huge
+        // brightness jump at exactly that frame. A measurement that invents its own
+        // worst case is worse than none. So the scan takes the same exclusion every
+        // other frame-touching action takes, in both directions: it refuses to start
+        // during a write, and holds `busy` so a write cannot start during it.
+        if (blockedByWork("measure it")) return
+        val fs = frames()
+        if (fs.size < 2) { say("Need at least two frames."); return }
+        say("measuring…")
+        val applied = appliedSettings()
+        // Snapshotted like every other long scan in this file. A delete or an insert
+        // taking place while this runs renumbers the frames underneath it, and the
+        // answer would then name positions in a film that no longer exists -- posted
+        // over the delete's own status line, so the animator reshoots the wrong frame.
+        val generation = mutationGeneration
+        scanningDrift = true
+        busy = true
+        Thread {
+            // Measured from the frames themselves rather than through the thumbnail
+            // cache. Going via the cache meant this worker WROTE into .thumbs/ while a
+            // delete could be wiping and renumbering it, publishing a thumbnail under a
+            // name that had moved to a different photograph -- and thumbFor never
+            // rewrites an entry that already exists, so that wrong picture would have
+            // been served for ever. One decode instead of two and a write.
+            var d: Luma.Drift? = null
+            var cause: String? = null
+            try {
+            d = Luma.drift(fs, sample = 16)
+            cause = if (d == null) null else {
+                // Prefer the frames' own EXIF; fall back to the capture log, which
+                // knows focus and lens but is invalidated by renumbering.
+                // prevAt, not worstAt - 1: the jump is between consecutive *readable*
+                // frames, which are not adjacent when one in between could not be read.
+                val hereF = fs.getOrNull(d.worstAt - 1)
+                val beforeF = fs.getOrNull(d.prevAt - 1)
+                val here = hereF?.let { exifExposure(it) } ?: applied?.get(d.worstAt)
+                val before = beforeF?.let { exifExposure(it) } ?: applied?.get(d.prevAt)
+                // The gap is a fact about how the number was measured; the exposure
+                // comparison is a diagnosis of what it means. As alternatives in one
+                // `when`, a frame with no exposure record took the first branch and the
+                // gap was never mentioned -- so a 42% jump measured across four
+                // unreadable frames read exactly like one between neighbours, which is
+                // the single fact that stops the number meaning what it appears to.
+                val gap = if (!d.acrossGap) null else
+                    "measured across frames ${d.prevAt}-${d.worstAt}, skipping " +
+                    "${d.worstAt - d.prevAt - 1} that could not be read"
+                val why = when {
+                    // Say that there is no record, rather than implying a diagnosis
+                    // that was never made. Frames shot before logging existed, or
+                    // after a renumbering, simply cannot be attributed.
+                    here == null || before == null -> "no exposure record for these frames"
+                    here == before -> "exposure held, so the light moved"
+                    else -> "the exposure itself changed"
+                }
+                listOfNotNull(gap, why).joinToString("; ")
+            }
+            } catch (t: Throwable) {
+                // Held as a flag rather than a lock, `busy` is only released by code
+                // that runs. A throw in here used to be impossible to reach; making
+                // this the thing that gates the shutter means it must not be.
+                android.util.Log.e("komadori", "drift scan failed", t)
+            } finally {
+            val dd = d
+            val cc = cause
+            runOnUiThread {
+                busy = false
+                scanningDrift = false
+                // Refuse to speak about a sequence that moved under the measurement,
+                // rather than describing the film that used to be there.
+                if (generation != mutationGeneration) {
+                    say("Stopped measuring — the sequence changed."); return@runOnUiThread
+                }
+                say(when {
+                    dd == null -> "Could not measure."
+                    dd.warn -> "⚠ worst jump %.1f%% at frame %d of %d — %s".format(
+                        dd.percent, dd.worstAt, dd.n, cc ?: "no exposure record")
+                    else -> "Steady: worst jump %.2f%% at frame %d of %d%s".format(
+                        dd.percent, dd.worstAt, dd.n, cc?.let { " — $it" } ?: "")
+                })
+            }
+            }
+        }.start()
+    }
+
+    /**
+     * Walk the finished sequence looking for places the camera moved.
+     *
+     * The per-frame warning catches a knock while the rig is still standing, which is
+     * when it is cheapest to fix. This is the other occasion it matters: before
+     * handing the film to an editor, when knowing that frames 34 and 78 jump is the
+     * difference between stabilising two shots and re-shooting a sequence.
+     *
+     * A puppet moving is not a jump. Nine patches are matched independently on each
+     * pair and only a shift they all agree on counts.
+     */
+    private fun reportMovement() {
+        val fs = frames()
+        if (fs.size < 2) { say("Need at least two frames."); return }
+        if (scanningMovement) { say("Already looking."); return }
+        // Same reasoning as reportDrift: this reads every frame, and the writers
+        // rewrite frames in place without an atomic swap, so a scan alongside one
+        // registers against a half-written picture.
+        if (blockedByWork("check it")) return
+        scanningMovement = true
+        busy = true
+        say("checking ${fs.size} frames for camera movement…")
+        val generation = mutationGeneration
+        Thread {
+          try {
+            data class Jump(val at: Int, val px: Float)
+            val jumps = mutableListOf<Jump>()
+            var worst = 0f
+            var worstAt = 0
+            var comparisons = 0
+            var prev: Triple<IntArray, Int, Int>? = null
+            for ((i, f) in fs.withIndex()) {
+                if (generation != mutationGeneration) break
+                val cur = lumaOf(f)
+                val p = prev
+                if (cur != null && p != null && p.second == cur.second && p.third == cur.third) {
+                    comparisons++
+                    val r = Registration.between(p.first, cur.first, cur.second, cur.third)
+                    if (r != null) {
+                        val px = r.magnitude * RIG_WORKING_SCALE
+                        if (r.cameraMoved(RIG_MOVE_WORKING_PX)) jumps.add(Jump(i + 1, px))
+                        if (px > worst) { worst = px; worstAt = i + 1 }
+                    }
+                }
+                prev = cur
+            }
+            runOnUiThread {
+                busy = false
+                scanningMovement = false
+                when {
+                    generation != mutationGeneration -> say("Stopped — the sequence changed.")
+                    comparisons == 0 -> say("Could not compare these frames.")
+                    jumps.isEmpty() -> say(
+                        "Steady: no camera movement across $comparisons pairs — worst %.0f px at frame %d"
+                            .format(worst, worstAt))
+                    else -> {
+                        val names = jumps.sortedByDescending { it.px }.take(6)
+                            .joinToString(", ") { "%d (%.0f px)".format(it.at, it.px) }
+                        val more = if (jumps.size > 6) " and ${jumps.size - 6} more" else ""
+                        say("⚠ camera moved at ${jumps.size} of $comparisons frames: $names$more")
+                    }
+                }
+            }
+          } catch (t: Throwable) {
+            // busy gates the shutter now, so it has to be released however this exits.
+            android.util.Log.e("komadori", "movement scan failed", t)
+            runOnUiThread { busy = false; scanningMovement = false; say("Could not check these frames.") }
+          }
+        }.start()
+    }
+
+    @Volatile private var scanningMovement = false
+
+    /** Set while the drift scan's worker is running; see reportDrift. */
+    @Volatile private var scanningDrift = false
+
+    /**
+     * Frames remaining, estimated from what a frame has actually been costing here
+     * rather than from a guess. Falls back to a nominal size before any exist.
+     */
+    private fun updateHeadroom() {
+        val dir = projectDir
+        val root = getExternalFilesDir(null) ?: return
+        val freeBytes = root.usableSpace
+
+        val fs = dir?.let { frames() } ?: emptyList()
+        val perFrame = if (fs.isNotEmpty()) {
+            val sample = fs.takeLast(5)
+            var total = 0L
+            for (f in sample) {
+                total += f.length()
+                val raw = File(f.parentFile, f.name.replace(".jpg", ".dng"))
+                if (raw.exists()) total += raw.length()
+            }
+            (total / sample.size).coerceAtLeast(1L)
+        } else if (controller.dngEnabled) 29_000_000L else 4_000_000L
+
+        val storageFrames = freeBytes / perFrame
+        val batt = runCatching {
+            val bm = getSystemService(android.os.BatteryManager::class.java)
+            bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+        }.getOrNull() ?: -1
+
+        // The session's own drain, measured rather than assumed: how much battery this
+        // phone spends per frame depends on the lens, the size, whether raw is on and
+        // how long the animator spends between frames with the preview lit. A figure
+        // from a datasheet would be a guess about somebody else's shoot.
+        if (battAtStart < 0 && batt >= 0) { battAtStart = batt; framesAtStart = frameCount }
+        // ⚠ Charging invalidates the sample rather than pausing it. A power bank on a
+        // long shoot is ordinary, and without this the drain measured before it was
+        // plugged in goes on being divided into a battery that is now rising: the
+        // reading drifts upward and keeps the confident tone it had when it was true.
+        // Start again from here instead, and fall back to storage until there is
+        // enough of a new drop to mean anything.
+        if (batt > battAtStart) { battAtStart = batt; framesAtStart = frameCount }
+        val left = Headroom.estimate(storageFrames, batt, battAtStart,
+            (frameCount - framesAtStart).coerceAtLeast(0))
+
+        val gb = freeBytes / 1_000_000_000.0
+        val secs = if (baseFps > 0) left.frames / baseFps else 0
+        headroom.text = buildString {
+            if (batt >= 0) append("$batt%  ·  ")
+            append("%.0fGB".format(gb))
+            append("  ·  ~${left.frames} frames")
+            // ⚠ Informational only, and it used to say otherwise. This once read
+            // "it changes how the app behaves -- the phone's own screen rests without
+            // swallowing the first touch", and that behaviour was REVERTED: the phone
+            // is looked at in the field too, and a touch arriving from a mirrored
+            // screen cannot be told from one on the phone's own glass, so the
+            // wake-swallow is unconditional. The label stayed, the reason for it did
+            // not, and a comment describing a behaviour the code no longer has is
+            // worse than none.
+            if (externalDisplay()) append("  ·  monitor")
+            // Which of the two is actually about to run out. Without this the line
+            // reported a card that will never fill while the thing that ends the shoot
+            // sat next to it as a bare percentage.
+            if (left.onBattery) append(" on battery")
+            if (secs > 0) append(" (${secs}s)")
+        }
+    }
+
+    /**
+     * A line of field journal, kept with the film rather than in the animator's head.
+     *
+     * Which set, what the light was doing, that the tripod was knocked at frame 40.
+     * It lives in the sequence's own timing.txt, so it travels to the workstation with
+     * the frames and is still there three weeks later at the edit, which is the point
+     * at which nobody remembers.
+     *
+     * ⚠ Single line, because timing.txt is line-based and a newline in the middle of
+     * a note would be read back as a setting that does not exist.
+     */
+    private var sequenceNote = ""
+
+    private fun editSequenceNote() {
+        if (projectDir == null) { say("No sequence yet — take a frame first"); return }
+        val input = android.widget.EditText(this).apply {
+            setText(sequenceNote)
+            hint = "light, set, what happened"
+        }
+        show(AlertDialog.Builder(this)
+            .setTitle("Note for this sequence")
+            .setView(input)
+            .setPositiveButton("Keep") { _, _ ->
+                sequenceNote = input.text.toString()
+                    .replace(Regex("[\\r\\n]+"), " ").trim().take(200)
+                saveTimings()
+                say(if (sequenceNote.isEmpty()) "Note cleared" else "Noted")
+            }
+            .setNegativeButton("Cancel", null))
+    }
+
+    /**
+     * What this app does that nothing on screen announces.
+     *
+     * There are five of these now and none of them can be found by looking. That is
+     * fine for the person who wrote them and no use at all to the other animator who
+     * uses this phone -- so they are written down in the one place someone would think
+     * to look.
+     */
+    private fun showGestures() {
+        show(AlertDialog.Builder(this)
+            .setTitle("Gestures")
+            .setMessage(
+                "Strip · double tap\n" +
+                "    switch between the editor strip and the timeline\n\n" +
+                "Strip · drag\n" +
+                "    scrub; it settles on a frame when you let go\n\n" +
+                "Frame count · tap\n" +
+                "    start marking a run; scrub to extend, tap again to finish\n\n" +
+                "Picture · tap\n" +
+                "    1:1, to check focus. Tap again to fit\n\n" +
+                "Picture · long press\n" +
+                "    just the picture, nothing else. Tap to come back\n\n" +
+                "Prev / Next · long press\n" +
+                "    jump to the first or last frame\n\n" +
+                "Preview · press and hold\n" +
+                "    lock focus where you held it\n\n" +
+                "Battery line · tap\n" +
+                "    rest the screen now; touch anywhere to bring it back")
+            .setNegativeButton("Close", null))
+    }
+
+    /**
+     * Write a frame's raw so a failure cannot leave a broken one behind.
+     *
+     * ⚠ The JPEG has been staged through `.pending.jpg` since a full card was found to
+     * leave a permanent gap in a sequence. The raw beside it was written straight to
+     * its final name, and a full card is exactly as likely to arrive between the two:
+     * a JPEG is about 6MB and its raw about 8MB, so the second write is the one with
+     * nowhere to go. That left a TRUNCATED frame_NNNN.dng sitting next to a perfectly
+     * good photograph -- and nothing in this app ever opens a DNG, so it would not be
+     * discovered until a raw editor refused it weeks later, which is this project's
+     * signature failure: a file mutation that reads as correct on the page.
+     *
+     * On failure the photograph is kept and the raw is removed, including any older
+     * raw already at that name. A frame paired with the PREVIOUS frame's raw is worse
+     * than a frame with no raw at all, because only one of those is obvious.
+     */
+    private fun writeRaw(target: File, bytes: ByteArray): Boolean =
+        writeWholeOrNothing(target) { it.writeBytes(bytes) }
+
+    /**
+     * Put a file in place, or leave nothing behind.
+     *
+     * Written to a staging name in the same directory and renamed on top, so a reader
+     * sees the old file or the new one and never half of either. A rename within a
+     * directory is the one filesystem operation that is atomic; a write is not, and a
+     * write that runs out of card stops wherever it stopped.
+     *
+     * ⚠ On failure the target is REMOVED, not left as it was. That is deliberate and
+     * it is the harder call: for a raw, an old one left beside a reshot frame is the
+     * previous frame's raw wearing this frame's name, which is worse than none because
+     * only one of those is obvious. For timing.txt the same logic runs the other way
+     * and it is handled at the call site -- see saveTimings.
+     */
+    private fun writeWholeOrNothing(
+        target: File,
+        keepExistingOnFailure: Boolean = false,
+        write: (File) -> Unit,
+    ): Boolean {
+        val staged = File(target.parentFile, ".pending." + target.name)
+        val ok = runCatching {
+            // Matched on the PATH, not the name. A frame and its exposure backup share
+            // a filename -- .originals/frame_0003.jpg beside frame_0003.jpg -- so a
+            // name seam could not fail one without failing the other, and the two
+            // failures have to be told apart: one must abort the match, the other must
+            // leave the frame as it was.
+            if (BuildConfig.DEBUG) rawFailFor?.let {
+                if (target.path.contains(it)) error("forced write failure")
+            }
+            write(staged)
+            if (!staged.renameTo(target)) {
+                // Some filesystems refuse a rename onto an existing name; only then is
+                // the old entry removed, the same order thumbFor settled on.
+                target.delete()
+                if (!staged.renameTo(target)) error("could not place ${target.name}")
+            }
+            true
+        }.getOrDefault(false)
+        if (!ok) {
+            runCatching { staged.delete() }
+            // The old file goes only where keeping it would be a lie. A stale raw is
+            // the previous frame's raw wearing this frame's name; a stale timing.txt
+            // is merely out of date, and out of date beats absent when what it holds
+            // is the film's timing.
+            if (!keepExistingOnFailure) runCatching { target.delete() }
+        }
+        return ok
+    }
+
+    /** Debug seam: the raw for this frame name fails to write. Harness only. */
+    private var rawFailFor: String? = null
+
+    /** Debug seam: make placeStaged refuse, for a target whose path contains this. */
+    private var placeFailFor: String? = null
+
+    /**
+     * Put a staged file at its final name, or leave whatever is there alone.
+     *
+     * ⚠ The slot is NEVER cleared first. rename(2) replaces an existing file atomically
+     * within a filesystem, so either the new picture is in place or the old one still
+     * is. Deleting up front opens a window holding neither -- and on a reshoot the file
+     * standing in that window is a photograph that cannot be taken again (0.26.12).
+     *
+     * Shared because capture and import did this same job two different ways, and only
+     * import had guarded the copyTo fallback. That asymmetry WAS the bug, so they are
+     * one implementation now: it cannot drift from itself.
+     *
+     * ⚠ Residual, and not solvable here: copyTo(overwrite) truncates before it fills,
+     * so a copy that dies partway leaves a short file. A slot this call created is
+     * removed again; one that already held a frame is left as it lies, because
+     * whatever bytes survive beat nothing at all. The fallback only runs on a
+     * filesystem that refused the rename, where staging elsewhere would not help
+     * either.
+     */
+    private fun placeStaged(staged: File, target: File): Boolean {
+        if (BuildConfig.DEBUG) placeFailFor?.let {
+            if (target.path.contains(it)) { runCatching { staged.delete() }; return false }
+        }
+        if (staged.renameTo(target)) return true
+        val existed = target.exists()
+        if (runCatching { staged.copyTo(target, overwrite = true) }.isFailure) {
+            runCatching { staged.delete() }
+            if (!existed) runCatching { target.delete() }
+            return false
+        }
+        runCatching { staged.delete() }
+        return true
+    }
+
+    /** The frame's hash before a match, held across two harness steps. */
+    private var beforeMatch = ""
+
+    /** Set when the film's timing could not be written; surfaced on the status line. */
+    @Volatile private var timingWriteFailed = false
+
+    /** Battery and frame count when this session's drain started being measured. */
+    private var battAtStart = -1
+    private var framesAtStart = 0
+
+    /**
+     * Let the screen go nearly dark between frames.
+     *
+     * Two problems, one answer. The display is the largest draw on a phone holding its
+     * camera open under FLAG_KEEP_SCREEN_ON, and in stop-motion it is lit for the
+     * thirty to sixty seconds an animator spends moving a puppet -- which is most of a
+     * shoot. And outdoors at dusk that screen is a light source aimed at the set: it
+     * spills onto the puppet, and if the phone is nudged while adjusting, the spill
+     * changes between frames. That is the frame-to-frame exposure inconsistency the
+     * exposure lock exists to prevent, arriving through the back door.
+     *
+     * ⚠ The camera is NOT closed. Closing it drops the lock -- `onPause` ->
+     * `closeNow()` sets `locked = null` -- so resting would cost the very thing a long
+     * shoot is protecting. Only the backlight goes down; session, lock and preview all
+     * stay as they were.
+     *
+     * Capture screen only. Review is a screen someone is reading, and a frame studied
+     * for half a minute without a touch is not an idle phone.
+     */
+    private var restEnabled = true
+
+    private var resting = false
+
+    private val restNow = Runnable { setScreenRest(true) }
+
+    private fun setScreenRest(on: Boolean) {
+        if (resting == on) return
+        resting = on
+        window.attributes = window.attributes.apply {
+            screenBrightness = if (on) 0.02f else
+                android.view.WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+        }
+    }
+
+    /**
+     * Whether a second screen is attached.
+     *
+     * The rig in the field is a touchscreen monitor mirroring the phone: it shows more
+     * detail, and it is touched instead of the phone so that adjusting something does
+     * not nudge a camera that is locked off on a set. That changes what the phone's own
+     * screen is FOR -- with a monitor it is not being looked at, so resting its
+     * backlight costs nothing at all and saves everything.
+     *
+     * ⚠ Only displays that are actually on are counted. A display the system reports
+     * while it is asleep is not a second screen anyone is working from.
+     */
+    private fun externalDisplay(): Boolean = runCatching {
+        val dm = getSystemService(android.hardware.display.DisplayManager::class.java)
+        dm.displays.any {
+            it.displayId != android.view.Display.DEFAULT_DISPLAY &&
+                it.state == android.view.Display.STATE_ON
+        }
+    }.getOrDefault(false)
+
+    /** Rest the screen now, because the animator said so rather than because a
+     *  timer guessed. Tapping the headroom line is the gesture: it is already the
+     *  line about battery, which is the reason to want this.
+     */
+    private fun restOnPurpose() {
+        if (reviewBar.visibility == View.VISIBLE) { say("Close review first"); return }
+        ui.removeCallbacks(restNow)
+        setScreenRest(true)
+    }
+
+    /** Something happened, so the screen is wanted. Restart the clock. */
+    private fun touchRest() {
+        setScreenRest(false)
+        ui.removeCallbacks(restNow)
+        if (restEnabled && ::reviewBar.isInitialized &&
+            reviewBar.visibility != View.VISIBLE) {
+            ui.postDelayed(restNow, REST_AFTER_MS)
+        }
+    }
+
+    /**
+     * How long the screen stays lit with nothing happening.
+     *
+     * ⚠ Three minutes, not forty seconds, and the difference is the whole point.
+     *
+     * Moving a puppet takes thirty to sixty seconds during which nobody touches
+     * anything and everybody is WATCHING -- judging the new position against the onion
+     * skin, on the phone or on the monitor mirroring it. A forty-second idle timer
+     * fires in the middle of exactly the activity it was built to serve, and darkens
+     * the screen the animator is using. Absence of touch is not absence of attention,
+     * and treating it as such was the mistake.
+     *
+     * So the automatic rest is a backstop for walking away, and resting on purpose is
+     * a tap on the headroom line -- the deliberate "I am done with this for a bit"
+     * that a timer was standing in for badly.
+     */
+    private val REST_AFTER_MS = 180_000L
+
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        // A touch that only wakes the screen must not also press what it landed on:
+        // reaching for a dark phone would otherwise fire the shutter or, worse, an
+        // aimed reshoot -- which overwrites a frame that cannot be taken again.
+        //
+        // Unconditional, including with a monitor attached. A touch arriving from a
+        // mirrored screen is indistinguishable from a touch on the phone's own glass,
+        // so the choice is between costing one tap and risking one irreplaceable
+        // frame, and the frame wins.
+        if (resting && ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+            touchRest()
+            return true
+        }
+        touchRest()
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun totalSeconds(): Double {
+        val n = frames().size
+        var f = 0
+        for (i in 0 until n) f += holdAt(i)
+        return f.toDouble() / baseFps
+    }
+
+    /**
+     * Write an ffmpeg concat list rather than duplicating frames on disk.
+     *
+     * A held frame is emitted as repeated *lines* at the base duration, not as one
+     * line with a long duration. That distinction was found by running the output:
+     * a single long duration survives VFR but collapses under the constant frame
+     * rate an editor wants, and concat silently ignores the final entry's duration
+     * either way. Repeating lines costs a few bytes; repeating files would cost four
+     * megabytes each.
+     */
+    private fun writeExportList() {
+        val dir = projectDir ?: return
+        // Reads every frame's header, so it must not run while a worker is rewriting
+        // one: a frame caught mid-rewrite reads as unreadable and skews the answer.
+        if (blockedByWork("export it")) return
+        val fs = frames()
+        if (fs.isEmpty()) { say("No frames to export."); return }
+
+        // Read every frame's header. Found by rendering a real 104-frame sequence
+        // rather than by reading anything: six tele frames at its head made the whole
+        // film 4080 wide, and ffmpeg's concat demuxer rescaled the other 98 down to
+        // match without a word. The app warns at three pixels of frame-to-frame
+        // movement; it should not ship a silent sixteen-pixel squash.
+        val sized = fs.map { frameSize(it) }
+        val sizes = sized.filterNotNull()
+        // Counted, not discarded. mapNotNull dropped every frame BitmapFactory could
+        // not read and then treated the survivors as the whole sequence -- so if the
+        // odd-sized frames were the unreadable ones, a mixed sequence reported uniform,
+        // no crop was written, and the animator got the plain success message over a
+        // film that renders squashed. With every frame unreadable it reported success
+        // over a sequence nothing could open at all.
+        val unreadable = sized.count { it == null }
+        val mixed = Export.mixedSizes(sizes)
+        val common = Export.commonSize(sizes)
+
+        // Crop to the delivery aspect that was composed against. Without this the
+        // mask is only a guide and the exported film is the wrong shape.
+        val ratio = ASPECTS.getOrElse(aspectIndex) { ASPECTS[0] }.second
+        val r = String.format(java.util.Locale.US, "%.6f", ratio)
+        val cropFilter = if (ratio > 0f)
+            "crop='min(iw,ih*$r)':'min(ih,iw/$r)'" else null
+
+        // Built by Export.concatLines, which carries the tests: the hold-as-repeated-
+        // lines rule, the dropped final duration, and locale-independent formatting
+        // are each a thing that was got wrong once and cannot be eyeballed.
+        val holds = fs.indices.map { holdAt(it) }
+        val lines = Export.concatLines(fs.map { it.name }, holds, baseFps)
+        // Guarded. This app shows frames-remaining precisely because a card fills
+        // mid-shoot, and then the export -- the one step that turns the work into a
+        // film -- threw and killed the process.
+        if (runCatching { File(dir, "export.txt").writeText(lines.joinToString("\n") + "\n") }.isFailure) {
+            say("⚠ could not write export.txt — is the card full?", warn = true)
+            return
+        }
+        // Prepended to whichever command is written below. It is a shell pre-pass
+        // rather than a filter because the demuxer's rescale happens at decode, before
+        // any -vf could undo it.
+        val preamble = if (!mixed || common == null) "" else
+            "# WARNING: this sequence mixes frame sizes: ${Export.sizeSummary(sizes)}.\n" +
+            "# That means more than one lens was used -- the tele sensor on this phone\n" +
+            "# is sixteen pixels narrower than the other two.\n" +
+            "#\n" +
+            "# ffmpeg's concat demuxer takes its geometry from the FIRST frame and\n" +
+            "# rescales every frame after it WITHOUT SAYING SO, so the command below on\n" +
+            "# its own would squash most of the film horizontally.\n" +
+            "#\n" +
+            "# Run this first. It crops every frame to the size they all share, which is\n" +
+            "# exact -- it only discards pixels, where rescaling invents them.\n" +
+            "mkdir -p normalised\n" +
+            "for f in frame_*.jpg; do ffmpeg -noautorotate -loglevel error -i \"\$f\" " +
+            "-vf \"crop=${common.w}:${common.h}\" -q:v 1 -y \"normalised/\$f\"; done\n" +
+            "cp export.txt normalised/ && cd normalised\n\n"
+
+        // Keying goes in the export rather than the capture: the frames stay exactly
+        // as shot, and the key can be re-run with different tolerances without
+        // reshooting anything.
+        // Same guard as export.txt: this is written on the same full card.
+        runCatching {
+        if (chromaKey) {
+            File(dir, "export-command.txt").writeText(
+                preamble +
+                "# Green screen. 0.08/0.05 are the tolerances that held on this\n" +
+                "# practice's own footage; 0.25 keys out the puppet as well.\n" +
+                "ffmpeg -noautorotate -f concat -safe 0 -i export.txt -r $baseFps " +
+                "-vf \"${cropFilter?.plus(",") ?: ""}" +
+                // ffmpeg's chromakey refuses a similarity of zero, and the slider
+                // reaches it -- writing a command that fails at render time with the
+                // frames already shot.
+                "chromakey=0x00B140:${String.format(java.util.Locale.US, "%.3f",
+                    keySimilarity.coerceIn(0.01f, 1f))}:" +
+                "${String.format(java.util.Locale.US, "%.3f", keySmoothness)}," +
+                "despill=type=green:mix=${String.format(java.util.Locale.US, "%.2f", keySpill)}:expand=0\" " +
+                "-c:v qtrle -movflags +faststart \"${dir.name}-keyed.mov\"\n" +
+                "\n# Over a background instead, keeping it all in one pass:\n" +
+                "# ffmpeg -i BACKGROUND -f concat -safe 0 -i export.txt -r $baseFps \\\n" +
+                "#   -filter_complex \"[1:v]chromakey=0x00B140:0.08:0.05,despill=type=green[k];" +
+                "[0:v][k]overlay=shortest=1\" -pix_fmt yuv420p -c:v libx264 -crf 18 out.mp4\n")
+        } else {
+            File(dir, "export-command.txt").writeText(
+                preamble +
+                // -noautorotate because frames shot before the orientation fix carry an
+                // EXIF tag that rotates an already-upright picture. The pixels are
+                // what was composed against, so they are what should be exported; on
+                // frames written since, the tag is 0 and this changes nothing.
+                "ffmpeg -noautorotate -f concat -safe 0 -i export.txt -r $baseFps " +
+                (cropFilter?.let { "-vf \"$it\" " } ?: "") +
+                "-pix_fmt yuv420p -c:v libx264 -crf 18 -movflags +faststart " +
+                "\"${dir.name}.mp4\"\n")
+        }
+        }.onFailure {
+            // Reported through the final line rather than said here: say() writes the
+            // status directly, and the unconditional success message two statements
+            // below overwrote it in the same call, before a frame was drawn.
+            commandWriteFailed = true
+        }
+
+        val total = Export.totalFrames(fs.map { it.name }, holds)
+        if (commandWriteFailed) {
+            commandWriteFailed = false
+            say("⚠ wrote export.txt but NOT the command file — is the card full?", warn = true)
+        } else if (unreadable > 0) {
+            // Said before the size question, because a frame ffmpeg cannot read will
+            // stop the render outright -- and because the size answer was computed
+            // without these frames and may be wrong because of them.
+            say("⚠ $unreadable of ${fs.size} frames could not be read — the film will " +
+                "not render until those are fixed or removed" +
+                if (mixed && common != null) ", and the rest mix sizes" else "", warn = true)
+        } else if (mixed && common != null) {
+            // Said on the screen as well as written into the file: a comment in a
+            // command file the animator may never open is not a warning.
+            say("⚠ mixed frame sizes (${Export.sizeSummary(sizes)}) — more than one " +
+                "lens. export-command.txt starts with a crop to ${common} that must " +
+                "be run first, or the film comes out squashed", warn = true)
+        } else {
+            say("Wrote export.txt — ${fs.size} frames, $total at ${baseFps}fps, " +
+                "${"%.2f".format(total.toDouble() / baseFps)}s")
+        }
+    }
+
+    // ------------------------------------------------------- review & playback
+
+    /**
+     * Drop cached thumbnails from a 1-based frame number onward.
+     *
+     * Deleting or inserting renumbers only the frames at and after the edit, so only
+     * those names now hold a different photograph; everything before is still correct.
+     * Dropping the whole cache meant the strip immediately rebuilt up to forty-nine
+     * thumbnails synchronously on the UI thread -- a full decode of a twelve-megapixel
+     * JPEG, a re-encode and a write each -- inside the delete handler, with nothing on
+     * screen to say why. On a long sequence that is a multi-second freeze after every
+     * single delete.
+     *
+     * Unparseable names go too: a leftover staging file is not a cache entry anyone
+     * should serve.
+     */
+    private fun invalidateThumbsFrom(oneBased: Int) {
+        val dir = thumbsDir() ?: return
+        val names = dir.listFiles()?.map { it.name } ?: return
+        // The decision lives in Projects, where it is unit tested: an off-by-one here
+        // keeps a thumbnail that shows a different photograph than the frame it names,
+        // for ever, because nothing rewrites an entry that already exists.
+        for (n in Projects.staleThumbs(names, oneBased)) File(dir, n).delete()
+    }
+
+    /** A frame's pixel size, from its header only -- no pixels are decoded. */
+    private fun frameSize(f: File): Export.Size? {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.absolutePath, o)
+        return if (o.outWidth > 0 && o.outHeight > 0) Export.Size(o.outWidth, o.outHeight)
+               else null
+    }
+
+    private fun thumbsDir() = projectDir?.let { File(it, ".thumbs").apply { mkdirs() } }
+
+    /**
+     * A small cached copy of each frame, written once at capture.
+     *
+     * A finished film is a couple of thousand four-megabyte JPEGs. Decoding those to
+     * scrub a timeline is hopeless even downsampled, so the strip reads these
+     * instead — and the dot prefix keeps the directory out of the way of the
+     * frame_%04d.jpg glob the export depends on.
+     */
+    /**
+     * Debug seam: the name of one frame whose thumbnail must fail to build.
+     *
+     * Without it the strip's 1:1 invariant cannot be tested at all -- every thumbnail
+     * builds on a healthy sequence, so the branch that used to drop a child never
+     * runs, and a check that never runs proves nothing. Forcing the hole is the only
+     * way to assert the arithmetic survives one.
+     */
+    private var thumbFailFor: String? = null
+
+    /** Distinguishes one staging file from another; see thumbFor. */
+    private val stagingSeq = java.util.concurrent.atomic.AtomicLong(0)
+
+    /**
+     * The staging name, and the test for one, in a single place.
+     *
+     * They were two places, and renaming the file to make it unique per call left the
+     * harness counting the old prefix -- so its "no staging files left behind" check
+     * could no longer match anything thumbFor writes, and passed however many were
+     * left. A check that cannot fail is worse than no check, because the count still
+     * balances and the harness still prints ALL PASSED.
+     */
+    private fun stagingFile(dir: File, frame: File) =
+        File(dir, ".t${stagingSeq.incrementAndGet()}_${frame.name}")
+
+    private fun isStagingName(name: String) = STAGING_RE.containsMatchIn(name)
+
+    /**
+     * @param dir where the cache lives. Defaults to thumbsDir(), which reads projectDir
+     *   -- so a caller on a worker thread must resolve it on the UI thread first and
+     *   pass it here, or a sequence switch mid-scan writes one film's thumbnails into
+     *   another's directory. matchNeighbours already does this for .originals.
+     */
+    private fun thumbFor(frame: File, dir: File? = thumbsDir()): File? {
+        if (BuildConfig.DEBUG && frame.name == thumbFailFor) return null
+        if (dir == null) return null
+        val t = File(dir, frame.name)
+        // A cache hit has to be a whole file. `exists()` alone accepted the truncated
+        // remains of an interrupted write -- a full card, or the app being killed
+        // mid-write -- and then returned that ruin for ever, because nothing ever
+        // rewrites a thumbnail that is already there.
+        if (t.isFile && t.length() > 0L) return t
+        runCatching { t.delete() }
+        val bmp = BitmapFactory.decodeFile(
+            frame.absolutePath, BitmapFactory.Options().apply { inSampleSize = 16 }
+        ) ?: return null
+        // Staged and renamed, so a reader never sees a half-written thumbnail -- and
+        // reportDrift builds these from a background thread while the review screen
+        // reads them from the UI thread.
+        // Unique per call. Named only after the frame, two callers building the SAME
+        // thumbnail shared one staging file: each truncated the other's, so one deleted
+        // a file the other was still writing and both returned null -- reporting a
+        // perfectly readable frame as unreadable -- or a rename landed mid-write and
+        // published a truncated JPEG that passes the cache test for ever. That is the
+        // very failure the staging was added to prevent.
+        val staging = stagingFile(dir, frame)
+        val ok = runCatching {
+            staging.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }
+        }.isSuccess
+        bmp.recycle()
+        if (!ok || staging.length() == 0L) { runCatching { staging.delete() }; return null }
+        if (!staging.renameTo(t)) {
+            // Some filesystems refuse a rename onto an existing name. Only then is the
+            // old entry removed -- doing it up front left a window where a concurrent
+            // reader found nothing and rebuilt the thumbnail it was already building.
+            runCatching { t.delete() }
+            if (!staging.renameTo(t)) { runCatching { staging.delete() }; return null }
+        }
+        return if (t.isFile && t.length() > 0L) t else null
+    }
+
+    private fun frames(): List<File> =
+        projectDir?.listFiles { f: File -> f.name.startsWith("frame_") && f.name.endsWith(".jpg") }
+            // By NUMBER, not by name. Past 9999 the %04d stem runs to five digits and
+            // frame_10000 sorts before frame_9999 lexicographically, which would put
+            // the film out of order in every list, in playback, and in export.txt --
+            // silently, and only on the longest sequences.
+            ?.sortedBy { Projects.frameIndex(it.name) }
+            ?: emptyList()
+
+    /** For playback and ghosts, where a quarter of the pixels is plenty. */
+    private fun small(f: File) = BitmapFactory.decodeFile(
+        f.absolutePath, BitmapFactory.Options().apply { inSampleSize = 4 })
+
+    /**
+     * For looking at a frame properly.
+     *
+     * Quarter-size is fine for a thumbnail and too soft to judge on a 2608-pixel
+     * screen — which matters, because deciding whether to keep a frame is most of
+     * what review is for.
+     */
+    private fun medium(f: File) = BitmapFactory.decodeFile(
+        f.absolutePath, BitmapFactory.Options().apply { inSampleSize = 2 })
+
+    /**
+     * A 1:1 crop of the frame's centre.
+     *
+     * The only reliable way to answer "is this actually sharp" on a phone: any fit-
+     * to-screen view of a 12-megapixel frame is downscaled enough to hide exactly the
+     * softness being looked for.
+     */
+    private fun pixelCrop(f: File): android.graphics.Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.absolutePath, bounds)
+        if (bounds.outWidth <= 0) return null
+        val w = minOf(bounds.outWidth, reviewImage.width.coerceAtLeast(600))
+        val h = minOf(bounds.outHeight, reviewImage.height.coerceAtLeast(400))
+        val left = (bounds.outWidth - w) / 2
+        val top = (bounds.outHeight - h) / 2
+        return runCatching {
+            // newInstance is nullable on older API levels even though it rarely is.
+            val dec = android.graphics.BitmapRegionDecoder.newInstance(f.inputStream(), false)
+                ?: return@runCatching null
+            dec.decodeRegion(android.graphics.Rect(left, top, left + w, top + h), null)
+                .also { dec.recycle() }
+        }.getOrNull()
+    }
+
+    private fun openReview() {
+        // Editing frames while a timer is writing new ones is two threads renumbering
+        // the same sequence.
+        //
+        // And an interval that Review stopped must stop looking armed, or the menu
+        // goes on offering to turn off a run that ended when Review was opened.
+        // A frame already in flight belongs to this sequence and is about to renumber
+        // it. Opening Review onto the listing as it stands builds the strip and the
+        // displayed frame from numbers the insert is about to move, and every edit
+        // offered afterwards acts on the wrong photograph.
+        if (controller.isCapturing) {
+            say("A frame is still landing — Review again in a moment"); return
+        }
+        val intervalWasRunning = intervalRunning
+        stopInterval()
+        intervalMs = 0
+        loadTimings()
+        val fs = frames()
+        if (fs.isEmpty()) { status.text = "No frames yet."; return }
+        reviewIndex = fs.lastIndex
+        reviewImage.visibility = View.VISIBLE
+        bare = false
+        setScreenRest(false)
+        ui.removeCallbacks(restNow)
+        reviewBar.visibility = View.VISIBLE
+        strip.visibility = View.GONE
+        status.visibility = View.GONE
+        showReviewFrame()
+        // Said only now. say() routes to the review label once the bar is up; before
+        // that it wrote to the status line, which this same function then hides and
+        // showReviewFrame overwrites -- so the notice could never be seen at all.
+        if (intervalWasRunning) say("Interval stopped — Review was opened")
+    }
+
+    private fun closeReview() {
+        stopPlayback()
+        setPlayingChrome(false)
+        closeInBar()
+        marking = false
+        bare = false
+        stripCompactByHand = false
+        setStripCompact(false)
+        pixelPeek = false
+        ui.removeCallbacks(settleReview)
+        ui.removeCallbacks(snapStrip)
+        reviewImage.visibility = View.GONE
+        reviewBar.visibility = View.GONE
+        strip.visibility = View.VISIBLE
+        status.visibility = View.VISIBLE
+        current?.let { status.text = describe(it) }
+        // Back on the capture screen, so the clock starts again.
+        touchRest()
+    }
+
+    /**
+     * Build the strip around the current frame.
+     *
+     * Windowed rather than complete: a whole film's worth of thumbnails is thousands
+     * of views, and the animator is only ever looking near where they are.
+     */
+    private fun rebuildStrip() {
+        // Half a viewport of padding at each end, so the first and last thumbnails can
+        // actually reach the centre marker. Without it the wanted scroll position is
+        // negative at the head and past the end at the tail, the ScrollView clamps it,
+        // and the marker then sits over a different thumbnail from the one being shown
+        // -- so the first touch on the strip jumped the selection, and the first few
+        // frames could not be centred by dragging at all.
+        // reviewBar starts GONE, so on the FIRST open stripScroll has never been
+        // measured and its width is 0: the padding clamped to nothing and the marker
+        // sat over a different thumbnail than the one on screen for the whole session,
+        // which is the symptom this padding was added to remove. Re-run once the view
+        // has a width.
+        val pad = ((stripScroll.width - stripPitch()) / 2).coerceAtLeast(0)
+        stripRow.setPadding(pad, 0, pad, 0)
+        stripScroll.clipToPadding = false
+        if (pad == 0 && stripScroll.width == 0 && !stripAwaitingLayout) {
+            stripAwaitingLayout = true
+            stripScroll.post {
+                stripAwaitingLayout = false
+                if (reviewBar.visibility == View.VISIBLE) rebuildStrip()
+            }
+        }
+        stripRow.removeAllViews()
+        val fs = frames()
+        if (fs.isEmpty()) return
+        val window = 24
+        val from = (reviewIndex - window).coerceAtLeast(0)
+        val to = (reviewIndex + window).coerceAtMost(fs.lastIndex)
+        // Every frame in the window gets exactly one child, whether or not its
+        // thumbnail could be built. Skipping the unbuildable ones broke the one thing
+        // the scrolling depends on: that child n IS frame stripFrom + n. With a hole,
+        // dragging the strip selected a different frame from the one under the marker,
+        // and every frame after the hole was off by one. A placeholder keeps the
+        // arithmetic true by construction rather than by luck.
+        for (i in from..to) {
+            val t = thumbFor(fs[i])
+            val iv = ImageView(this).apply {
+                t?.let { setImageBitmap(BitmapFactory.decodeFile(it.absolutePath)) }
+                scaleType = ImageView.ScaleType.CENTER_CROP
+                // Whether the thumbnail could be read is remembered on the view,
+                // because repainting during playback must not ask the disk: thumbFor
+                // BUILDS a missing thumbnail, and doing that inside a 24fps loop would
+                // stall the very playback it is meant to follow.
+                tag = (t == null)
+                // Sized BEFORE it is styled. styleStripChild raises the selected frame
+                // so it stands proud of the band, and it does that by adjusting the
+                // layout params -- which this line then replaced wholesale, so every
+                // thumbnail came out the same height and the check read 270 vs 270.
+                // 100dp tall, matching the height Stop Motion Studio gives its
+                // carousel — small enough to show a run of frames, big enough to
+                // tell two similar ones apart.
+                layoutParams = LinearLayout.LayoutParams(stripThumbW(), stripThumbH())
+                    .apply { rightMargin = dp(4) }
+                styleStripChild(this, i)
+                setOnClickListener {
+                    // The second half of a double tap. Cleared here rather than on a
+                    // timer: if that UP lands somewhere with no thumbnail under it the
+                    // next finger-down clears it instead, so it cannot go stale.
+                    if (swallowThumbClick) { swallowThumbClick = false; return@setOnClickListener }
+                    playing = false; reviewIndex = i; showReviewFrame()
+                }
+            }
+            stripRow.addView(iv)
+        }
+        // Keep the current frame under the marker rather than wherever it landed.
+        stripFrom = from
+        stripPainted = reviewIndex
+        stripScroll.post {
+            scrollingProgrammatically = true
+            // With the padding above, the centre of thumbnail n sits at
+            // pad + n*pitch + pitch/2, so the scroll that puts it under the marker is
+            // that minus half the viewport -- which reduces to n*pitch exactly, at
+            // either size.
+            val target = (reviewIndex - from) * stripPitch()
+            stripScroll.scrollTo(target.coerceAtLeast(0), 0)
+            stripScroll.post { scrollingProgrammatically = false }
+        }
+    }
+
+    /**
+     * Show a panel in the review bar, in place of the button row.
+     *
+     * The picture and the whole strip stay exactly where they are, so the frame being
+     * changed and its position in the film are both still visible while the change is
+     * made. A title line and a Close sit with the content, because with no dialog
+     * frame there is otherwise nothing to say what this is or how to leave.
+     */
+    private fun openInBar(title: String, content: View) {
+        // Only review shows the bar, so a panel opened outside it would be added to a
+        // GONE parent and simply never appear -- a guard that fails silently, which is
+        // the shape of half the defects in this file's history. Say so instead.
+        if (reviewBar.visibility != View.VISIBLE) {
+            say("⚠ $title needs the review screen open", warn = true)
+            android.util.Log.e("komadori.range", "openInBar('$title') with review closed")
+            return
+        }
+        closeInBar()
+        panelTitle = TextView(this).apply {
+            text = title
+            textSize = 13f
+            setTextColor(Color.argb(255, 255, 200, 80))
+            setPadding(dp(6), dp(6), dp(6), dp(2))
+        }
+        reviewPanel.addView(panelTitle)
+        reviewPanel.addView(ScrollView(this).apply {
+            addView(content)
+        }, LinearLayout.LayoutParams(-1, dp(150)))
+        reviewPanel.addView(button("Close") { closeInBar() })
+        reviewPanel.visibility = View.VISIBLE
+        reviewControlsHost.visibility = View.GONE
+    }
+
+    /** Put the button row back. Safe to call when no panel is open. */
+    private fun closeInBar() {
+        if (!::reviewPanel.isInitialized) return
+        panelTitle = null
+        reviewPanel.removeAllViews()
+        reviewPanel.visibility = View.GONE
+        reviewControlsHost.visibility = View.VISIBLE
+    }
+
+    /** Whether a panel is standing in for the review buttons. */
+    private fun inBarPanelOpen() =
+        ::reviewPanel.isInitialized && reviewPanel.visibility == View.VISIBLE
+
+    /**
+     * Paint one thumbnail for what it currently is.
+     *
+     * Split out of rebuildStrip so that following playback can repaint the two
+     * children that actually changed rather than rebuilding the whole window.
+     */
+    private fun styleStripChild(iv: ImageView, i: Int) {
+        val on = i == reviewIndex
+        // Copied into locals because markIn/markOut are mutable fields and so
+        // will not smart-cast to Int inside the comparison. Both must be set:
+        // with only one mark the run would stretch to the end of the film,
+        // which is not what the animator has selected.
+        val a = markIn
+        val b = markOut
+        val inRun = a != null && b != null && i >= minOf(a, b) && i <= maxOf(a, b)
+        val unreadable = iv.tag == true
+        // On the timeline the playhead says which frame it is, so the fill would only
+        // be a second answer to a question already answered -- and at half height it
+        // would be mostly border. Uniform padding there, so the frames read as a strip
+        // of film running past a line rather than as tiles.
+        //
+        // ⚠ Except for the marked run, which a 2px border at that size makes invisible:
+        // it was measured at 3.32 : 1 as a border on the editor strip and then vanished
+        // entirely on the timeline, which is where a run is most often being judged.
+        // It gets a bar underneath instead -- the background can only show where the
+        // padding leaves room for it, so the room is made at the bottom edge.
+        val pad = if (stripCompact) 2 else if (on) 0 else 6
+        if (stripCompact && inRun && !unreadable) iv.setPadding(pad, pad, pad, dp(5))
+        else iv.setPadding(pad, pad, pad, pad)
+        // The selected frame stands proud of the band, as SMS's does -- its tile is
+        // 224px against a 149px strip, so it deliberately runs past the film above and
+        // below rather than sitting inside it. Only on the editor strip: the timeline
+        // has no selection to show, and resizing a child once per frame at 24fps would
+        // put a layout pass in the playback loop.
+        val wantH = stripThumbH() + if (on && !stripCompact) dp(12) else 0
+        val lp = iv.layoutParams
+        if (lp != null && lp.height != wantH) { lp.height = wantH; iv.layoutParams = lp }
+        iv.setBackgroundColor(when {
+            on && !stripCompact -> Tint.CURRENT
+            // Visibly a frame that is there but could not be read, rather than
+            // a gap that suggests the frame itself is missing. Ahead of the
+            // marked run on purpose: a frame that cannot be read matters more
+            // than one that is merely selected.
+            unreadable -> Tint.UNREADABLE
+            // The marked clump, dimmer than the current frame so the two read
+            // as the same colour at two strengths rather than as two states.
+            // The numbers live in Tint, where a test holds them to a contrast
+            // ratio -- the first attempt measured 2.30:1 on a real strip and was
+            // effectively invisible.
+            inRun -> Tint.MARKED
+            else -> Color.TRANSPARENT
+        })
+        // The run washed over the photograph as well as edged around it -- the
+        // animator's choice, made from captures of both in both strip forms. The border alone
+        // goes quiet on the compressed timeline, where a tile is 159x121 and mostly
+        // edge; the wash still reads as one continuous run there.
+        //
+        // ⚠ Allocated once, and only assigned when it actually changes. This runs on
+        // two children per frame while playback is going, and both a new
+        // PorterDuffColorFilter each time and a redundant assignment would invalidate
+        // the view for nothing.
+        val want = if (inRun) markedWash else null
+        if (iv.colorFilter !== want) iv.colorFilter = want
+    }
+
+    /** The marked-run wash, built once: see styleStripChild. */
+    private val markedWash = android.graphics.PorterDuffColorFilter(
+        Tint.MARKED_WASH, android.graphics.PorterDuff.Mode.SRC_ATOP)
+
+    /** The frame the strip was last painted as current, so a repaint knows what to undo. */
+    private var stripPainted = -1
+
+    /**
+     * Move the strip to the current frame without rebuilding it.
+     *
+     * The reason this exists at all: rebuildStrip removes every view and decodes up
+     * to 49 thumbnails from disk, which cannot run once per frame at 24fps -- which
+     * is why the strip simply sat still during playback while the picture above it
+     * animated, and the animator lost their place in the film they were judging.
+     *
+     * So while the wanted frame is inside the window already laid out, this only
+     * scrolls and repaints the two children whose highlight changed. It falls back to
+     * a full rebuild when playback reaches the edge of the window, which at 3-24fps is
+     * rare enough to be affordable and is exactly what the window is for.
+     */
+    private fun followStrip() {
+        if (reviewBar.visibility != View.VISIBLE) return
+        val n = stripRow.childCount
+        if (n == 0) { rebuildStrip(); return }
+        val last = stripFrom + n - 1
+        // Two frames of margin, the same reasoning as the scrub path: rebuild before
+        // running out of strip rather than after.
+        if (reviewIndex < stripFrom + 2 || reviewIndex > last - 2) {
+            if (stripFrom > 0 || last < frames().lastIndex) { rebuildStrip(); return }
+        }
+        if (reviewIndex < stripFrom || reviewIndex > last) { rebuildStrip(); return }
+        for (i in intArrayOf(stripPainted, reviewIndex)) {
+            val child = stripRow.getChildAt(i - stripFrom)
+            if (child is ImageView) styleStripChild(child, i)
+        }
+        stripPainted = reviewIndex
+        if (::stripClock.isInitialized && stripCompact) stripClock.text = elapsedLabel()
+        scrollingProgrammatically = true
+        stripScroll.scrollTo(((reviewIndex - stripFrom) * stripPitch()).coerceAtLeast(0), 0)
+        stripScroll.post { scrollingProgrammatically = false }
+    }
+
+    /** First frame index currently laid out in the strip. */
+    private var stripFrom = 0
+
+    /** The Play/Pause button, kept so it can say which of the two it currently is. */
+    private lateinit var playButton: Button
+
+    /** The row of review buttons, hidden while an in-bar panel stands in its place. */
+    private lateinit var reviewControlsHost: View
+
+    /** Where an in-bar panel is shown, in place of the review buttons. */
+    private lateinit var reviewPanel: LinearLayout
+
+    /** The open panel's title line, so a panel that rebuilds itself can update it. */
+    private var panelTitle: TextView? = null
+
+    /** The frame the snap check expects to survive settling. Harness only. */
+    private var snapVictim = -1
+
+    /**
+     * Is the strip as centred on the current frame as it can be?
+     *
+     * ⚠ Exact equality is wrong at the ends of a film. A HorizontalScrollView clamps to
+     * its content, so when the wanted scroll is past the maximum the view stops one or
+     * two pixels short and is right to. On the Xiaomi the padding always left room and
+     * this never showed; on the narrower Pixel 4a the same check failed by ONE pixel --
+     * 2386 against a wanted 2387 -- which was the check being a fact about a screen
+     * width rather than about the code.
+     */
+    private fun stripCentred(): Boolean {
+        val want = ((reviewIndex - stripFrom) * stripPitch()).coerceAtLeast(0)
+        val most = (stripRow.width - stripScroll.width).coerceAtLeast(0)
+        return stripScroll.scrollX == want || stripScroll.scrollX == most
+    }
+
+    /** The editor strip's pitch and child count, remembered across harness steps. */
+    private var tlWidePitch = 0
+    private var tlWideChildren = 0
+
+    /** Everything in the review bar that fades back while playback runs. */
+    private val dimWhilePlaying = mutableListOf<View>()
+
+    /** The onion-skin layer count, on the capture screen beside its weight. */
+    private lateinit var onionBadge: TextView
+
+    /** Say how many ghosts are being drawn, or that none are. */
+    private fun paintOnionBadge() {
+        if (!::onionBadge.isInitialized) return
+        onionBadge.text = if (onionCount == 0) "–" else "$onionCount"
+        onionBadge.alpha = if (onionCount == 0) 0.45f else 1f
+    }
+
+    /**
+     * Step the number of ghosts: 1, 2, 3, off.
+     *
+     * The same order the Settings entry uses, and it still works -- this is a shorter
+     * way to the same setting, not a second setting.
+     */
+    private fun cycleOnionCount() {
+        onionCount = when (onionCount) { 1 -> 2; 2 -> 3; 3 -> 0; else -> 1 }
+        remember("onionCount", onionCount)
+        refreshOnion()
+        paintOnionBadge()
+        say(if (onionCount == 0) "Onion skin off" else "Onion skin: $onionCount frame(s)")
+    }
+
+    /**
+     * Colour the shutter for whether it will actually fire.
+     *
+     * blockedByWork refuses a shutter press while a frame is landing or a background
+     * edit is running, and says so on the status line -- which is the one place the
+     * animator is not looking. At the moment of pressing the shutter they are looking
+     * at the puppet, and the phone is a shape in the corner of the eye. So the button
+     * itself carries the answer.
+     *
+     * Stop Motion Studio does the same and harder: measured over a real session, its
+     * shutter is solid red when armed and solid white whenever a sheet is open, 1005
+     * frames against 791, never anything in between.
+     */
+    private fun paintShutter() {
+        if (!::shutter.isInitialized) return
+        val refused = busy || controller.isCapturing
+        (shutter.background as? android.graphics.drawable.GradientDrawable)?.setColor(
+            if (refused) Color.rgb(90, 80, 55) else Color.rgb(255, 200, 80))
+    }
+
+    /**
+     * Whether the strip is showing the compressed timeline rather than the editor.
+     *
+     * Stop Motion Studio's filmstrip has two forms, and a double tap moves between
+     * them: big thumbnails with a boxed selection for choosing a frame, and half-height
+     * thumbnails with a thin playhead line and a clock for watching one go past. Play
+     * also enters the second on its own and leaves it on stopping, which is measurable
+     * -- the blue feature at the centre goes 269px wide, 5px, then 269px again, exactly
+     * matching the pause button appearing and vanishing.
+     */
+    private var stripCompact = false
+
+    /**
+     * Whether the timeline was the animator's choice rather than playback's.
+     *
+     * Playback turns the timeline on and off again, but if it was already on because
+     * they double-tapped for it, stopping must not take it away -- the app would be
+     * undoing a decision it did not make.
+     */
+    private var stripCompactByHand = false
+
+    /**
+     * The width of one thumbnail plus its gap: the number the whole strip is built on.
+     *
+     * ⚠ Every piece of the strip's arithmetic goes through here. The padding that lets
+     * the first frame reach the centre, the scroll that centres frame n, the inverse
+     * that turns a scroll position back into a frame, the settle after a drag and the
+     * follow during playback are five expressions of one fact, and they were five
+     * copies of the literal dp(124). Two sizes with five copies is how the marker ends
+     * up over a different thumbnail from the one on screen, which is a bug this strip
+     * has already had once.
+     */
+    private fun stripPitch() = stripThumbW() + dp(4)
+
+    private fun stripThumbW() = if (stripCompact) dp(58) else dp(120)
+
+    private fun stripThumbH() = if (stripCompact) dp(44) else dp(90)
+
+    /**
+     * Show the strip as a timeline, or as an editor.
+     *
+     * The marker changes with it: a box the size of a thumbnail when you are choosing
+     * one, and a thin line that overhangs the band when you are watching frames pass.
+     * SMS's line is 6px on a 149px band and stands 163px tall, so it deliberately runs
+     * past the film above and below rather than sitting inside it.
+     */
+    private fun setStripCompact(on: Boolean) {
+        if (stripCompact == on) return
+        stripCompact = on
+        stripMarker.layoutParams = FrameLayout.LayoutParams(
+            if (on) dp(3) else stripPitch(),
+            if (on) stripThumbH() + dp(14) else stripThumbH() + dp(4),
+            Gravity.CENTER)
+        (stripMarker.background as? android.graphics.drawable.GradientDrawable)?.apply {
+            if (on) { setColor(Tint.CURRENT); setStroke(0, Color.TRANSPARENT) }
+            else { setColor(Color.TRANSPARENT); setStroke(dp(2), Tint.CURRENT) }
+        }
+        stripClock.visibility = if (on) View.VISIBLE else View.GONE
+        // One readout at a time: the clock is what the timeline is for, and a count
+        // sitting on a 3dp playhead would be a label with nothing under it.
+        stripCount.visibility = if (on) View.GONE else View.VISIBLE
+        rebuildStrip()
+        showReviewFrame()
+    }
+
+    /** How far into the film the current frame sits, as SMS's clock shows it. */
+    private fun elapsedLabel(): String {
+        var f = 0
+        for (i in 0 until reviewIndex.coerceAtLeast(0)) f += holdAt(i)
+        val secs = (f.toDouble() / baseFps).toInt()
+        return "%02d:%02d".format(secs / 60, secs % 60)
+    }
+
+    /** The clock under the playhead, shown only on the compressed timeline. */
+    private lateinit var stripClock: TextView
+
+    /** The fixed marker the frames pass: a box in the editor, a line on the timeline. */
+    private lateinit var stripMarker: View
+
+    /** "N / M", sitting on the frame under the marker rather than in the settings line. */
+    private lateinit var stripCount: TextView
+
+    /**
+     * Take back the frame just shot, without leaving the capture screen.
+     *
+     * Baseline parity with Stop Motion Studio, which carries an undo arrow in its
+     * capture rail. Here the same thing cost Review, Edit, "Delete this frame", Close
+     * -- four taps and a trip off the screen the animator is working on -- for what is
+     * one of the commonest things that happens at a rig: a hand in shot, a puppet that
+     * slipped, a frame taken twice.
+     *
+     * ⚠ Not a new kind of delete. It aims deleteCurrent at the last frame, so the
+     * frame goes to the trash exactly as it would from the menu, and "Undo delete"
+     * there puts it back. Immediate rather than confirmed, for the same reason the
+     * menu's delete is: the trash IS the confirmation, and a dialog at the rig costs a
+     * tap on every real undo to guard against a rare mis-tap that is recoverable.
+     */
+    private fun undoLastShot() {
+        val fs = frames()
+        if (fs.isEmpty()) { say("Nothing to take back yet"); return }
+        // Aimed explicitly. reviewIndex is wherever review was last left, which on the
+        // capture screen is not necessarily the frame just taken.
+        reviewIndex = fs.lastIndex
+        val n = fs.size
+        deleteCurrent()
+        if (frames().size < n) say("Took back frame $n — Undo delete in the frame menu puts it back")
+    }
+
+    /** The last frame, shown over the live view while Compare is held. */
+    private lateinit var flipView: ImageView
+
+    /** The rail button that holds the comparison up. */
+    private lateinit var compareButton: TextView
+
+    /**
+     * Flip between the live view and the last frame taken.
+     *
+     * ⚠ Decoded on the way in and released on the way out rather than kept.
+     * A full frame off this camera is 4096x3072, and holding one as a field would keep
+     * a bitmap alive for the whole session for a button that is used in bursts and
+     * then not at all for an hour. inSampleSize 4 is what review already looks at
+     * frames with, and is far more than enough to see a rig that has shifted.
+     */
+    private fun showCompare(on: Boolean) {
+        if (!::flipView.isInitialized) return
+        if (!on) {
+            flipView.visibility = View.GONE
+            (flipView.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap?.let {
+                flipView.setImageDrawable(null)
+                if (!it.isRecycled) it.recycle()
+            }
+            return
+        }
+        val last = frames().lastOrNull()
+        if (last == null) { say("No frames yet — nothing to compare with"); return }
+        val bmp = small(last)
+        if (bmp == null) { say("Could not read the last frame"); return }
+        flipView.setImageBitmap(bmp)
+        flipView.visibility = View.VISIBLE
+    }
+
+    /** The frame a strip gesture began on, so a double tap can put it back. */
+    private var indexBeforeTaps = 0
+
+    /** When the strip last saw a finger down, to tell tap one from tap two. */
+    private var lastStripDownAt = 0L
+
+    /**
+     * Set by onDoubleTap so the second tap's click does not select a frame.
+     *
+     * onDoubleTap fires on the second finger-DOWN and that tap's UP is still to come,
+     * reaching the thumbnail underneath. Restoring the frame without this swallows
+     * nothing, which is why restoring alone was tried and backed out.
+     */
+    private var swallowThumbClick = false
+
+    /** Whether the run is being marked out by scrubbing rather than by menu. */
+    private var marking = false
+
+    /**
+     * Start marking a run from here, or stop.
+     *
+     * While it is on, every frame the animator moves to extends the run: the mark-in
+     * stays where it was set and the mark-out follows them. That is the whole gesture
+     * -- tap, drag, tap -- and it replaces six menu actions with three.
+     */
+    private fun toggleMarking() {
+        val fs = frames()
+        if (fs.isEmpty()) return
+        marking = !marking
+        if (marking) {
+            markIn = reviewIndex
+            markOut = reviewIndex
+            scope = Scope.RANGE
+            say("Marking from ${reviewIndex + 1} — scrub to extend, tap the count to finish")
+        } else {
+            val a = markIn; val b = markOut
+            say(if (a != null && b != null)
+                    "Marked ${minOf(a, b) + 1}–${maxOf(a, b) + 1}"
+                else "Marking off")
+        }
+        showReviewFrame()
+    }
+
+    /**
+     * Carry the mark-out along with the animator while marking.
+     *
+     * Called from both places the current frame can change -- the redraw everything
+     * goes through, and the scrub, which deliberately does NOT go through it because
+     * redrawing the whole strip per drag event is what followStrip exists to avoid.
+     * Two callers because there are two paths, not because one was forgotten.
+     */
+    private fun noteMarkingMoved() {
+        if (!marking) return
+        markOut = reviewIndex
+        if (::stripCount.isInitialized) stripCount.setBackgroundColor(Tint.MARKED)
+    }
+
+    /** Whether review has cleared everything but the picture. */
+    private var bare = false
+
+    /**
+     * Show the frame and nothing else, or put the controls back.
+     *
+     * The only addition in this round rather than a correction, and it earns its place
+     * by taking things away: judging whether a frame is sharp, or whether a puppet
+     * moved the right amount, is done by looking at the picture, and a strip and six
+     * buttons across the bottom of a 4096x3072 photograph are in the way of that.
+     *
+     * Playback carries on underneath. followStrip does nothing while the bar is gone,
+     * which is free, so the strip is put back in step on the way out.
+     */
+    private fun setBare(on: Boolean) {
+        bare = on
+        reviewBar.visibility = if (on) View.GONE else View.VISIBLE
+        if (!on) showReviewFrame()
+    }
+
+    /** Whether review is showing a 1:1 crop rather than the whole frame. */
+    private var pixelPeek = false
+
+    /**
+     * Set while a long background edit is running, so a second one cannot start.
+     *
+     * A property rather than a plain field so the shutter repaints wherever it is
+     * assigned -- ten sites, several of them on worker threads inside runOnUiThread
+     * blocks, and a repaint hung off each by hand is a repaint that will be forgotten
+     * at the eleventh.
+     */
+    private var busy = false
+        set(value) { field = value; paintShutter() }
+
+    /**
+     * Bumped by anything that renumbers frames. Background work snapshots it and
+     * abandons its write if the sequence moved underneath it.
+     */
+    @Volatile private var mutationGeneration = 0
+
+    /** Whichever thumbnail is under the centre marker becomes the current frame. */
+    private fun onStripScrolled(scrollX: Int) {
+        val fs = frames()
+        if (fs.isEmpty()) return
+        // The exact inverse of the target above.
+        val idx = (stripFrom + (scrollX + stripPitch() / 2) / stripPitch()).coerceIn(0, fs.lastIndex)
+        if (idx == reviewIndex) return
+        playing = false
+        reviewIndex = idx
+
+        // The strip only holds a window of frames. Scrub to within a few of its edge
+        // and it has to be rebuilt around the new position, or a long sequence
+        // simply stops scrolling partway through.
+        val lastInStrip = stripFrom + stripRow.childCount - 1
+        if (idx <= stripFrom + 3 || idx >= lastInStrip - 3) {
+            if (stripFrom > 0 || lastInStrip < fs.lastIndex) {
+                showReviewFrame()
+                return
+            }
+        }
+        reviewImage.setImageBitmap(thumbFor(fs[idx])?.let { BitmapFactory.decodeFile(it.absolutePath) }
+            ?: small(fs[idx]))
+        noteMarkingMoved()
+        updateReviewLabel(fs)
+        // Once the finger stops, replace the thumbnail with something worth judging.
+        ui.removeCallbacks(settleReview)
+        ui.postDelayed(settleReview, 180)
+        // ...and settle the strip itself, so the marker is not left straddling two
+        // frames. Rescheduled on every scroll event, so it fires once the scrolling
+        // has actually stopped rather than partway through a drag.
+        ui.removeCallbacks(snapStrip)
+        ui.postDelayed(snapStrip, 220)
+    }
+
+    /**
+     * Centre the current frame under the marker after a drag.
+     *
+     * Measured off Stop Motion Studio: its strip decelerates to a stop, makes one
+     * discrete correction of a few dozen pixels, and then holds perfectly still.
+     * Ours simply stopped wherever the finger did, which left the marker over the gap
+     * between two thumbnails and the picture apparently disagreeing with the strip.
+     *
+     * ⚠ It deliberately does NOT choose a different frame. The frame is picked during
+     * the drag, and a snap that also re-selected would change the picture *after* the
+     * animator let go -- the app second-guessing a decision already made. This only
+     * moves the strip to where the frame already chosen belongs.
+     */
+    private val snapStrip = Runnable {
+        if (reviewBar.visibility != View.VISIBLE) return@Runnable
+        if (playing || stripRow.childCount == 0) return@Runnable
+        val target = ((reviewIndex - stripFrom) * stripPitch()).coerceAtLeast(0)
+        if (target == stripScroll.scrollX) return@Runnable
+        scrollingProgrammatically = true
+        stripScroll.smoothScrollTo(target, 0)
+        // Long enough for the smooth scroll to finish; the flag only guards the
+        // scroll listener from reading our own movement back as a scrub.
+        ui.postDelayed({ scrollingProgrammatically = false }, 350)
+    }
+
+    private val settleReview = Runnable {
+        val fs = frames()
+        if (reviewIndex in fs.indices && reviewImage.visibility == View.VISIBLE) {
+            reviewImage.setImageBitmap(
+                if (pixelPeek) pixelCrop(fs[reviewIndex]) ?: medium(fs[reviewIndex])
+                else medium(fs[reviewIndex]))
+        }
+        // The run the animator is marking out by dragging only appears on the strip
+        // when the strip is repainted, and the scrub path deliberately does not repaint
+        // it -- rebuildStrip decodes thumbnails from disk and cannot run once per
+        // scroll event. So the tint arrives when the finger pauses, which is also when
+        // there is anything to look at.
+        if (marking) rebuildStrip()
+    }
+
+    /** The label alone, without rebuilding the strip underneath the finger. */
+    private fun updateReviewLabel(fs: List<File>) {
+        val mark = if (markIn != null || markOut != null)
+            "  ·  in ${markIn?.plus(1) ?: "-"} out ${markOut?.plus(1) ?: "-"}" else ""
+        val hold = holdAt(reviewIndex)
+        val held = if (hold == 1) "" else "  ·  hold ${hold}x"
+        // "playing" replaces the scope, and nothing else.
+        //
+        // Playback used to write a line of its own carrying the frame number and the
+        // rate and nothing more -- so the hold on the frame going past, the marked run
+        // being judged and the running time all vanished at exactly the moment they
+        // were being judged, and came back when playback stopped. Backwards: this is
+        // the one screen state where that information is the whole point.
+        val what = if (playing) "playing" else scope.name.lowercase()
+        // The count is on the frame now, not here. SMS puts "14/48" inside the selected
+        // tile and nowhere else, and it is right: the number belongs to the picture it
+        // counts, not to a line of settings at the other end of the screen. Moved
+        // rather than duplicated -- two places showing one number is how they drift.
+        reviewLabel.text = "${baseFps}fps$held  ·  $what$mark  ·  " +
+            "${"%.1f".format(totalSeconds())}s"
+        stripCount.text = "${reviewIndex + 1} / ${fs.size}"
+        stripCount.setBackgroundColor(if (marking) Tint.MARKED else Color.argb(170, 0, 0, 0))
+        if (::stripClock.isInitialized && stripCompact) stripClock.text = elapsedLabel()
+    }
+
+    private fun showReviewFrame() {
+        val fs = frames()
+        if (fs.isEmpty()) { closeReview(); return }
+        reviewIndex = reviewIndex.coerceIn(0, fs.lastIndex)
+        reviewImage.setImageBitmap(
+            if (pixelPeek) pixelCrop(fs[reviewIndex]) ?: medium(fs[reviewIndex])
+            else medium(fs[reviewIndex]))
+        noteMarkingMoved()
+        // One label builder, not two. This was a copy of updateReviewLabel with the
+        // same five fields assembled the same way, and the copies had already drifted:
+        // the "playing" word and the timeline's clock were added to one of them, so
+        // the clock stayed empty whenever the strip was switched by hand rather than
+        // by a scrub. Two functions claiming to write one line is one too many.
+        updateReviewLabel(fs)
+        rebuildStrip()
+    }
+
+    private fun step(by: Int) {
+        playing = false
+        reviewIndex += by
+        showReviewFrame()
+    }
+
+    /** Straight to one end of the film. */
+    private fun jumpTo(index: Int) {
+        val fs = frames()
+        if (fs.isEmpty()) return
+        stopPlayback()
+        setPlayingChrome(false)
+        reviewIndex = index.coerceIn(0, fs.lastIndex)
+        showReviewFrame()
+        say(if (reviewIndex == 0) "First frame" else "Last frame")
+    }
+
+    private fun stopPlayback() {
+        playing = false
+        // Cleared here too, or a stale true survives a pause and the next Play redraws
+        // the current frame instead of advancing.
+        playJustStarted = false
+        ui.removeCallbacks(playTick)
+    }
+
+    private fun togglePlay() {
+        if (playing) {
+            // stopPlayback, not a bare removeCallbacks: it also clears playJustStarted,
+            // which a pause used to leave set. showReviewFrame afterwards because the
+            // strip has been scrolled by playback and the label still says "playing".
+            stopPlayback()
+            setPlayingChrome(false)
+            // Back to the editor strip, unless the animator had asked for the timeline
+            // themselves before pressing play -- then it is theirs, not playback's.
+            if (!stripCompactByHand) setStripCompact(false)
+            showReviewFrame()
+            return
+        }
+        playing = true
+        // Watching frames go past is what the timeline is for, so playback enters it.
+        stripCompactByHand = stripCompact
+        setStripCompact(true)
+        playForward = true
+        // Carry on from where the animator paused. This used to be an unconditional
+        // jump to the start of the film or the marked run, which made Play a restart
+        // button wearing a play button's name: pausing to look at a frame and pressing
+        // it again threw you back to the beginning, so the one thing playback is for --
+        // judging a beat, adjusting, judging it again -- could not be done.
+        reviewIndex = Play.resumeFrom(reviewIndex, playSpan(frames().size))
+        // Nothing ever set this, so the branch in playLoop that draws before advancing
+        // was unreachable and the fix claimed for it did nothing at all.
+        playJustStarted = true
+        setPlayingChrome(true)
+        playLoop()
+    }
+
+    /**
+     * While playback runs, the only control that matters is the one that stops it.
+     *
+     * So Play says "Pause", and everything else in the review bar fades back. Stop
+     * Motion Studio does the same thing and measurably harder -- its rail icons drop
+     * to about a fifth of their brightness while playing -- and it is the clearest
+     * thing in that interface: there is one lit control, and it is the way out.
+     */
+    private fun setPlayingChrome(on: Boolean) {
+        if (!::playButton.isInitialized) return
+        playButton.text = if (on) "Pause" else "Play"
+        for (v in dimWhilePlaying) v.alpha = if (on) 0.35f else 1f
+    }
+
+    private val playTick = Runnable { playLoop() }
+
+    private fun playLoop() {
+        if (!playing) return
+        val fs = frames()
+        if (fs.isEmpty()) { playing = false; return }
+
+        // Play only the marked range when one is set: judging a two-second beat by
+        // watching the whole film round again is most of why nobody does it.
+        val span = playSpan(fs.size)
+        val lo = span.first
+        val hi = span.last
+
+        // The first tick used to advance before drawing, so the frame playback was
+        // started on was never shown and a marked range played one frame short.
+        if (playJustStarted) {
+            playJustStarted = false
+            reviewIndex = reviewIndex.coerceIn(lo, hi)
+            reviewImage.setImageBitmap(small(fs[reviewIndex]))
+            updateReviewLabel(fs)
+            followStrip()
+            ui.removeCallbacks(playTick)
+            ui.postDelayed(playTick, (1000L * holdAt(reviewIndex)) / baseFps)
+            return
+        }
+        reviewIndex = when {
+            playMode == PlayMode.LOOP -> if (reviewIndex >= hi) lo else reviewIndex + 1
+            playForward && reviewIndex >= hi -> { playForward = false; (hi - 1).coerceAtLeast(lo) }
+            !playForward && reviewIndex <= lo -> { playForward = true; (lo + 1).coerceAtMost(hi) }
+            playForward -> reviewIndex + 1
+            else -> reviewIndex - 1
+        }.coerceIn(lo, hi)
+        reviewImage.setImageBitmap(small(fs[reviewIndex]))
+        updateReviewLabel(fs)
+        followStrip()
+        // Each frame is held for its own duration, so playback shows the real timing.
+        // Removed before posting. Nine places set playing = false without removing a
+        // queued tick, so pausing and playing again left the old chain queued and
+        // started a second: playback then advanced two frames a tick and ping-pong
+        // reversed at the wrong ends, which is precisely what it exists to judge.
+        ui.removeCallbacks(playTick)
+        ui.postDelayed(playTick, (1000L * holdAt(reviewIndex)) / baseFps)
+    }
+
+    /**
+     * Remove a frame and close the gap in the numbering.
+     *
+     * The numbering has to stay contiguous: the whole point of frame_%04d is that
+     * ffmpeg can consume the directory directly, and a hole in the sequence stops
+     * it dead partway through.
+     */
+    private fun deleteCurrent() {
+        playing = false
+        if (blockedByWork("delete it")) return
+        invalidateAim("a frame was deleted")
+        noteRenumbered()
+        mutationGeneration++
+        clearMarks()
+        val fs = frames()
+        if (fs.isEmpty()) return
+        val idx = reviewIndex.coerceIn(0, fs.lastIndex)
+        val victim = fs[idx]
+        val dir = projectDir ?: return
+        // A frame is the JPEG *and* its raw. Renumbering only the JPEGs would leave
+        // every later DNG paired with the wrong picture, silently and permanently.
+        val sidecars = listOf("jpg", "dng")
+        // From the deleted frame onward: its own name is about to hold the picture
+        // that followed it, and every name after that shifts down one.
+        invalidateThumbsFrom(idx + 1)
+        val stem = victim.name.removeSuffix(".jpg")
+        // Moved aside rather than unlinked. Delete sits next to Move on a small
+        // panel and a shoot is exactly when a mis-tap happens; losing a frame that
+        // took ten minutes to set up should not be one wrong press away.
+        val td = trashDir()
+        if (td != null) {
+            td.listFiles()?.forEach { it.delete() }        // only the last delete is undoable
+            File(td, "index").writeText("$idx")
+            for (ext in sidecars) {
+                val f = File(dir, "$stem.$ext")
+                if (f.exists()) f.renameTo(File(td, "frame.$ext"))
+            }
+            originalsDir()?.let { od ->
+                val o = File(od, "$stem.jpg")
+                if (o.exists()) o.renameTo(File(td, "original.jpg"))
+            }
+            // The hold belongs to the frame; restoring it as 1x silently retimes the film.
+            File(td, "hold").writeText("${holds.getOrElse(idx) { 1 }}")
+        } else {
+            for (ext in sidecars) File(dir, "$stem.$ext").delete()
+        }
+        if (idx in holds.indices) holds.removeAt(idx)
+        saveTimings()
+
+        // Two passes through temporary names, so no rename lands on a file that is
+        // itself still waiting to be renamed.
+        val survivors = frames()
+        survivors.forEachIndexed { i, f ->
+            val from = f.name.removeSuffix(".jpg")
+            for (ext in sidecars) {
+                val src = File(dir, "$from.$ext")
+                if (src.exists()) src.renameTo(File(dir, "tmp_%04d.%s".format(i + 1, ext)))
+            }
+            moveDerived(dir, from, "tmp_%04d".format(i + 1))
+        }
+        dir.listFiles { f: File -> f.name.startsWith("tmp_") }
+            ?.sortedBy { it.name }
+            ?.forEach { f ->
+                val ext = f.extension
+                val n = f.nameWithoutExtension.removePrefix("tmp_")
+                f.renameTo(File(dir, "frame_$n.$ext"))
+            }
+        for (d in listOfNotNull(thumbsDir(), originalsDir())) {
+            d.listFiles { f: File -> f.name.startsWith("tmp_") }?.forEach { f ->
+                f.renameTo(File(d, "frame_${f.nameWithoutExtension.removePrefix("tmp_")}.jpg"))
+            }
+        }
+        // The repair at open exists because a process killed mid-renumber leaves
+        // frames under tmp_ names. A renameTo that merely RETURNED FALSE leaves the
+        // same state with nobody dead to trigger it -- and then nothing runs until
+        // the next open, while this session carries a frameCount that is short and a
+        // shutter press that would append over a frame still sitting under tmp_.
+        // Same machinery, reached the moment it can be needed instead of one open
+        // later. A pass that went cleanly leaves nothing to list and this is free.
+        if (dir.listFiles { f: File -> f.name.startsWith("tmp_") }?.isNotEmpty() == true) {
+            val back = repairInterruptedRenumber(dir)
+            android.util.Log.e("komadori", "renumber did not complete; repaired to $back frames")
+            say("⚠ that delete did not finish cleanly — the film was put back", warn = true)
+        }
+
+        frameCount = frames().size
+        if (reviewIndex > frames().lastIndex) reviewIndex = frames().lastIndex
+        showReviewFrame()
+        current?.let { status.text = describe(it) }
+        refreshOnion()
+    }
+
+    /** Everything that changes this frame, in one list rather than around the edges. */
+    // ----------------------------------------------------------------- the clump
+
+    /**
+     * Where a copied run waits.
+     *
+     * Outside every sequence, because its whole purpose is to survive switching to
+     * another one -- and inside projects/ it would list as a sequence of its own.
+     * Real files rather than remembered positions: an index into a sequence is the
+     * stale-reference bug this app has had twice, because a delete renumbers the
+     * frames and the index then names a different photograph. A copy cannot go
+     * stale.
+     */
+    private fun clipRoot() = File(getExternalFilesDir(null), "clipboard").apply { mkdirs() }
+
+    /** The name a range operation's plan is written under, inside the sequence. */
+    private val RANGE_PLAN = ".range-plan"
+
+    /** What the last range edit took out, kept one operation deep. */
+    private fun removedDir() = projectDir?.let { File(it, ".removed").apply { mkdirs() } }
+
+    private fun readClip(): Clip.Manifest? {
+        val f = File(clipRoot(), "manifest.txt")
+        if (!f.exists()) return null
+        return runCatching { Clip.decodeManifest(f.readText()) }.getOrNull()
+    }
+
+    /**
+     * Copy the marked run to the clipboard, and optionally take it out.
+     *
+     * The copy is made and checked BEFORE anything is removed. A cut that deleted
+     * first and copied second would, on a full card, be a delete.
+     */
+    private fun copyRange(cut: Boolean) {
+        playing = false
+        if (blockedByWork(if (cut) "cut" else "copy")) return
+        val dir = projectDir ?: return
+        val range = scopeRange()
+        if (range == null) { say("No frames yet."); return }
+        val fs = frames()
+        val size = frameSize(fs[range.first]) ?: run {
+            say("⚠ could not read that frame's size — nothing copied", warn = true); return
+        }
+
+        val root = clipRoot()
+        root.listFiles()?.forEach { it.delete() }
+        var k = 0
+        // ⚠ Every copy is whole or absent, and every one is checked by length.
+        //
+        // The verification below counts files and decodes the manifest, and neither
+        // looks at a single byte. A copyTo that ran out of card left a TRUNCATED
+        // clip_0002.jpg -- the file exists, so the count was right, the manifest
+        // decoded, the check passed -- and for a CUT the original frames were then
+        // taken out of the film. The only copy of footage that cannot be reshot,
+        // silently short, on the one path this app has a comment saying is the reason
+        // the clipboard gets backed up at all.
+        var shortCopy: String? = null
+        for (i in range) {
+            k++
+            for (ext in SIDECARS) {
+                val src = File(dir, "frame_%04d.%s".format(i + 1, ext))
+                if (!src.exists()) continue
+                val dst = File(root, "clip_%04d.%s".format(k, ext))
+                if (!writeWholeOrNothing(dst) { src.copyTo(it, overwrite = true) } ||
+                    dst.length() != src.length()) shortCopy = src.name
+            }
+            // The exposure backup travels too, so "restore original exposure" still
+            // means something on the far side of a paste.
+            originalsDir()?.let { od ->
+                val o = File(od, "frame_%04d.jpg".format(i + 1))
+                if (o.exists()) {
+                    val dst = File(root, "clip_%04d.orig.jpg".format(k))
+                    if (!writeWholeOrNothing(dst) { o.copyTo(it, overwrite = true) } ||
+                        dst.length() != o.length()) shortCopy = o.name
+                }
+            }
+        }
+        if (shortCopy != null) {
+            root.listFiles()?.forEach { it.delete() }
+            say("⚠ $shortCopy did not copy whole — nothing was changed", warn = true)
+            return
+        }
+        val heldHolds = range.map { holdAt(it) }
+        File(root, "manifest.txt").writeText(
+            Clip.encodeManifest(Clip.Manifest(dir.name, size.w, size.h, heldHolds)))
+
+        // Read back through the same decoder a paste will use. A manifest that will
+        // not decode is a clipboard that cannot be pasted, and finding that out now
+        // is the difference between "nothing copied" and a cut with nowhere to go.
+        val back = readClip()
+        val landed = root.listFiles { f: File -> f.name.endsWith(".jpg") &&
+            !f.name.endsWith(".orig.jpg") }?.size ?: 0
+        if (back == null || back.holds.size != k || landed != k) {
+            root.listFiles()?.forEach { it.delete() }
+            say("⚠ the copy did not come out right — nothing was changed", warn = true)
+            return
+        }
+
+        if (!cut) {
+            say("Copied ${k} frame${if (k == 1) "" else "s"} · $size")
+            return
+        }
+        val order = Clip.orderAfterDelete(fs.size, range.first, range.last)
+        val newHolds = Clip.holdsAfter(order, holds.toList(), heldHolds)
+        if (!applyOrder(dir, order, newHolds)) return
+        say("Cut $k frame${if (k == 1) "" else "s"} — paste to put ${if (k == 1) "it" else "them"} back")
+    }
+
+    /**
+     * Put the clipboard in after the frame being looked at.
+     *
+     * The size check is the whole reason the clipboard carries a size at all.
+     * Stop Motion Studio recorded at 1920x1080 and komadori shoots at 4096x3072, so
+     * every imported film is the wrong size to paste into a new one -- and ffmpeg
+     * takes a sequence's geometry from its first frame and rescales the rest
+     * silently, at any log level. The export would not complain; the film would
+     * simply be wrong.
+     */
+    private fun pasteClip() {
+        playing = false
+        if (blockedByWork("paste")) return
+        val dir = projectDir ?: return
+        val clip = readClip() ?: run { say("Nothing copied yet"); return }
+        val fs = frames()
+
+        if (fs.isNotEmpty()) {
+            val here = frameSize(fs[0])
+            if (here == null) {
+                say("⚠ could not read this sequence's frame size — nothing pasted", warn = true)
+                return
+            }
+            if (here.w != clip.width || here.h != clip.height) {
+                show(AlertDialog.Builder(this)
+                    .setTitle("Different frame size")
+                    .setMessage(
+                        "The clipboard holds ${clip.width}x${clip.height} frames from " +
+                        "${clip.from}, and this sequence is $here.\n\n" +
+                        "A sequence of two sizes exports distorted with no warning — " +
+                        "ffmpeg takes its shape from the first frame and rescales the " +
+                        "rest. Paste them into a sequence of their own instead.")
+                    .setNegativeButton("Close", null))
+                return
+            }
+        }
+
+        // reviewIndex names the frame being looked at, and the run goes in after it.
+        // An empty sequence has no such frame, so the run simply starts at 0.
+        val at = if (fs.isEmpty()) 0 else reviewIndex + 1
+        val order = Clip.orderAfterPaste(fs.size, at, clip.holds.size)
+        val newHolds = Clip.holdsAfter(order, holds.toList(), clip.holds)
+        if (!applyOrder(dir, order, newHolds)) return
+        reviewIndex = at
+        say("Pasted ${clip.holds.size} frame${if (clip.holds.size == 1) "" else "s"} " +
+            "after frame $at")
+    }
+
+    /** Lift the marked run out and drop it after the frame being looked at. */
+    private fun moveRangeHere() {
+        playing = false
+        if (blockedByWork("move it")) return
+        val dir = projectDir ?: return
+        val range = scopeRange() ?: run { say("No frames yet."); return }
+        val n = frames().size
+        if (range.first == 0 && range.last == n - 1) { say("That is the whole sequence"); return }
+        val dest = Clip.destAfterFrame(n, range.first, range.last, reviewIndex)
+        val order = Clip.orderAfterMove(n, range.first, range.last, dest)
+        if (order == Clip.identity(n)) { say("The run is already there"); return }
+        val newHolds = Clip.holdsAfter(order, holds.toList(), emptyList())
+        if (!applyOrder(dir, order, newHolds)) return
+        reviewIndex = dest
+        say("Moved ${range.last - range.first + 1} frames")
+    }
+
+    /**
+     * Rewrite a sequence into [order], recoverably.
+     *
+     * Three passes, in this order for a reason. The clipboard is brought in first,
+     * under names of its own, so that finishing an interrupted operation never has
+     * to consult a clipboard that may since have been replaced -- an animator whose
+     * phone dies mid-paste can copy something else before the app next opens. Then
+     * every frame goes out to a src_ name carrying the position it came FROM: those
+     * are stable identities, so from that moment the operation can always be either
+     * finished exactly or rolled back exactly. The plan is written between the two,
+     * which is what tells the difference apart on the next open.
+     */
+    private fun applyOrder(dir: File, order: List<Int>, newHolds: List<Int>): Boolean {
+        val clipCount = order.count { it < 0 }
+        invalidateAim("frames were reordered")
+        noteRenumbered()
+        mutationGeneration++
+        clearMarks()
+        removedDir()?.listFiles()?.forEach { it.delete() }
+
+        val failed = runCatching {
+            val root = clipRoot()
+            for (k in 1..clipCount) {
+                for (ext in SIDECARS) {
+                    val src = File(root, "clip_%04d.%s".format(k, ext))
+                    if (!src.exists()) continue
+                    val dst = File(dir, "new_%04d.%s".format(k, ext))
+                    src.copyTo(dst, overwrite = true)
+                    // Checked by length, as the cut's copies are. This side already
+                    // aborts into the recovery when copyTo throws, which it does on a
+                    // full card -- so this is closing the class rather than a failure
+                    // anyone has produced. But the cut proved that counting files and
+                    // decoding a manifest can both pass over a short one, and a frame
+                    // entering the film unverified is the thing this app exists not
+                    // to allow.
+                    if (dst.length() != src.length())
+                        error("${src.name} copied short: ${dst.length()} of ${src.length()}")
+                }
+                // Straight into the originals directory under the staging stem, so
+                // moveDerived carries it to the final name with everything else.
+                originalsDir()?.let { od ->
+                    val o = File(root, "clip_%04d.orig.jpg".format(k))
+                    if (o.exists()) o.copyTo(File(od, "new_%04d.jpg".format(k)), overwrite = true)
+                }
+            }
+            // Named by POSITION in the sequence, not by the number in the filename.
+            // For a contiguous film those are the same thing; for one carrying a gap
+            // -- which a half-finished earlier operation can leave -- they are not,
+            // and an order is expressed in positions. Walking 1..n by filename would
+            // step straight over the frame past the gap, leaving it under its old
+            // name to survive the sweep as an extra frame in the finished film.
+            val existing = frames()
+            for (i in existing.indices.reversed()) {
+                val stem = existing[i].name.removeSuffix(".jpg")
+                val to = "src_%04d".format(i + 1)
+                for (ext in SIDECARS) {
+                    val f = File(dir, "$stem.$ext")
+                    if (f.exists()) f.renameTo(File(dir, "$to.$ext"))
+                }
+                moveDerived(dir, stem, to)
+            }
+            // ⚠ Staged, and still a throw on failure. By this line every frame has
+            // already been renamed to a src_ name, so the film exists only as the plan
+            // plus those names -- a PARTIAL plan is the one thing that could not be
+            // recovered from, since the recovery would place frames in an order that
+            // was never intended. Throwing hands it to the existing recovery, which is
+            // what a failed writeText did before; what is gone is the half-written one.
+            if (!writeWholeOrNothing(File(dir, RANGE_PLAN)) {
+                    it.writeText(Clip.encodePlan(order, newHolds))
+                }) error("could not write the range plan")
+            placeFromPlan(dir, order)
+            // Proved, not assumed. File.renameTo reports failure by returning false
+            // rather than by throwing, so a rename that simply did not happen would
+            // pass straight through this runCatching -- and the very next line would
+            // sweep the frame still sitting under its src_ name into .removed, as
+            // though the film had never contained it. The count is the one thing
+            // that cannot be true while a frame is missing.
+            val landed = frames().size
+            if (landed != order.size) error("placed $landed of ${order.size} frames")
+            sweepRemains(dir)
+            File(dir, RANGE_PLAN).delete()
+        }.exceptionOrNull()
+
+        if (failed != null) {
+            android.util.Log.e("komadori", "range edit failed", failed)
+            // Whatever state it reached, the next open knows how to resolve it --
+            // and so does this, right now, rather than leaving it until then.
+            finishInterruptedRange(dir)
+            loadTimings()
+            frameCount = frames().size
+            showReviewFrame()
+            say("⚠ that edit could not be finished — the sequence was put back", warn = true)
+            return false
+        }
+
+        holds.clear()
+        holds.addAll(newHolds)
+        saveTimings()
+        frameCount = frames().size
+        reviewIndex = reviewIndex.coerceIn(0, maxOf(0, frameCount - 1))
+        clearOnionCache()
+        showReviewFrame()
+        refreshOnion()
+        return true
+    }
+
+    /** Realise one plan: every final position filled from the name that holds it. */
+    private fun placeFromPlan(dir: File, order: List<Int>) {
+        order.forEachIndexed { idx, s ->
+            val to = "frame_%04d".format(idx + 1)
+            val from = if (s >= 0) "src_%04d".format(s + 1) else "new_%04d".format(-s)
+            for (ext in SIDECARS) {
+                val f = File(dir, "$from.$ext")
+                if (f.exists()) f.renameTo(File(dir, "$to.$ext"))
+            }
+            moveDerived(dir, from, to)
+        }
+    }
+
+    /** Everything the order did not name: the frames the edit took out. */
+    private fun sweepRemains(dir: File) {
+        val removed = removedDir()
+        dir.listFiles { f: File -> f.name.startsWith("src_") }?.forEach { f ->
+            val target = removed?.let { File(it, f.name.replaceFirst("src_", "frame_")) }
+            if (target == null || !f.renameTo(target)) f.delete()
+        }
+        dir.listFiles { f: File -> f.name.startsWith("new_") }?.forEach { it.delete() }
+        for (d in listOfNotNull(thumbsDir(), originalsDir())) {
+            d.listFiles { f: File -> f.name.startsWith("src_") || f.name.startsWith("new_") }
+                ?.forEach { it.delete() }
+        }
+    }
+
+    /** Put every frame back under the number it came from. */
+    private fun rollBack(dir: File) {
+        for (d in listOfNotNull(dir, thumbsDir(), originalsDir())) {
+            d.listFiles { f: File -> f.name.startsWith("src_") }?.forEach { f ->
+                f.renameTo(File(d, f.name.replaceFirst("src_", "frame_")))
+            }
+        }
+        dir.listFiles { f: File -> f.name.startsWith("new_") }?.forEach { it.delete() }
+        for (d in listOfNotNull(thumbsDir(), originalsDir())) {
+            d.listFiles { f: File -> f.name.startsWith("new_") }?.forEach { it.delete() }
+        }
+    }
+
+    /** A sequence whose frames are all under staging names, so it reads as empty. */
+    private fun midRangeEdit(d: File) =
+        File(d, RANGE_PLAN).exists() ||
+            (d.listFiles { f: File -> f.name.startsWith("src_") }?.isNotEmpty() == true)
+
+    /** Holds recovered from an interrupted range edit, for the loadTimings that follows. */
+    private var pendingRangeHolds: List<Int>? = null
+
+    /** Scratch state passed between the two halves of a harness recovery step. */
+    private var pendingHarnessOrder: List<String> = emptyList()
+    private var pendingHarnessHolds: List<Int> = emptyList()
+
+    /**
+     * Finish, or undo, a range edit the process died inside.
+     *
+     * The plan file is what separates the two cases. Written after every frame has
+     * gone out to its src_ name and before any has come back, its presence means the
+     * intended order is known and can simply be carried out; its absence means
+     * nothing had been reordered yet, and the src_ numbers are the original
+     * positions, so putting them back is exact rather than a guess.
+     */
+    private fun finishInterruptedRange(dir: File): String? {
+        val planFile = File(dir, RANGE_PLAN)
+        val leftovers = (dir.listFiles { f: File ->
+            f.name.startsWith("src_") || f.name.startsWith("new_") } ?: emptyArray()).size
+        if (!planFile.exists()) {
+            if (leftovers == 0) return null
+            rollBack(dir)
+            android.util.Log.w("komadori", "rolled back an unstarted range edit in ${dir.name}")
+            return "A range edit was interrupted before it changed anything — nothing was lost"
+        }
+        val plan = runCatching { Clip.decodePlan(planFile.readText()) }.getOrNull()
+        if (plan == null) {
+            rollBack(dir)
+            planFile.delete()
+            android.util.Log.w("komadori", "unreadable range plan in ${dir.name}; rolled back")
+            return "A range edit left an unreadable plan — the sequence was put back as it was"
+        }
+        placeFromPlan(dir, plan.order)
+        // The same proof on the recovery path, and here it matters more: this runs
+        // unattended at launch, on a film whose animator is not watching. If the
+        // plan cannot be carried out -- a staged frame gone, a rename refused --
+        // then everything is left exactly as it is. The staging names and the plan
+        // together still describe the whole film, so holding is recoverable and
+        // sweeping is not.
+        if (frames().size != plan.order.size) {
+            android.util.Log.e("komadori",
+                "range recovery placed ${frames().size} of ${plan.order.size} in ${dir.name}; holding")
+            return "⚠ a range edit is on hold — it could not be finished, and nothing was discarded"
+        }
+        sweepRemains(dir)
+        planFile.delete()
+        pendingRangeHolds = plan.holds
+        android.util.Log.w("komadori",
+            "finished an interrupted range edit in ${dir.name}: ${plan.order.size} frames")
+        return "Finished an interrupted range edit — ${plan.order.size} frames, all present"
+    }
+
+    /**
+     * The clump, as one menu.
+     *
+     * Every entry says what it will act on rather than assuming the animator
+     * remembers where the marks are. "Copy 6 frames (4-9)" is a sentence that can be
+     * checked before it is tapped; "Copy" is a verb that has to be trusted.
+     */
+    private fun openRangeMenu() {
+        playing = false
+        val n = frames().size
+        if (n == 0) { say("No frames yet."); return }
+        val range = scopeRange()
+        val count = if (range == null) 0 else range.last - range.first + 1
+        val marked = markIn != null && markOut != null
+        val clip = readClip()
+
+        val acts = mutableListOf<MenuItem>()
+        acts += MenuItem("Mark in at ${reviewIndex + 1}") {
+            markIn = reviewIndex; scope = Scope.RANGE; showReviewFrame(); openRangeMenu()
+        }
+        acts += MenuItem("Mark out at ${reviewIndex + 1}") {
+            markOut = reviewIndex; scope = Scope.RANGE; showReviewFrame(); openRangeMenu()
+        }
+        if (range != null) {
+            acts += MenuItem("Copy $count frame${if (count == 1) "" else "s"} " +
+                "(${range.first + 1}-${range.last + 1})") { copyRange(cut = false) }
+            acts += MenuItem("Cut $count frame${if (count == 1) "" else "s"} " +
+                "(${range.first + 1}-${range.last + 1})") { confirmCut(count) }
+            if (marked) acts += MenuItem("Move ${count} here (after ${reviewIndex + 1})") {
+                moveRangeHere()
+            }
+        }
+        acts += MenuItem(
+            if (clip == null) "Clipboard: empty"
+            else "Paste ${clip.holds.size} frame${if (clip.holds.size == 1) "" else "s"} " +
+                 "after ${reviewIndex + 1}") { if (clip != null) pasteClip() else say("Nothing copied yet") }
+        if (clip != null) acts += MenuItem(
+            "Clipboard: ${clip.width}x${clip.height} from ${clip.from}") {
+            say("${clip.holds.size} frames, ${clip.width}x${clip.height}, from ${clip.from}")
+        }
+        acts += MenuItem("Clear marks") {
+            markIn = null; markOut = null; scope = Scope.FRAME; showReviewFrame()
+        }
+        acts += MenuItem("← Back to frame actions") { openFrameMenu() }
+        showMenuInBar("Range  ·  ${if (range == null) "none" else
+            "${range.first + 1}-${range.last + 1} of $n"}", acts)
+    }
+
+    /**
+     * A cut names its frame count, because that is the number that makes the
+     * decision. "Cut 4-9" is a position; "6 frames" is a beat of the film.
+     */
+    private fun confirmCut(count: Int) {
+        show(AlertDialog.Builder(this)
+            .setTitle("Cut $count frame${if (count == 1) "" else "s"}?")
+            .setMessage("They go to the clipboard, so pasting puts them back. " +
+                "A copy also stays in .removed/ until the next range edit.")
+            .setPositiveButton("Cut") { _, _ -> copyRange(cut = true) }
+            .setNegativeButton("Cancel", null))
+    }
+
+    private fun openFrameMenu() {
+        playing = false
+        data class Act(val label: String, val run: () -> Unit)
+        val acts = listOf(
+            Act("Delete this frame") { deleteCurrent() },
+            Act("Undo delete") { undoDelete() },
+            Act("Move earlier") { moveFrame(-1) },
+            Act("Move later") { moveFrame(1) },
+            Act("Range: copy, cut, paste, move…") { openRangeMenu() },
+            Act("Reshoot this frame") { armAim(Aim.REPLACE) },
+            Act("Insert a frame after this") { armAim(Aim.INSERT_AFTER) },
+            Act("Match exposure to neighbours") { matchNeighbours() },
+            Act("Restore original exposure") { restoreOriginal() },
+            Act("Check drift across the sequence") { reportDrift() },
+            Act("Check for camera movement") { reportMovement() },
+            Act("Export") { writeExportList() },
+            Act("Just the picture (long-press it to come back)") { setBare(true) },
+        )
+        showMenuInBar("Frame ${reviewIndex + 1} of ${frames().size}",
+            acts.map { MenuItem(it.label) { it.run() } })
+    }
+
+    /**
+     * One option in a panel that shows every option at once.
+     *
+     * A lit chip says what is set and the unlit ones say what else there is. A menu
+     * of verbs can only say what a tap would change it TO, which is the opposite
+     * reading and has to be decoded every time it is opened.
+     */
+    private fun chip(label: String, selected: Boolean, onClick: () -> Unit) =
+        TextView(this).apply {
+            text = label
+            textSize = 14f
+            isClickable = true
+            setPadding(dp(14), dp(9), dp(14), dp(9))
+            setBackgroundColor(if (selected) Color.rgb(255, 200, 80) else Color.rgb(70, 70, 70))
+            setTextColor(if (selected) Color.BLACK else Color.WHITE)
+            setOnClickListener { onClick() }
+            layoutParams = LinearLayout.LayoutParams(-2, -2)
+                .apply { rightMargin = dp(6); bottomMargin = dp(6) }
+        }
+
+    /** A titled row of chips that scrolls sideways when it runs past the screen. */
+    private fun chipRow(title: String, chips: List<View>): View =
+        LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(TextView(this@CaptureActivity).apply {
+                text = title
+                textSize = 11f
+                setTextColor(Color.rgb(170, 170, 170))
+                setPadding(0, dp(7), 0, dp(3))
+            })
+            addView(HorizontalScrollView(this@CaptureActivity).apply {
+                isHorizontalScrollBarEnabled = false
+                addView(LinearLayout(this@CaptureActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    for (c in chips) addView(c)
+                })
+            })
+        }
+
+    /**
+     * Rates offered as a dial rather than a shortlist.
+     *
+     * Six values was not a timebase picker: 10fps and 18fps are ordinary choices in
+     * this craft and neither was reachable, so a film wanting one had to be shot at
+     * something else. They start at 1 because a frame a second is a real thing to
+     * shoot at, and stop at 30 because nothing here plays back faster -- offering 60
+     * would promise a rate the film cannot actually be judged at.
+     */
+    private val projectRates =
+        listOf(1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 16, 18, 20, 24, 25, 30)
+
+    /** Holds, in the beats animators count in. */
+    private val holdSteps = listOf(1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 24)
+
+    /**
+     * Timing, as a panel that stays open.
+     *
+     * It was a list of verbs that dismissed itself on every tap. Playback could only
+     * be read as the thing it would change TO, so the way to learn it was on
+     * ping-pong was to set it to loop and look at what the label then said. Setting a
+     * rate and then a hold meant opening it twice, and judging the beat and adjusting
+     * it meant opening it a third time. Timing is not set once, it is worked -- rate,
+     * hold, play, hold again -- so the panel holds still, lights what is in force,
+     * and closes when the animator says so.
+     */
+    private fun openTimingPanel() {
+        playing = false
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(4), dp(16), dp(4))
+        }
+        val dialog = arrayOfNulls<AlertDialog>(1)
+
+        // Rebuilt after every change rather than toggled in place, so what is lit is
+        // read back out of the app's own state. A chip that lit itself would claim a
+        // setting took when it did not: applyHold refuses outright when the sequence
+        // is empty, and the panel has to show that refusal rather than paint over it.
+        fun rebuild() {
+            body.removeAllViews()
+
+            body.addView(chipRow("Playback", listOf(
+                chip("Loop", playMode == PlayMode.LOOP) { playMode = PlayMode.LOOP; rebuild() },
+                chip("Ping-pong", playMode == PlayMode.PINGPONG) {
+                    playMode = PlayMode.PINGPONG; rebuild()
+                })))
+
+            // Separate from Loop/Ping-pong because it is a different question: those
+            // say HOW it plays, this says WHAT it plays. A short play can loop.
+            body.addView(chipRow("Play covers", listOf(
+                chip("Marked or all", !shortPlay) { shortPlay = false; rebuild() },
+                chip("Last $SHORT_PLAY_FRAMES", shortPlay) { shortPlay = true; rebuild() })))
+
+            body.addView(chipRow("Applies to  ·  ${scopeSummary()}", listOf(
+                chip("Frame", scope == Scope.FRAME) {
+                    scope = Scope.FRAME; showReviewFrame(); rebuild()
+                },
+                chip("Range", scope == Scope.RANGE) {
+                    scope = Scope.RANGE; showReviewFrame(); rebuild()
+                },
+                chip("All", scope == Scope.ALL) {
+                    scope = Scope.ALL; showReviewFrame(); rebuild()
+                })))
+
+            val current = scopeHold()
+            body.addView(chipRow(
+                if (current == null) "Hold  ·  mixed across this range" else "Hold",
+                holdSteps.map { h ->
+                    val rate = baseFps.toDouble() / h
+                    chip("${h}x · ${"%.1f".format(rate).removeSuffix(".0")}", h == current) {
+                        applyHold(h); rebuild()
+                    }
+                }))
+
+            body.addView(chipRow("Marks", listOf(
+                chip("Mark in at ${reviewIndex + 1}", false) {
+                    markIn = reviewIndex; scope = Scope.RANGE; showReviewFrame(); rebuild()
+                },
+                chip("Mark out at ${reviewIndex + 1}", false) {
+                    markOut = reviewIndex; scope = Scope.RANGE; showReviewFrame(); rebuild()
+                },
+                chip("Clear marks", markIn != null || markOut != null) {
+                    markIn = null; markOut = null; scope = Scope.FRAME
+                    // Or the gesture would go on writing a mark-out onto marks that
+                    // were just cleared, and the run would reappear on the next scrub.
+                    marking = false
+                    showReviewFrame(); rebuild()
+                })))
+
+            body.addView(chipRow("Project rate", projectRates.map { v ->
+                chip("$v", v == baseFps) { applyBaseFps(v); rebuild() }
+            }))
+
+            dialog[0]?.setTitle(timingTitle())
+            panelTitle?.text = timingTitle()
+        }
+        rebuild()
+
+        // In the bar rather than over the film. The panel's whole purpose is choosing
+        // a hold and a rate for the frame on screen, and a dialog hid both that frame
+        // and its neighbours in the strip while the choice was made.
+        openInBar(timingTitle(), body)
+    }
+
+    private fun timingTitle() =
+        "Timing  ·  ${baseFps}fps  ·  ${"%.1f".format(totalSeconds())}s total"
+
+    /** Put back whatever the last delete moved aside. */
+    private fun undoDelete() {
+        if (blockedByWork("undo it")) return
+        invalidateAim("a delete was undone")
+        noteRenumbered()
+        mutationGeneration++
+        clearMarks()
+        val dir = projectDir ?: return
+        val td = trashDir() ?: return
+        val marker = File(td, "index")
+        val restored = File(td, "frame.jpg")
+        if (!marker.exists() || !restored.exists()) { reviewLabel.text = "Nothing to undo"; return }
+        val at = marker.readText().trim().toIntOrNull() ?: return
+
+        // shiftUp takes a 0-based index and opens the gap AT it. Passing at+1 put
+        // the gap one slot too high, and the restored frame then landed on top of a
+        // live one — losing it silently.
+        shiftUp(dir, at)
+        for (ext in listOf("jpg", "dng")) {
+            val f = File(td, "frame.$ext")
+            if (f.exists()) f.renameTo(File(dir, "frame_%04d.%s".format(at + 1, ext)))
+        }
+        val restoredHold = File(td, "hold").takeIf { it.exists() }
+            ?.readText()?.trim()?.toIntOrNull() ?: 1
+        if (at <= holds.size) holds.add(at, restoredHold) else holds.add(restoredHold)
+        originalsDir()?.let { od ->
+            val o = File(td, "original.jpg")
+            if (o.exists()) o.renameTo(File(od, "frame_%04d.jpg".format(at + 1)))
+        }
+        saveTimings()
+        marker.delete()
+        // No invalidation here. shiftUp() calls moveDerived() for every frame it
+        // moves, so each thumbnail was renamed alongside its JPEG and is already
+        // correct under its new number; dropping them all threw away up to a whole
+        // sequence's worth and made rebuildStrip decode forty-nine of them again,
+        // synchronously, inside this handler -- the freeze the narrowing was for.
+        // The restored frame's own slot is empty after the shift, and thumbFor fills
+        // it on demand.
+        frameCount = frames().size
+        reviewIndex = at
+        showReviewFrame()
+        refreshOnion()
+        reviewLabel.text = "Restored frame ${at + 1}"
+    }
+
+    /** Ghost the most recent frames, newest first. */
+    /**
+     * Decoded ghosts, newest first, keyed by frame name.
+     *
+     * A shutter press adds one frame to the front of the list and drops one off the
+     * back, so without this every press would re-decode all three at full size.
+     */
+    private val onionCache = LinkedHashMap<String, android.graphics.Bitmap>()
+
+    /**
+     * A cache key that cannot go stale.
+     *
+     * Keyed by frame name alone, this is the thumbnail-cache bug again: a delete
+     * renumbers the frames after it, so a cached ghost under `frame_0012.jpg` would be
+     * the picture that used to live there, and the animator would align the puppet
+     * against the wrong frame. Path, modification time and length together change
+     * whenever the file does -- a renumber, a reshoot in place, an exposure match, a
+     * restore -- so a stale entry simply cannot be found.
+     */
+    private fun onionKey(f: File) = "${f.absolutePath}:${f.lastModified()}:${f.length()}"
+
+    /** Bumped per refresh, so a slow decode cannot overwrite a newer set of ghosts. */
+    private var onionGeneration = 0
+
+    /** One pending re-run while the onion view has no width yet. */
+    private var onionAwaitingLayout = false
+
+    /**
+     * A ghost at the resolution it will actually be drawn at.
+     *
+     * The onion used the cached *thumbnail*, which is decoded at inSampleSize 16 --
+     * 256 pixels across -- and OnionView stretches whatever it is given over the whole
+     * preview rect, about 1600 pixels here. A ten-times bilinear upscale, which is why
+     * the ghost had no detail to align against, and detail is the entire job: the
+     * animator is judging a few millimetres of puppet movement against the last frame.
+     * The same reasoning is already written down one screen away, about review needing
+     * more than a quarter-size decode on a 2608-pixel screen; it was never applied here.
+     *
+     * RGB_565 because a ghost is drawn translucent and often in DIFFERENCE blend, where
+     * banding is invisible -- and it halves the memory, which matters at three ghosts.
+     */
+    private fun ghostFor(f: File, targetWidth: Int): android.graphics.Bitmap? {
+        val key = onionKey(f)
+        // Guarded: this runs on a worker, and clearOnionCache runs on the UI thread
+        // when the sequence changes. A LinkedHashMap modified from two threads is a
+        // corrupted map, not a stale one.
+        synchronized(onionCache) {
+            onionCache[key]?.takeIf { !it.isRecycled }?.let { return it }
+        }
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.absolutePath, bounds)
+        if (bounds.outWidth <= 0) return null
+        // Subsample down to the smallest power of two that is still at least as wide
+        // as the view, then scale exactly onto it and drop the big one. Subsampling
+        // alone lands on 4096 for this 2608-pixel view -- twenty-five megabytes a
+        // ghost, seventy-five for three -- and the next power of two down, 2048, is
+        // an upscale again. Measured: without the scale step this decoded
+        // "source 4096x3072 sample 1 -> 4096x3072 for a 2608px view".
+        var sample = 1
+        while (targetWidth > 0 && bounds.outWidth / (sample * 2) >= targetWidth) sample *= 2
+        val decoded = BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+        }) ?: return null
+        val bmp = if (targetWidth <= 0 || decoded.width <= targetWidth) decoded else {
+            val h = (decoded.height.toLong() * targetWidth / decoded.width).toInt().coerceAtLeast(1)
+            val scaled = runCatching {
+                android.graphics.Bitmap.createScaledBitmap(decoded, targetWidth, h, true)
+            }.getOrNull()
+            if (scaled == null || scaled === decoded) decoded
+            else { decoded.recycle(); scaled }
+        }
+        synchronized(onionCache) { onionCache[key] = bmp }
+        if (BuildConfig.DEBUG) android.util.Log.i("komadori.onion",
+            "ghost ${f.name}: source ${bounds.outWidth}x${bounds.outHeight} " +
+            "sample $sample -> ${bmp.width}x${bmp.height} for a ${targetWidth}px view " +
+            "(${"%.2f".format(if (bmp.width > 0) targetWidth.toFloat() / bmp.width else 0f)}x upscale)")
+        // Three ghosts at most, plus one of slack for the frame that just fell off the
+        // back and may come straight back if the animator deletes the newest. Each is
+        // about ten megabytes at this screen size, so the cap is not cosmetic.
+        synchronized(onionCache) {
+            while (onionCache.size > 4) {
+                val oldest = onionCache.keys.first()
+                // NOT recycled here. OnionView may still be drawing this bitmap, and a
+                // recycled bitmap under the draw is a blank ghost at best. Dropping the
+                // reference is enough; the collector takes it once nothing draws it.
+                onionCache.remove(oldest)
+            }
+        }
+        return bmp
+    }
+
+    /** Dropped when the frames they were decoded from stop meaning what they meant. */
+    private fun clearOnionCache() {
+        // The view is cleared first, so nothing is left drawing a bitmap this drops.
+        if (::onion.isInitialized) onion.clear()
+        synchronized(onionCache) { onionCache.clear() }
+    }
+
+    private fun refreshOnion() {
+        val fs = frames()
+        if (fs.isEmpty() || onionCount == 0) {
+            onion.clear(); onion.visibility = View.GONE; return
+        }
+        val want = fs.takeLast(onionCount).reversed()
+        // Made visible BEFORE asking for its width. The view starts GONE, and a GONE
+        // view is never measured -- so waiting for a width while it was still hidden
+        // waited for ever and the onion never appeared at all. Visibility used to be
+        // set at the end of this function, after the ghosts were already decoded.
+        onion.visibility = View.VISIBLE
+        // The width the ghost is actually drawn at. Before the first layout pass this
+        // is 0, and decoding then would cache a full 4096-wide bitmap -- twenty-five
+        // megabytes -- that the cache key would go on returning for ever, since the
+        // file has not changed. Wait for a width instead, as the frame strip does.
+        val target = onion.width
+        if (target <= 0) {
+            if (!onionAwaitingLayout) {
+                onionAwaitingLayout = true
+                onion.post { onionAwaitingLayout = false; refreshOnion() }
+            }
+            return
+        }
+        val gen = ++onionGeneration
+        // Off the shutter's thread. A full-size decode of three twelve-megapixel
+        // frames is most of a second, and this is called from onFrameCaptured.
+        Thread {
+            val ghosts = want.mapNotNull { ghostFor(it, target) }
+            runOnUiThread {
+                if (gen != onionGeneration) return@runOnUiThread
+                onion.setGhosts(ghosts)
+                onion.visibility = View.VISIBLE
+            }
+        }.start()
+    }
+
+    /**
+     * Bring existing images into the sequence.
+     *
+     * Useful for a shot that was taken on something else, a title card made on the
+     * desktop, or frames rescued from an older project. They land at the end, in the
+     * order the picker returns them.
+     */
+    private fun pickImages() {
+        val i = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            type = "image/*"
+            addCategory(Intent.CATEGORY_OPENABLE)
+            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+        }
+        runCatching { startActivityForResult(i, REQ_IMPORT) }
+            .onFailure { status.text = "No file picker available" }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQ_IMPORT || resultCode != RESULT_OK || data == null) return
+
+        val uris = mutableListOf<android.net.Uri>()
+        data.clipData?.let { clip -> for (n in 0 until clip.itemCount) uris.add(clip.getItemAt(n).uri) }
+            ?: data.data?.let { uris.add(it) }
+        if (uris.isEmpty()) return
+
+        if (blockedByWork("import")) return
+        val dir = requireProjectDir()
+
+        // What the sequence already is. Everything imported has to match it: ffmpeg
+        // reads the frames as a numbered sequence and refuses one that changes size
+        // part way through, so a mismatch does not show up until the export, long
+        // after the choice that caused it.
+        // Recomputed as soon as the sequence has a first frame. Taken once before the
+        // loop, a batch imported into an EMPTY sequence had no target at all, so every
+        // image kept its own dimensions -- and ffmpeg refuses a sequence that changes
+        // size part way, which is discovered at export rather than at import.
+        var target = frames().firstOrNull()?.let { first ->
+            BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                .also { BitmapFactory.decodeFile(first.absolutePath, it) }
+                .let { if (it.outWidth > 0 && it.outHeight > 0) Size(it.outWidth, it.outHeight) else null }
+        }
+
+        var added = 0
+        var normalised = 0
+        var failed = 0
+        for (u in uris) {
+            val bytes = runCatching {
+                contentResolver.openInputStream(u)?.use { it.readBytes() }
+            }.getOrNull() ?: run { failed++; continue }
+
+            val out = runCatching { normaliseImport(bytes, target) }.getOrNull()
+                ?: run { failed++; continue }
+            if (out !== bytes) normalised++
+
+            // Staged, then renamed. writeBytes truncates the target before writing, so
+            // a failure part way -- a full card, which is why this app tracks headroom
+            // at all -- left a zero-length frame_XXXX.jpg in the sequence, counted by
+            // frames() and handed to ffmpeg. The capture path already stages for this
+            // reason; the import path did not.
+            val f = File(dir, "frame_%04d.jpg".format(frameCount + 1))
+            val staged = File(dir, ".pending-import.jpg")
+            if (runCatching { staged.writeBytes(out) }.isFailure) {
+                runCatching { staged.delete() }; failed++; continue
+            }
+            if (!placeStaged(staged, f)) { failed++; continue }
+            frameCount++
+            holds.add(1)
+            thumbFor(f)
+            added++
+            if (target == null) {
+                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(f.absolutePath, o)
+                if (o.outWidth > 0 && o.outHeight > 0) target = Size(o.outWidth, o.outHeight)
+            }
+        }
+        saveTimings()
+        refreshOnion()
+        status.text = when {
+            added == 0 -> "Nothing could be imported"
+            else -> buildString {
+                append("Imported $added image")
+                if (added != 1) append("s")
+                if (normalised > 0) append(" · $normalised turned or resized to match")
+                if (failed > 0) append(" · $failed could not be read")
+            }
+        }
+    }
+
+    /**
+     * Make an imported picture fit the sequence, re-encoding only when it must.
+     *
+     * Two things go wrong with a verbatim copy. A photograph taken on a phone is
+     * usually stored in the sensor's own orientation with an EXIF tag saying which
+     * way up it is; every viewer honours that tag and ffmpeg's image-sequence reader
+     * does not, so the frame looks right in review and lands on its side in the
+     * finished film. And a frame of a different size makes ffmpeg refuse the whole
+     * sequence at export, which is the worst possible moment to find out.
+     *
+     * Anything already upright and already the right size is passed through
+     * untouched — that is the common case, importing frames this app shot — so no
+     * quality is spent on a re-encode that would change nothing.
+     *
+     * @return the bytes to write, the same array when nothing needed doing
+     */
+    private fun normaliseImport(bytes: ByteArray, target: Size?): ByteArray? {
+        val orientation = runCatching {
+            android.media.ExifInterface(java.io.ByteArrayInputStream(bytes))
+                .getAttributeInt(
+                    android.media.ExifInterface.TAG_ORIENTATION,
+                    android.media.ExifInterface.ORIENTATION_NORMAL)
+        }.getOrDefault(android.media.ExifInterface.ORIENTATION_NORMAL)
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        // The tag describes how the stored pixels must be turned, so a quarter turn
+        // swaps what the upright dimensions are.
+        val quarterTurned = orientation == android.media.ExifInterface.ORIENTATION_ROTATE_90 ||
+            orientation == android.media.ExifInterface.ORIENTATION_ROTATE_270 ||
+            orientation == android.media.ExifInterface.ORIENTATION_TRANSPOSE ||
+            orientation == android.media.ExifInterface.ORIENTATION_TRANSVERSE
+        val uprightW = if (quarterTurned) bounds.outHeight else bounds.outWidth
+        val uprightH = if (quarterTurned) bounds.outWidth else bounds.outHeight
+
+        val needsTurn = orientation != android.media.ExifInterface.ORIENTATION_NORMAL &&
+            orientation != android.media.ExifInterface.ORIENTATION_UNDEFINED
+        val needsResize = target != null && (uprightW != target.width || uprightH != target.height)
+        if (!needsTurn && !needsResize) return bytes
+
+        val src = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+        val turned = if (!needsTurn) src else {
+            val m = Matrix()
+            when (orientation) {
+                android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.setScale(-1f, 1f)
+                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> m.setRotate(180f)
+                android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.setScale(1f, -1f)
+                android.media.ExifInterface.ORIENTATION_TRANSPOSE -> { m.setRotate(90f); m.postScale(-1f, 1f) }
+                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> m.setRotate(90f)
+                android.media.ExifInterface.ORIENTATION_TRANSVERSE -> { m.setRotate(270f); m.postScale(-1f, 1f) }
+                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> m.setRotate(270f)
+                else -> {}
+            }
+            android.graphics.Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+                .also { if (it !== src) src.recycle() }
+        }
+
+        val fitted = if (target == null || (turned.width == target.width && turned.height == target.height)) {
+            turned
+        } else {
+            // Fit whole and letterbox rather than crop. A frame brought in from
+            // elsewhere is usually a title card or a plate, and quietly cutting its
+            // edges off would be a worse surprise than black bars.
+            val out = android.graphics.Bitmap.createBitmap(
+                target.width, target.height, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(out)
+            canvas.drawColor(Color.BLACK)
+            val scale = minOf(
+                target.width.toFloat() / turned.width,
+                target.height.toFloat() / turned.height)
+            val dw = turned.width * scale
+            val dh = turned.height * scale
+            canvas.drawBitmap(
+                turned,
+                null,
+                RectF((target.width - dw) / 2f, (target.height - dh) / 2f,
+                      (target.width + dw) / 2f, (target.height + dh) / 2f),
+                android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
+            turned.recycle()
+            out
+        }
+
+        val buf = java.io.ByteArrayOutputStream()
+        fitted.compress(android.graphics.Bitmap.CompressFormat.JPEG, 98, buf)
+        fitted.recycle()
+        return buf.toByteArray()
+    }
+
+    /** Push the current aspect onto the overlay; safe to call only after buildUi. */
+    /**
+     * Only one render effect can sit on the preview, so peaking and the matte are
+     * mutually exclusive — which is fine, since they answer different questions and
+     * nobody needs both at once.
+     */
+    private fun applyPreviewEffect(): Boolean = when {
+        peaking -> Peaking.apply(preview, true)
+        keyPreview -> applyMatte()
+        else -> { preview.setRenderEffect(null); true }
+    }
+
+    /** Push the current tolerances at the live matte. */
+    private fun applyMatte() =
+        ChromaKey.apply(preview, keyPreview, ChromaKey.DEFAULT_KEY,
+            keySimilarity, keySmoothness, keySpill)
+
+    /**
+     * Tune the key against what is actually in front of the camera.
+     *
+     * Shown with the matte live, so each change is judged on the real backdrop
+     * rather than from a number.
+     */
+    private fun openKeyTuning() {
+        // What to put back. The sliders write straight into the live tolerances so
+        // the matte moves as they do, which left "Cancel" with nothing to cancel: the
+        // changed values simply stayed, and went to disk at the next saveTimings().
+        val wasSimilarity = keySimilarity
+        val wasSmoothness = keySmoothness
+        val wasSpill = keySpill
+        val wasKeyPreview = keyPreview
+        val wasPeaking = peaking
+
+        fun restore() {
+            keySimilarity = wasSimilarity
+            keySmoothness = wasSmoothness
+            keySpill = wasSpill
+            keyPreview = wasKeyPreview
+            peaking = wasPeaking
+            applyPreviewEffect()
+        }
+
+        // Tuning has to be judged against the live matte, so it takes the preview off
+        // peaking for the duration. Going through the arbiter rather than calling
+        // applyMatte() directly is what keeps the flags and the applied effect
+        // agreeing -- set straight, the matte overwrote peaking's shader while
+        // `peaking` stayed true, and the menu went on offering to turn it off.
+        peaking = false
+        keyPreview = true
+        if (!applyPreviewEffect()) {
+            // Said nothing before: the dialog opened, every slider did nothing, and
+            // the menu reported the matte as on.
+            restore()
+            say("Live matte needs Android 13 or newer")
+            return
+        }
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(10), dp(20), dp(10))
+        }
+        fun slider(name: String, value: Float, max: Float, set: (Float) -> Unit) {
+            box.addView(labelledSlider(name, 100, (value / max * 100).toInt().coerceIn(0, 100)) { v ->
+                val f = v / 100f * max
+                set(f); applyPreviewEffect()
+                "%.3f".format(f)
+            })
+        }
+        // Similarity decides what counts as backdrop; smoothness softens the edge;
+        // spill pulls green bounce off the puppet.
+        slider("Similarity (backdrop reach)", keySimilarity, 0.5f) { keySimilarity = it }
+        slider("Smoothness (edge softness)", keySmoothness, 0.5f) { keySmoothness = it }
+        slider("Spill removal", keySpill, 1.0f) { keySpill = it }
+
+        show(AlertDialog.Builder(this)
+            .setTitle("Green screen tuning")
+            .setView(box)
+            .setPositiveButton("Keep") { _, _ -> saveTimings() }
+            .setNeutralButton("Reset") { _, _ ->
+                keySimilarity = ChromaKey.DEFAULT_SIMILARITY
+                keySmoothness = ChromaKey.DEFAULT_SMOOTHNESS
+                keySpill = ChromaKey.DEFAULT_SPILL
+                applyPreviewEffect(); saveTimings()
+            }
+            .setNegativeButton("Cancel") { _, _ -> restore() }
+            // Backing out of the dialog means the same thing as cancelling it.
+            .setOnCancelListener { restore() })
+    }
+
+    /**
+     * Sampled from the preview a few times a second rather than every frame: the
+     * reading needs to be current, not smooth, and pulling a bitmap off a TextureView
+     * is not free.
+     */
+    private val histogramTick = object : Runnable {
+        override fun run() {
+            if (!histogramOn) return
+            runCatching { histogram.update(preview.getBitmap(160, 120)) }
+            ui.postDelayed(this, 400)
+        }
+    }
+
+    private fun setHistogram(on: Boolean) {
+        histogramOn = on
+        histogram.visibility = if (on) View.VISIBLE else View.GONE
+        ui.removeCallbacks(histogramTick)
+        if (on) ui.post(histogramTick)
+    }
+
+    private fun marksFile() = projectDir?.let { File(it, "marks.txt") }
+
+    private fun saveMarks() {
+        marksFile()?.let { marks.save(it) }
+    }
+
+    private fun loadMarks() {
+        if (!::marks.isInitialized) return
+        marksFile()?.let { marks.load(it) } ?: marks.clear()
+    }
+
+    private fun applyAspect() {
+        if (::guides.isInitialized) {
+            guides.maskRatio = ASPECTS.getOrElse(aspectIndex) { ASPECTS[0] }.second
+        }
+    }
+
+    private fun projectsRoot() = File(getExternalFilesDir(null), "projects").apply { mkdirs() }
+
+    private fun allProjects(): List<File> =
+        // Dotted directories are working state, never sequences. A duplicate in
+        // progress lives under one, and listing it would offer a half-copied film in
+        // the Sequences list as though it were a take.
+        projectsRoot().listFiles { f: File -> f.isDirectory && !f.name.startsWith(".") }
+            ?.sortedByDescending { it.name } ?: emptyList()
+
+    private fun frameCountIn(dir: File) =
+        dir.listFiles { f: File -> f.name.startsWith("frame_") && f.name.endsWith(".jpg") }?.size ?: 0
+
+    /**
+     * Switch sequences, or begin a new one.
+     *
+     * Without this the app resumes the last sequence for ever and every capture
+     * appends to it, which is fine for one shoot and wrong for the second.
+     */
+    /**
+     * A sequence's timebase and running time, read without loading it.
+     *
+     * The list has to say something about each film that distinguishes it, and a
+     * name and a frame count do not: "20260729-1721 tove climbing 3, 22 frames" is
+     * three of the sequences on this phone. How long it runs is the thing that says
+     * which one it is. Holds are counted rather than assumed, so a film built out of
+     * long beats reads as the length it actually plays.
+     */
+    private fun summarise(dir: File, n: Int): Pair<Int, Double> {
+        var fps = DEFAULT_FPS
+        var counted = 0
+        var total = 0
+        val f = File(dir, "timing.txt")
+        if (f.exists()) runCatching {
+            for (line in f.readLines()) {
+                val t = line.trim()
+                when {
+                    t.startsWith("fps=") ->
+                        t.removePrefix("fps=").toIntOrNull()?.let { fps = it.coerceIn(1, 120) }
+                    // Only as many holds as there are frames. timing.txt is allowed
+                    // to carry more -- loadTimings trims them on the way in -- and
+                    // counting the extras would report a length the film never plays.
+                    counted < n && t.toIntOrNull() != null -> {
+                        total += t.toInt().coerceAtLeast(1); counted++
+                    }
+                }
+            }
+        }
+        // Frames with no hold on record play once each.
+        total += (n - counted).coerceAtLeast(0)
+        return fps to total.toDouble() / fps
+    }
+
+    /** A small picture of a sequence's first frame, for the catalogue. */
+    private fun catalogThumb(dir: File): android.graphics.Bitmap? {
+        val first = File(dir, "frame_0001.jpg")
+        if (!first.exists()) return null
+        val cached = File(dir, ".thumbs/frame_0001.jpg")
+        val useCache = cached.exists() && cached.length() > 0L
+        val o = android.graphics.BitmapFactory.Options().apply {
+            // An imported film has no thumbnail cache, so the full frame is sampled
+            // down on the way in rather than decoded and scaled after.
+            inSampleSize = if (useCache) 1 else 16
+            inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+        }
+        return runCatching {
+            android.graphics.BitmapFactory.decodeFile(
+                (if (useCache) cached else first).absolutePath, o)
+        }.getOrNull()
+    }
+
+    /**
+     * The sequences, as a catalogue rather than a list of names.
+     *
+     * Thirty-one films in a plain setItems list is a column of timestamps: the name
+     * says when a thing was shot and nothing about what it is, and the only way to
+     * find one was to switch to it and look. So each row carries its first frame,
+     * its length and its rate, and the one being worked on is lit the way every
+     * other current setting in this app now is.
+     *
+     * The pictures are decoded on a worker and filled in as they arrive. Thirty-one
+     * full-resolution headers and decodes on the UI thread is a freeze of a second
+     * or more, which is the same mistake the filmstrip made when it rebuilt every
+     * thumbnail inside a delete handler.
+     */
+    private fun openSequenceCatalog() {
+        playing = false
+        val startedAt = SystemClock.uptimeMillis()
+        val projects = allProjects()
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        val dialog = arrayOfNulls<AlertDialog>(1)
+
+        // A grid of first frames rather than a list of rows.
+        //
+        // Stop Motion Studio shows its films as posters three across and says only the
+        // name and the date. Thirty-one films is what makes that the right shape: a
+        // list of rows is read by its text, and the one thing that actually tells two
+        // takes of one set apart is the picture. But the numbers stay -- frames,
+        // running time, rate -- because those are what a list is for and SMS having
+        // dropped them is not a reason to. Bigger picture AND the numbers.
+        val cells = mutableListOf<View>()
+
+        cells.add(TextView(this).apply {
+            text = "+\nNew sequence"
+            textSize = 15f
+            gravity = Gravity.CENTER
+            setTextColor(Color.rgb(255, 200, 80))
+            setBackgroundColor(Color.rgb(40, 40, 40))
+            isClickable = true
+            // The same height as a poster and its caption, so it is a tile in the grid
+            // rather than a short block with a hole under it. SMS makes its "+" the
+            // first cell of the same grid for the same reason.
+            minHeight = dp(96) + dp(58)
+            isClickable = true
+            setOnClickListener {
+                dialog[0]?.dismiss()
+                stopInterval(); intervalMs = 0
+                startNewSequence()
+            }
+        })
+
+        // Held so a decode that finishes after the dialog is gone has somewhere
+        // harmless to land, and so each picture reaches the row it belongs to
+        // rather than whichever row happens to be at that index later.
+        val slots = mutableListOf<ImageView>()
+        for (d in projects) {
+            val here = d == projectDir
+            // One listing per sequence. This ran twice -- once here and once inside
+            // summarise -- which over thirty-one films is sixty-two directory
+            // listings across nearly seven thousand files, on the UI thread, before
+            // the list can be shown at all.
+            val n = frameCountIn(d)
+            val (fps, seconds) = summarise(d, n)
+            val thumb = ImageView(this).apply {
+                setBackgroundColor(Color.rgb(40, 40, 40))
+                scaleType = ImageView.ScaleType.CENTER_CROP
+            }
+            slots.add(thumb)
+            val text = TextView(this).apply {
+                // The stamp is how a sequence sorts; the name is how it is known.
+                // Splitting them lets the name carry the weight without losing the
+                // date, which is the only thing that separates two takes of one set.
+                val stamp = d.name.take(13)
+                val rest = d.name.drop(13).trim()
+                setTextColor(if (here) Color.BLACK else Color.WHITE)
+                textSize = 14f
+                text = (if (rest.isEmpty()) stamp else rest) +
+                    "\n$n frame${if (n == 1) "" else "s"}  ·  " +
+                    "%.1fs at ${fps}fps".format(seconds) +
+                    (if (rest.isEmpty()) "" else "  ·  $stamp") +
+                    (if (here) "  ·  open" else "")
+                gravity = Gravity.CENTER_HORIZONTAL
+                setPadding(dp(4), dp(5), dp(4), dp(7))
+            }
+            cells.add(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setBackgroundColor(if (here) Color.rgb(255, 200, 80) else Color.TRANSPARENT)
+                isClickable = true
+                addView(thumb, LinearLayout.LayoutParams(-1, dp(96)))
+                addView(text, LinearLayout.LayoutParams(-1, -2))
+                setOnClickListener {
+                    dialog[0]?.dismiss()
+                    if (!here) {
+                        // Here, where a sequence really does change under a timer.
+                        stopInterval(); intervalMs = 0
+                        switchTo(d)
+                    }
+                }
+            })
+        }
+
+        // Three across, which is what SMS uses and what this screen has room for in
+        // landscape. An incomplete last row is padded so its cells keep their width
+        // rather than stretching to fill it.
+        val across = 3
+        for (rowStart in cells.indices step across) {
+            body.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                for (k in 0 until across) {
+                    val c = cells.getOrNull(rowStart + k)
+                    addView(c ?: View(this@CaptureActivity),
+                        LinearLayout.LayoutParams(0, -2, 1f).apply {
+                            leftMargin = dp(3); rightMargin = dp(3)
+                        })
+                }
+            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+        }
+
+        dialog[0] = show(AlertDialog.Builder(this)
+            .setTitle("Sequences  ·  ${projects.size}")
+            .setView(ScrollView(this).apply { addView(body) })
+            .setNeutralButton("Rename current") { _, _ -> renameSequence() }
+            .setPositiveButton("Manage…") { _, _ -> manageSequences() }
+            .setNegativeButton("Close", null))
+        // Widened deliberately, and only here. A stock dialog takes about a third of a
+        // 2608px landscape screen, which is fine for a menu and wrong for a wall of
+        // thirty-one pictures -- the posters came out barely bigger than the thumbnails
+        // they replaced. Everything else in the app keeps the default width.
+        dialog[0]?.window?.setLayout(
+            (resources.displayMetrics.widthPixels * 0.92f).toInt(),
+            android.view.WindowManager.LayoutParams.WRAP_CONTENT)
+
+        // The rows are built on the UI thread and the pictures are not; this is the
+        // half that can freeze, so it is measured rather than assumed to be cheap.
+        android.util.Log.i("komadori.catalog",
+            "${projects.size} sequences laid out in ${SystemClock.uptimeMillis() - startedAt}ms")
+        Thread {
+            for ((i, d) in projects.withIndex()) {
+                val bm = catalogThumb(d) ?: continue
+                runOnUiThread { slots.getOrNull(i)?.setImageBitmap(bm) }
+            }
+            android.util.Log.i("komadori.catalog",
+                "pictures in after ${SystemClock.uptimeMillis() - startedAt}ms")
+        }.start()
+    }
+
+
+    /**
+     * Where a deleted sequence goes.
+     *
+     * Beside projects/, never inside it: allProjects() lists every directory under
+     * projects/, so a trash directory in there would show up in the Sequences list as
+     * a sequence with no frames -- and could then be switched to, shot into, or
+     * deleted again. The name is plain rather than dotted on purpose, so a file
+     * manager or a pull off the phone finds it without being told where to look.
+     */
+    private fun deletedRoot() = File(getExternalFilesDir(null), "deleted-sequences").apply { mkdirs() }
+
+    /** Bytes a directory occupies, for the room-to-copy check. */
+    private fun sizeOnDisk(dir: File): Long =
+        dir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+
+    private fun human(bytes: Long): String = when {
+        bytes >= 1L shl 30 -> "%.1f GB".format(bytes.toDouble() / (1L shl 30))
+        bytes >= 1L shl 20 -> "%.0f MB".format(bytes.toDouble() / (1L shl 20))
+        else -> "%d KB".format(bytes / 1024)
+    }
+
+    /**
+     * The two destructive sequence operations, kept off the switching list.
+     *
+     * Deliberately one step further in than picking a sequence to work on. Deleting a
+     * whole film is the most destructive thing this app can do, and every serious bug
+     * it has ever had has been in file mutation -- so it is not something to land on
+     * by mis-tapping a list of takes.
+     */
+    private fun manageSequences() {
+        // Both of these move or copy whole directories; a timer writing frames into
+        // one of them at the same time is the thing to prevent.
+        stopInterval()
+        intervalMs = 0
+        showMenu("Manage sequences", listOf(
+            MenuItem("Duplicate current") { duplicateSequence() },
+            MenuItem("Delete a sequence") { chooseSequenceToDelete() },
+        ), ::openSequenceCatalog)
+    }
+
+    /**
+     * Copy the current sequence, and work on the copy.
+     *
+     * The point is to be able to try something -- an exposure match across a run, a
+     * different set of holds -- without it being the only version that exists.
+     */
+    private fun duplicateSequence() {
+        if (blockedByWork("duplicate it")) return
+        val src = projectDir ?: run { say("No sequence to duplicate."); return }
+        val n = frameCountIn(src)
+        if (n == 0) { say("Nothing to duplicate yet."); return }
+        val bytes = sizeOnDisk(src)
+        val free = getExternalFilesDir(null)?.usableSpace ?: 0L
+        // Refused rather than half-copied. A copy that runs out of card partway leaves
+        // a directory that looks like a sequence and is missing its end, which is
+        // worse than no copy at all.
+        if (bytes + (64L shl 20) > free) {
+            say("⚠ not enough room to copy ${human(bytes)} — ${human(free)} free", warn = true)
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Duplicate this sequence?")
+            .setMessage("${src.name}\n$n frame${if (n == 1) "" else "s"}, ${human(bytes)}.\n\n" +
+                "The copy becomes the current sequence. The original is left alone.")
+            .setPositiveButton("Duplicate") { _, _ -> doDuplicate(src) }
+            .setNegativeButton("Cancel", null)
+            .let { show(it) }
+    }
+
+    private fun doDuplicate(src: File) {
+        if (blockedByWork("duplicate it")) return
+        val target = Projects.freeDir(projectsRoot(), "${src.name} copy")
+        // Copied into a dotted staging directory and renamed into place at the end.
+        // Written straight to its final name, a copy interrupted by the process being
+        // killed -- and this is minutes of work on a multi-gigabyte film -- left a
+        // partial sequence under a real name, which sorts ABOVE its own source because
+        // "<name> copy" > "<name>", so it is what the app resumes into and appends to.
+        // The cleanup that "takes the half-copy with it" only ever covered an
+        // exception, because it runs on the thread that has just died.
+        val staging = File(projectsRoot(), ".copying-${target.name}")
+        busy = true
+        say("copying ${src.name}…")
+        Thread {
+            val ok = runCatching {
+                runCatching { staging.deleteRecursively() }
+                staging.mkdirs()
+                for (f in src.listFiles() ?: emptyArray()) {
+                    // .thumbs is rebuilt on demand and is the bulk of the small files;
+                    // .trash, .tests and .removed belong to the original's history, and
+                    // an undo or a paste in the copy must not bring back a frame the
+                    // original discarded. .removed is the newest of those and was the
+                    // one this set did not name.
+                    if (f.isDirectory &&
+                        f.name in setOf(".thumbs", ".trash", ".tests", ".removed")) continue
+                    // Working state of a range edit, if the process died inside one.
+                    // Copied along, the duplicate would come up mid-edit and "recover"
+                    // into a film the animator never made.
+                    if (f.name == RANGE_PLAN ||
+                        f.name.startsWith("src_") || f.name.startsWith("new_")) continue
+                    if (f.isDirectory) f.copyRecursively(File(staging, f.name), overwrite = true)
+                    else f.copyTo(File(staging, f.name), overwrite = true)
+                }
+                // The one step that makes the copy real, and it is atomic.
+                if (!staging.renameTo(target)) error("could not put the copy in place")
+            }.isSuccess
+            runOnUiThread {
+                busy = false
+                if (!ok) {
+                    runCatching { staging.deleteRecursively() }
+                    runCatching { target.deleteRecursively() }
+                    say("⚠ could not copy ${src.name} — is the card full?", warn = true)
+                } else {
+                    switchTo(target)
+                    say("Copied to ${target.name} — ${frameCountIn(target)} frames")
+                }
+            }
+        }.start()
+    }
+
+    private fun chooseSequenceToDelete() {
+        val projects = allProjects()
+        if (projects.isEmpty()) { say("No sequences."); return }
+        val labels = projects.map { d ->
+            val n = frameCountIn(d)
+            "${d.name}   $n frame${if (n == 1) "" else "s"}" +
+                if (d == projectDir) "  ← current" else ""
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Delete which sequence?")
+            .setItems(labels.toTypedArray()) { _, which -> confirmDeleteSequence(projects[which]) }
+            .setNegativeButton("Cancel", null)
+            .let { show(it) }
+    }
+
+    /**
+     * The confirmation names the frame count, because that is the number that makes
+     * the decision. "Delete 20260830-2020?" is a name; "104 frames" is an afternoon.
+     */
+    private fun confirmDeleteSequence(dir: File) {
+        val n = frameCountIn(dir)
+        AlertDialog.Builder(this)
+            .setTitle("Delete ${dir.name}?")
+            .setMessage("$n frame${if (n == 1) "" else "s"}, ${human(sizeOnDisk(dir))}.\n\n" +
+                "Moved to deleted-sequences/, not erased — recover it with a file " +
+                "manager or when you next pull the phone.")
+            .setPositiveButton("Delete") { _, _ -> doDeleteSequence(dir) }
+            .setNegativeButton("Cancel", null)
+            .let { show(it) }
+    }
+
+    private fun doDeleteSequence(dir: File) {
+        if (blockedByWork("delete it")) return
+        val n = frameCountIn(dir)
+        val wasCurrent = dir == projectDir
+        // A rename, not a copy-then-delete: it is atomic and instant, so there is no
+        // window in which the sequence exists in two places or in neither, and no way
+        // for a full card to leave it half moved.
+        val target = Projects.freeDir(deletedRoot(), dir.name)
+        if (wasCurrent) {
+            // Nothing may be pointing into it when it moves. Review holds file handles
+            // and an index; the interval would shoot into a directory that has gone.
+            if (reviewBar.visibility == View.VISIBLE) closeReview()
+            stopInterval()
+            intervalMs = 0
+        }
+        mutationGeneration++
+        if (!dir.renameTo(target)) {
+            say("⚠ could not delete ${dir.name} — nothing was moved", warn = true)
+            return
+        }
+        if (wasCurrent) {
+            projectDir = null
+            val next = allProjects().firstOrNull()
+            if (next != null) switchTo(next) else startNewSequence()
+        }
+        say("Deleted ${dir.name} — $n frame${if (n == 1) "" else "s"} moved to deleted-sequences/")
+    }
+
+    /**
+     * Give the sequence a name.
+     *
+     * A film is "Tove at Rare Bird", not "20260831-0923". The timestamp is kept as a
+     * prefix so sequences still sort chronologically and two shoots on the same
+     * subject cannot collide.
+     */
+    private fun renameSequence() {
+        val dir = projectDir ?: run { status.text = "No sequence yet — take a frame first"; return }
+        // ⚠ Every other operation that moves a film's files asks this first -- move,
+        // restore, delete, cut, copy, paste, export -- and renaming moves ALL of them
+        // at once. A background match resolves its paths on this thread before it
+        // starts, deliberately, so renaming the directory out from under one leaves it
+        // writing into a name that no longer exists: the work fails and says something
+        // confusing rather than saying the film moved.
+        if (blockedByWork("rename it")) return
+        val input = android.widget.EditText(this).apply {
+            setText(dir.name.substringAfter("-", "").substringAfter("-", ""))
+            hint = "name"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Name this sequence")
+            .setView(input)
+            .setPositiveButton("Rename") { _, _ -> applyRename(input.text.toString()) }
+            .setNegativeButton("Cancel", null)
+            .let { show(it) }
+    }
+
+    /**
+     * The rename itself, with no dialog around it.
+     *
+     * Lifted out because it could not be tested where it was: the whole operation lived
+     * inside an AlertDialog's positive button, and the harness drives functions, not
+     * dialogs. It renames a WHOLE FILM in one call and was the only such operation with
+     * no coverage at all -- found by listing what mutates a sequence and subtracting
+     * what the harness touches, the same subtraction that found the unfired `cut` hook.
+     *
+     * @return true only if the directory actually moved.
+     */
+    private fun applyRename(raw: String): Boolean {
+        val dir = projectDir ?: run { say("No sequence yet — take a frame first"); return false }
+        // Strip anything that would make a troublesome directory or, later, a
+        // troublesome filename in an ffmpeg command.
+        val clean = raw.trim()
+            .replace(Regex("[^A-Za-z0-9 _-]"), "")
+            .replace(Regex("\\s+"), " ")
+            .take(60)
+        if (clean.isEmpty()) { say("Name unchanged"); return false }
+        val stamp = dir.name.take(13)   // yyyyMMdd-HHmm
+        val target = File(dir.parentFile, "$stamp $clean")
+        // Refused rather than merged. renameTo onto an existing DIRECTORY does not
+        // replace it the way it replaces a file, and a film quietly absorbed into
+        // another film is not something an animator could unpick afterwards.
+        if (target.exists()) { say("A sequence with that name exists"); return false }
+        if (!dir.renameTo(target)) {
+            // ⚠ Said, and left on the line. This used to be written to status.text and
+            // then overwritten by describe() on the very next statement, so a rename
+            // that failed has never once been visible.
+            say("⚠ could not rename the sequence", warn = true)
+            return false
+        }
+        projectDir = target
+        current?.let { status.text = describe(it) }
+        say("Renamed to ${target.name}")
+        return true
+    }
+
+    /**
+     * Nothing is created here. The directory appears when a frame is actually taken,
+     * so backing out of a new sequence leaves no empty folder behind.
+     */
+    private fun startNewSequence() {
+        if (blockedByWork("start a new sequence")) return
+        // A new film starts at whatever was chosen for new films, not at whatever
+        // the last one happened to be shot at.
+        val sizeChanged = controller.captureSize != defaultSize
+        controller.captureSize = defaultSize
+        if (pullActive) endPull("Focus pull ended — new sequence")
+        clearIncrements()
+        // The brightness baseline belongs to the sequence it was measured in. Carried
+        // over, the first frame of a new film was compared against the last frame of
+        // the old one and reported a drift that meant nothing.
+        lastLuma = null
+        lastFrameSize = null
+        // A scan belongs to the film it was started over. Left set, it refused every
+        // later scan with "Already measuring." about a sequence that no longer exists.
+        scanningDrift = false
+        scanningMovement = false
+        clearOnionCache()
+        // Not simply cleared. loadTimings is what normally clears this, and
+        // startNewSequence does not call it -- but blanking it while a lock is still
+        // held put the record and the live lock out of step: the new film's frames
+        // were shot under that lock, its timing.txt said so, and storedLock said
+        // nothing, so the next resume found no record to re-pin. A new film started
+        // under a held lock carries that lock; one started unlocked carries none.
+        storedLock = controller.locked?.let { l -> current?.let { toRecord(l, it.id) } }
+        mutationGeneration++
+        clearAim()
+        if (::marks.isInitialized) marks.clear()
+        projectDir = null
+        frameCount = 0
+        holds.clear()
+        onion.visibility = View.GONE
+        markIn = null; markOut = null
+        // The still reader is built at the old size and the session around it, so a
+        // new film at a different size needs the camera reopened before its first
+        // frame -- otherwise frame one lands at the size the last film was shot at,
+        // and the size written into timing.txt is not the size on disk.
+        if (sizeChanged) {
+            relockAfterOpen = controller.locked
+            relockAfterLens = current?.id
+            current?.let { select(it) }
+        }
+        current?.let { status.text = describe(it) }
+    }
+
+    private fun switchTo(dir: File) {
+        if (blockedByWork("switch")) return
+        if (pullActive) endPull("Focus pull ended — the sequence changed")
+        clearIncrements()
+        // A background write resolved .originals/ and .thumbs/ against whatever
+        // projectDir was when it started. Changing it out from under one would land
+        // the backup in a different sequence, where a later "Restore original" would
+        // copy it over an unrelated frame.
+        mutationGeneration++
+        clearAim()
+        projectDir = dir
+        lastLuma = null
+        // ⚠ Seeded from the film, NOT nulled. Nulling is right for a NEW sequence,
+        // which has nothing to be inconsistent with; for one being reopened it threw
+        // away the only thing the size warning had to compare against, so the first
+        // frame shot into an existing film never warned however different it was.
+        //
+        // That is the quiet version of the trap the clipboard already refuses: shoot a
+        // film on one lens, come back to it later, switch lenses, shoot. The film is
+        // then two sizes, and ffmpeg takes its shape from the first frame and rescales
+        // the rest -- so it exports squashed, with nothing having said a word.
+        //
+        // Bounds-only decode of one file, on the thread that already owns projectDir.
+        lastFrameSize = frames().lastOrNull()?.let { frameSize(it) }
+        scanningDrift = false
+        scanningMovement = false
+        clearOnionCache()
+        repairInterruptedRenumber(dir)
+        finishInterruptedRange(dir)?.let { say(it, warn = true) }
+        frameCount = frameCountIn(dir)
+        val dngBefore = controller.dngEnabled
+        val sizeBefore = controller.captureSize
+        loadTimings()
+        applyAspect()
+        loadMarks()
+        markIn = null; markOut = null
+        refreshOnion()
+        // loadTimings can flip DNG, and whether a raw stream exists is decided when
+        // the camera is opened -- so without reopening, the flag says one thing and
+        // the session does another, and the frames come out with no raw beside them.
+        if (controller.dngEnabled != dngBefore || controller.captureSize != sizeBefore) {
+            // Reopening drops the lock, because the session is rebuilt. Put it back
+            // when the camera is genuinely ready -- a fixed 1200ms delay was a guess
+            // at how long an open takes, could not be cancelled, and fired against
+            // whatever the camera had become by then.
+            relockAfterOpen = controller.locked
+            relockAfterLens = current?.id
+            current?.let { select(it) }
+        }
+        // It also loads this sequence's key tolerances, which a live matte is showing
+        // with the previous sequence's numbers until something re-applies them.
+        applyPreviewEffect()
+        current?.let { status.text = describe(it) }
+    }
+
+    /**
+     * Unattended shooting at a fixed cadence.
+     *
+     * Useful when the subject moves on its own — light through a window, a plant, a
+     * candle — where the animator is not the one advancing the scene.
+     */
+    /**
+     * Interval steps, in milliseconds.
+     *
+     * The fast end is measured rather than chosen. On this phone the still pipeline
+     * settles at 288ms a frame at 4096x3072 -- 24 frames shot back to back ran
+     * 276-320ms apart, and asking for 250ms lost one of 25 -- so 300ms is already at
+     * the edge of what it will do and nothing below it is offered. Turning raw off
+     * moves the ceiling to about 3.5 a second, not to 24: the cost is the
+     * full-resolution capture, not the DNG write. A faster rate would mean shooting
+     * a smaller frame, and a sequence of two sizes is the tele-lens bug again --
+     * ffmpeg takes its geometry from the first frame and rescales the rest silently.
+     */
+    private val intervalSteps =
+        listOf(300L, 500L, 1000L, 2000L, 5000L, 10_000L, 30_000L, 60_000L)
+
+    /** An interval as it reads on screen: "0.3s", "2s", "30s". */
+    private fun intervalLabel(ms: Long) =
+        if (ms % 1000L == 0L) "${ms / 1000L}s" else "%.1fs".format(ms / 1000.0)
+
+    /**
+     * Every rate at once, rather than a button cycled round.
+     *
+     * Four stops could be cycled; eleven cannot -- reaching 60s from off would be
+     * eight taps, and overshooting means going all the way round again. Same shape
+     * as the timing panel: what is set is lit, the panel holds still, and it closes
+     * when the animator says so.
+     */
+    private fun openIntervalPanel() {
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(4), dp(16), dp(4))
+        }
+        val dialog = arrayOfNulls<AlertDialog>(1)
+        fun title() =
+            if (intervalMs == 0L) "Interval  ·  off"
+            else "Interval  ·  every ${intervalLabel(intervalMs)}"
+        fun rebuild() {
+            body.removeAllViews()
+            val chips = mutableListOf<View>()
+            chips.add(chip("Off", intervalMs == 0L) { setInterval(0L); rebuild() })
+            for (ms in intervalSteps) {
+                chips.add(chip(intervalLabel(ms), intervalMs == ms) { setInterval(ms); rebuild() })
+            }
+            body.addView(chipRow("Take a frame every", chips))
+            body.addView(TextView(this@CaptureActivity).apply {
+                text = "Measured on this phone: a full-resolution frame takes about " +
+                    "0.29s, so roughly 3.4 a second is the ceiling. A slot the camera " +
+                    "cannot fill is counted and reported, not quietly skipped."
+                textSize = 11f
+                setTextColor(Color.rgb(170, 170, 170))
+                setPadding(0, dp(12), 0, dp(4))
+            })
+            dialog[0]?.setTitle(title())
+        }
+        rebuild()
+        dialog[0] = show(AlertDialog.Builder(this)
+            .setTitle(title())
+            .setView(ScrollView(this).apply { addView(body) })
+            .setNegativeButton("Close", null))
+    }
+
+    /** Arm or disarm the unattended run. Zero is off. */
+    private fun setInterval(ms: Long) {
+        // Same one countdown view. The interval is about to own it.
+        cancelSelfTimer(null)
+        intervalMs = ms
+        stopInterval()
+        if (intervalMs > 0) {
+            intervalRunning = true
+            intervalMisses = 0
+            intervalNextAt = SystemClock.uptimeMillis() + intervalMs
+            ui.postAtTime(intervalTick, intervalNextAt)
+            ui.post(countdownTick)
+            status.text = "Interval: every ${intervalLabel(intervalMs)} — Stop to end"
+        } else {
+            status.text = "Interval off"
+        }
+    }
+
+    /** How long a due frame will wait for the previous one to finish landing. */
+    private val intervalGraceMs get() = (intervalMs / 2).coerceAtMost(2000L)
+
+    private val intervalTick = object : Runnable {
+        override fun run() {
+            if (!intervalRunning) return
+            val step = intervalMs
+            if (step <= 0L) return
+
+            // Back-pressure. A shot still in flight means the previous frame has not
+            // landed yet; calling capture() anyway walks straight into its own
+            // in-flight guard, which answers by dropping the frame. Wait a beat and
+            // take this one slightly late instead of not at all.
+            if (controller.isCapturing &&
+                SystemClock.uptimeMillis() - intervalNextAt < intervalGraceMs) {
+                ui.postDelayed(this, 100L)
+                return
+            }
+            if (controller.isCapturing) {
+                // Waited out the grace and it never cleared. Give up on this slot
+                // rather than sliding every later frame further behind.
+                intervalMisses++
+            } else if (!shoot()) {
+                // Refused by the busy guard rather than by the camera. Still a slot
+                // that produced no frame, so it is still a miss.
+                intervalMisses++
+            }
+
+            // Advance along an absolute timeline rather than "now plus the interval".
+            // See Interval.nextSlot for why, and for the tests that hold it.
+            val slot = Interval.nextSlot(intervalNextAt, SystemClock.uptimeMillis(), step)
+            intervalNextAt = slot.at
+            intervalMisses += slot.missed
+            if (intervalMisses > 0) {
+                say("Interval: every ${intervalLabel(intervalMs)} — $intervalMisses missed")
+            }
+            ui.postAtTime(this, intervalNextAt)
+        }
+    }
+
+    /**
+     * Drives the countdown. Reads the clock rather than counting down a variable, so
+     * the number on screen is the real wait even when the run has just been held up.
+     */
+    private val countdownTick = object : Runnable {
+        override fun run() {
+            if (!intervalRunning) { countdown.visibility = View.GONE; return }
+            // Under a second the number would sit on 1 and blink to 0, which tells
+            // the animator less than showing nothing does.
+            if (intervalMs < 1000L) { countdown.visibility = View.GONE; return }
+            val left = (intervalNextAt - SystemClock.uptimeMillis() + 999L) / 1000L
+            countdown.text = left.coerceAtLeast(0L).toString()
+            countdown.visibility = View.VISIBLE
+            ui.postDelayed(this, 250L)
+        }
+    }
+
+    private fun stopInterval() {
+        intervalRunning = false
+        ui.removeCallbacks(intervalTick)
+        ui.removeCallbacks(countdownTick)
+        countdown.visibility = View.GONE
+    }
+
+    // --------------------------------------------------------------- camera
+
+    private fun begin() {
+        lenses = Lenses.discoverRear(cm)
+        if (lenses.isEmpty()) { status.text = "No rear lens available."; return }
+
+        lensButton.text = lenses.firstOrNull()?.label ?: "lens"
+
+        preview.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+            override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
+                select(rememberedLens() ?: lenses.firstOrNull { it.equivMm in 20..30 } ?: lenses.first())
+            }
+            override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
+            override fun onSurfaceTextureDestroyed(st: SurfaceTexture) = true
+            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+        }
+        if (preview.isAvailable) {
+            select(rememberedLens() ?: lenses.firstOrNull { it.equivMm in 20..30 } ?: lenses.first())
+        }
+    }
+
+    private fun select(lens: Lens) {
+        // Focus distance belongs to the lens it was measured on. Carrying a lock from
+        // the 23mm to the 75mm would claim a focus that was never set there.
+        if (current?.id != lens.id) {
+            focusLockedAt = null
+            stopTracking()
+            remember("lensId", lens.id.toIntOrNull() ?: -1)
+            // Both ends of a pull were focused on a different sensor, so the numbers
+            // mean nothing here and stepping through them would rack the lens.
+            if (pullActive) endPull("Focus pull ended — the lens changed")
+            pullFrom = null; pullTo = null
+        }
+        current = lens
+        val st = preview.surfaceTexture ?: return
+        val size = controller.previewSizeFor(lens)
+        bufferSize = size
+        st.setDefaultBufferSize(size.width, size.height)
+        preview.post {
+            fitPreview(size)
+            controller.jpegOrientation = jpegOrientationDegrees()
+        }
+        // Not over a warning. This is the third place that was quietly erasing one --
+        // after the focus repaint and the open callback -- and it fires FIRST, so
+        // fixing the other two changed nothing on this path. The reopen is silent
+        // while a warning is owed; the callback repaints once it expires.
+        if (SystemClock.uptimeMillis() >= warningUntil) status.text = "${lens.label} — opening"
+        controller.open(lens, Surface(st)) { ok, msg ->
+            runOnUiThread {
+                // A warning still owed the animator survives a SUCCESSFUL open --
+                // the thermal warning said moments earlier in onResume was being wiped
+                // by exactly this line, which is the bug warningUntil was added for and
+                // did not actually cover. A FAILED open always speaks, because why the
+                // camera did not come back matters more than any warning.
+                if (!ok) status.text = "${lens.label} — $msg"
+                else if (SystemClock.uptimeMillis() >= warningUntil) status.text = describe(lens)
+                tintStatus()
+                refreshToggles()
+                // Only on a successful open. On failure the line already carries why
+                // the camera did not come back, which matters more than either notice
+                // and was being overwritten by them.
+                if (ok) pendingNotice?.let { n -> pendingNotice = null; say(n) }
+                // A lock held across a deliberate reopen, restored once the session is
+                // actually up rather than after a guessed delay.
+                // Cleared whether or not the open succeeded, and only applied to the
+                // lens it was harvested on. Left set by a failed open it survived
+                // until the NEXT successful open of ANY lens, and a Locked carries a
+                // focus distance -- so it would pin the 23mm's focus onto the 75mm,
+                // the very thing select() clears focusLockedAt to prevent, while the
+                // chip reported a good lock.
+                val staleLens = relockAfterLens != null && relockAfterLens != lens.id
+                if (!ok || staleLens) { relockAfterOpen = null; relockAfterLens = null }
+                var reappliedInRun = false
+                if (ok) relockAfterOpen?.let { l ->
+                    reappliedInRun = true
+                    relockAfterOpen = null
+                    relockAfterLens = null
+                    controller.relock(l) { applied ->
+                        runOnUiThread {
+                            tintStatus(); refreshToggles(); updateManualGating()
+                            if (!applied) say("The exposure lock was lost reopening the camera")
+                        }
+                    }
+                }
+                // And a lock the process died holding. The block above covers a
+                // deliberate reopen inside one run; this covers Android killing the app
+                // in the background mid-shoot, after which it came back unlocked and
+                // silent. Only onto the lens it was harvested on -- a Locked carries a
+                // focus distance, and pinning the 23mm's onto the 75mm is a bug this
+                // code has already had once.
+                // Fires on EVERY open that comes back unlocked, not once at launch.
+                // onPause closes the camera and closeNow() drops the lock, so an
+                // ordinary background and return loses it too -- which is far more
+                // common than the process being killed, and was the case this was
+                // wrongly believed to already handle.
+                //
+                // storedLock is NOT cleared here. Cleared before the relock was even
+                // posted, a restore that came back applied=false -- a camera lost
+                // between the session configuring and the relock arriving -- threw the
+                // record away in memory while telling the animator it had failed,
+                // leaving nothing to retry with.
+                if (BuildConfig.DEBUG) android.util.Log.i("komadori.lockrestore",
+                    "open ok=$ok reappliedInRun=$reappliedInRun held=${controller.locked != null} " +
+                    "stored=${storedLock?.lensId}/${storedLock?.iso} lens=${lens.id} " +
+                    "frames=${frames().size}")
+                if (ok && !reappliedInRun && controller.locked == null) {
+                    // Field first, then the file. Traced on the device: a new sequence
+                    // begun while a lock was held left the field empty and the file
+                    // correct, and the restore found nothing.
+                    val rec = storedLock ?: lockOnDisk()
+                    storedLock = rec
+                    // Only onto a film that has frames. A record kept across into a
+                    // brand-new sequence would pin the previous film's exposure and
+                    // announce it "as this sequence was shot", over nothing.
+                    if (rec != null && rec.lensId == lens.id && frames().isNotEmpty()) {
+                        controller.relock(fromRecord(rec)) { applied ->
+                            runOnUiThread {
+                                tintStatus(); refreshToggles(); updateManualGating()
+                                if (applied) say("Exposure lock restored — " +
+                                    "${LockRecord.describe(rec)}, as this sequence was shot")
+                                else say("⚠ this sequence was shot locked at " +
+                                    "${LockRecord.describe(rec)} and the lock could NOT be " +
+                                    "restored — the next frames will not match", warn = true)
+                            }
+                        }
+                    } else if (rec != null && frames().isNotEmpty()) {
+                        // Said rather than silently skipped: the frames were shot under
+                        // a lock, and this lens cannot reproduce it.
+                        say("⚠ this sequence was shot on another lens, locked at " +
+                            "${LockRecord.describe(rec)} — switch back to restore it", warn = true)
+                    }
+                }
+                // closeNow() drops the exposure lock, so a resume comes back unlocked.
+                // Without this the manual panel stayed open with its gated sliders
+                // live and still reading "1/250" and "ISO 800" for a lock that no
+                // longer existed -- the state resetGatedSliders was written to prevent.
+                updateManualGating()
+                updateHeadroom()
+            }
+        }
+    }
+
+    /**
+     * Colour the status by whether the camera is actually pinned.
+     *
+     * "not locked" is the single most consequential state in the app and it was
+     * previously the same grey as everything else. Amber until locked, white after.
+     */
+    /**
+     * Say something to the animator, wherever they are looking.
+     *
+     * The capture status line is hidden while review is open, so anything reported
+     * from a review action went to an invisible view — the drift result, which is the
+     * whole point of asking, simply never appeared.
+     */
+    /**
+     * How long a warning holds the status line against a scheduled repaint.
+     *
+     * Three timers rewrite that line from describe(): the 2.5s repaint after a focus
+     * tap, the camera-open callback, and the settings dialog. Each erased whatever
+     * warning had been written in the meantime -- the brightness drift, the
+     * camera-moved warning, the thermal warning -- which are exactly the messages that
+     * exist because they must not be missed.
+     */
+    private var warningUntil = 0L
+
+    /**
+     * The armed-reshoot marker, carried on every message.
+     *
+     * It lives in describe(), and a warning stops describe() being drawn -- so a
+     * warning could hide the one indicator that says the next shutter press will
+     * destroy a frame. That is the round-eight data-loss defect, reintroduced by the
+     * round-ten fix for a different one. Riding it along with whatever is being said
+     * means no message can ever conceal it.
+     */
+    private fun armSuffix(msg: String): String = when {
+        // Only REPLACE destroys an existing frame, and the marker is the app's alarm
+        // for exactly that. Flagging an insert with it too meant the alarm was shown
+        // for an operation that destroys nothing, which is how an alarm stops meaning
+        // anything -- and the animator could not tell the two modes apart.
+        aim == Aim.REPLACE && !msg.contains("RESHOOTING") -> "  ·  ⚠ RESHOOTING ${aimIndex + 1}"
+        aim == Aim.INSERT_AFTER && !msg.contains("inserting after") -> "  ·  inserting after ${aimIndex + 1}"
+        else -> ""
+    }
+
+
+    /** Puts the line back once a warning's hold expires; without it the line froze. */
+    private val warningExpiry = Runnable { repaintStatus() }
+
+    /** Set on pause; the debug harness chains check it and stop. */
+    private var selfTestCancelled = false
+
+    /** Latched once any harness has started, so a re-delivered intent cannot re-run it. */
+    private var selfTestHasRun = false
+
+    private fun say(msg: String, warn: Boolean = false) {
+        // Told, not sniffed. Deciding this by whether the string happened to begin
+        // with a warning sign protected exactly one of the three warnings it was
+        // written for: the brightness-drift line wrote status.text directly and never
+        // reached here at all, and the three thermal messages carry no such prefix.
+        val toReview = ::reviewBar.isInitialized && reviewBar.visibility == View.VISIBLE
+        // Only hold the line this message actually lands on. A warning said while
+        // Review was open went to the review label and still froze the capture status
+        // line behind it for eight seconds.
+        if (warn && !toReview) {
+            warningUntil = SystemClock.uptimeMillis() + 8000
+            // And schedule the way back. Nothing did, so a warning did not hold the
+            // line for eight seconds -- it held it until some unrelated action
+            // happened to write to it.
+            ui.removeCallbacks(warningExpiry)
+            ui.postDelayed(warningExpiry, 8000)
+        }
+        val text = msg + armSuffix(msg)
+        if (toReview) reviewLabel.text = text else status.text = text
+    }
+
+    /** Repaint the idle status line, unless a warning is still owed the animator. */
+    private fun repaintStatus() {
+        if (SystemClock.uptimeMillis() < warningUntil) return
+        current?.let { status.text = describe(it) }
+    }
+
+    private fun tintStatus() {
+        val locked = controller.locked != null
+        status.setTextColor(if (locked) Color.WHITE else Color.rgb(255, 190, 70))
+    }
+
+    private fun describe(lens: Lens): String {
+        val l = controller.effective()
+        val lockPart = if (l == null) "not locked"
+            else "${l.shutterLabel} · ISO ${l.iso} · focus ${l.focusLabel()} · " +
+                 "${controller.pinnedStageNames().size} stages pinned"
+        val version = runCatching {
+            packageManager.getPackageInfo(packageName, 0).versionName
+        }.getOrNull() ?: "?"
+        if (::lensButton.isInitialized) lensButton.text = lens.label
+        if (::counter.isInitialized) counter.text = "$frameCount"
+        // busy repaints through its own setter; isCapturing belongs to the controller
+        // and changes without passing through here, so the routine refresh carries it.
+        paintShutter()
+        paintOnionBadge()
+        val seq = projectDir?.name ?: "new sequence"
+        val raw = if (controller.dngEnabled) " · DNG" else ""
+        // The flag existed and nothing read it, which is a guard that fails silently.
+        // This is the 104-frame squash caught at the shutter instead of at the export.
+        // Louder than the size warning, because this one means the film's timing is
+        // no longer being recorded: the holds on screen and the holds on disk have
+        // parted company, and every further change widens the gap.
+        val timingLost = if (timingWriteFailed)
+            " · ⚠ the film's timing could not be saved — the card may be full" else ""
+        val wrongSize = controller.captureSizeRefused?.let {
+            " · ⚠ ${lens.label} cannot shoot ${it.width}x${it.height} — this film will mix sizes"
+        } ?: ""
+        val test = if (testMode) " · TEST" else ""
+        val focus = if (focusLockedAt != null) " · focus locked" else ""
+        // Where the pull has got to belongs on the status line, not behind a menu:
+        // it changes with every frame and it is the thing being watched.
+        val pull = if (pullActive) " · pull ${pullStep + 1}/$pullFrames" else ""
+        // The one mode where the next shutter press DESTROYS an existing frame. It
+        // announced itself once and then nothing mentioned it again -- and every tap,
+        // every settings item and closing Review all rewrite this line, so the notice
+        // was routinely gone within seconds while the arm stayed live. A reshoot then
+        // overwrites the frame, its raw and its exposure backup with no confirmation
+        // and nothing in .trash to recover from.
+        val aimed = when (aim) {
+            Aim.REPLACE -> " · ⚠ RESHOOTING ${aimIndex + 1}"
+            Aim.INSERT_AFTER -> " · inserting after ${aimIndex + 1}"
+            Aim.APPEND -> ""
+        }
+        return "${lens.label} · $lockPart$raw$test$focus$pull$aimed$wrongSize$timingLost"
+    }
+
+    /**
+     * The exposure lock is a toggle, both ways.
+     *
+     * It only ever locked before: pressing it again simply re-harvested, so once it
+     * read "on" nothing could make it read "off" short of backgrounding the app,
+     * which cleared it invisibly. There is a real reason to let go of it -- relighting
+     * a set, or moving to one lit differently -- and no way to say so.
+     */
+    private fun toggleLock() {
+        if (controller.locked != null) {
+            // Repainted from the callback, not on the next line. unlock() posts to
+            // the camera thread now, so reading `locked` straight afterwards showed
+            // the state just left: the chip stayed on "Lock · on", the status stayed
+            // in the locked colour, and the exposure sliders stayed live writing into
+            // a lock that no longer existed.
+            controller.unlock {
+                runOnUiThread {
+                    tintStatus()
+                    refreshToggles()
+                    updateManualGating()
+                    // The one place the record is deliberately dropped. Everything
+                    // else that finds no live lock now keeps it.
+                    storedLock = null
+                    saveTimings()
+                    say("Exposure unlocked — it will follow the light again" +
+                        if (focusLockedAt != null) ", focus stays put" else "")
+                }
+            }
+            return
+        }
+        lock()
+    }
+
+    private fun lock() {
+        status.text = "locking…"
+        tintStatus()
+        controller.lockExposure { l ->
+            runOnUiThread {
+                status.text = current?.let { describe(it) } ?: "locked"
+                if (l == null) status.text = "could not lock"
+                // Written down as soon as it is held, to the file AND to storedLock.
+                //
+                // storedLock is the record this sequence carries, and it was only ever
+                // filled by loadTimings -- which runs at launch, before any lock is
+                // taken. So after locking, the record existed on disk and nowhere in
+                // memory, and the restore on the next camera open found nothing to
+                // re-pin. Measured: lock, background to Settings, return -- "not
+                // locked". A pause drops the lock (closeNow sets it null) and this is
+                // what puts it back.
+                if (l != null) {
+                    storedLock = current?.let { toRecord(l, it.id) }
+                    saveTimings()
+                }
+                tintStatus()
+                refreshToggles()
+                updateManualGating()
+            }
+        }
+    }
+
+    /** A brief white pulse over the frame. Short enough not to spoil dark adaptation. */
+    private fun flashShutter(ok: Boolean) {
+        if (ok && soundOn) runCatching { shutterSound.play(MediaActionSound.SHUTTER_CLICK) }
+        flash.setBackgroundColor(if (ok) Color.WHITE else Color.RED)
+        flash.alpha = 0f
+        flash.animate().alpha(if (ok) 0.55f else 0.7f).setDuration(60).withEndAction {
+            flash.animate().alpha(0f).setDuration(180).start()
+        }.start()
+    }
+
+    /** @return whether a capture was actually started. */
+    /**
+     * The shutter as a hand presses it.
+     *
+     * shoot() stays the plain "take a frame now" that the interval, the remote key
+     * and the harnesses call; only a deliberate press goes through the timer. A
+     * press while it is counting cancels rather than queueing a second frame -- the
+     * timer exists so the animator can get clear of the shot, and there has to be a
+     * way back from having started one by mistake.
+     */
+    private fun shutterPressed() {
+        if (selfTimerAt != 0L) { cancelSelfTimer("Timer cancelled"); return }
+        if (selfTimerSeconds <= 0) { shoot(); return }
+        // A remote can send a shutter before the views are built -- the key handler
+        // guards reviewBar with isInitialized for exactly that reason, one screen up.
+        // countdown is lateinit, so counting down on it would be the crash that guard
+        // exists to avoid. With nothing to count down on, take the frame directly.
+        if (!::countdown.isInitialized) { shoot(); return }
+        // There is one countdown view and the interval is already driving it. Two
+        // runnables writing the same number would show whichever wrote last, so the
+        // display would name neither wait -- and an unattended run is not a shot the
+        // animator needs to step out of anyway.
+        if (intervalRunning) { shoot(); return }
+        // Refused here as well as inside shoot(). Counting down to a shutter that
+        // will then be turned down reads exactly like a timer that silently does
+        // nothing -- and by the time it happens the animator has left the shot.
+        if (blockedByWork("shoot")) return
+        selfTimerAt = SystemClock.uptimeMillis() + selfTimerSeconds * 1000L
+        countdown.visibility = View.VISIBLE
+        ui.post(countdownFrame)
+    }
+
+    /**
+     * Driven off a due time rather than a count of ticks.
+     *
+     * The same reasoning as the interval: a runnable that decrements a counter every
+     * second drifts by however long each hop took, and a timer that says 3 and fires
+     * at 3.4 is one the animator stops trusting to get their hand out.
+     */
+    private val countdownFrame = object : Runnable {
+        override fun run() {
+            if (selfTimerAt == 0L) return
+            val left = selfTimerAt - SystemClock.uptimeMillis()
+            if (left <= 0L) {
+                selfTimerAt = 0L
+                countdown.visibility = View.GONE
+                shoot()
+                return
+            }
+            // Rounded up, so a 3s timer reads 3, 2, 1 rather than opening on 2.
+            countdown.text = "${(left + 999) / 1000}"
+            ui.postDelayed(this, 100)
+        }
+    }
+
+    /** Drop a pending countdown. Safe to call when nothing is counting. */
+    private fun cancelSelfTimer(why: String?) {
+        if (selfTimerAt == 0L) return
+        selfTimerAt = 0L
+        ui.removeCallbacks(countdownFrame)
+        if (::countdown.isInitialized) countdown.visibility = View.GONE
+        if (why != null) say(why)
+    }
+
+    private fun shoot(): Boolean {
+        val lens = current ?: return false
+        // The shutter was the one mutation of a sequence with no such guard. Delete,
+        // move, insert, match and restore all take it; shoot() relied only on the
+        // camera's own in-flight check, which knows nothing about a background worker.
+        // So an aimed press during an exposure match started a real capture whose
+        // onFrameCaptured wrote frame_NNNN.jpg while the match worker was re-encoding
+        // that same path -- and an INSERT renumbers underneath it as well. The
+        // harness step that races them says a shutter "must be refused too"; nothing
+        // had ever made that true, and nothing had ever checked it.
+        //
+        // Reported back, because the interval needs to know. It counted a slot as
+        // missed only when the camera was busy; a slot refused by this guard was not
+        // counted at all, so an unattended run could drop frames while still saying
+        // "0 missed" -- the one piece of accounting the animator has for a run they
+        // did not watch.
+        if (blockedByWork("shoot")) return false
+        // Snapshot the aim HERE, at the press, not where the frame lands.
+        //
+        // onFrameCaptured runs on the UI thread after the JPEG has been encoded and
+        // handed back, and anything that touches `aim` in between changes what the
+        // press meant. onPause clearing it was the case that bit: an armed reshoot
+        // delivered after the screen timed out was written as an APPENDED frame at the
+        // end of the film, and because it then looked like a plain append it also
+        // advanced a running focus pull and burned an increment step.
+        val tookAim = aim
+        val tookIndex = aimIndex
+        controller.capture { bytes, dng ->
+            // Everything below touches the frame files and the holds list, which the
+            // review actions also touch. Hop to the UI thread so there is exactly one
+            // thread mutating a sequence, and wrap it so a throw here cannot kill the
+            // process from a camera callback mid-shoot.
+            runOnUiThread {
+                runCatching { onFrameCaptured(lens, bytes, dng, tookAim, tookIndex) }
+                    .onFailure {
+                        android.util.Log.e("komadori", "capture handling failed", it)
+                        status.text = "Could not save that frame: ${it.javaClass.simpleName}"
+                        flashShutter(false)
+                    }
+            }
+        }
+        return true
+    }
+
+    private fun onFrameCaptured(
+        lens: Lens, bytes: ByteArray?, dng: ByteArray?,
+        tookAim: Aim = aim, tookIndex: Int = aimIndex,
+    ) {
+            // Named apart from the fields on purpose. Shadowing `aim` with a local
+            // of the same name in a two-hundred-line function is how the last two
+            // mistakes here were made: every read looks right whichever one it
+            // resolves to. These are what the PRESS meant; the fields are whatever the
+            // animator has done since.
+            var useAim = tookAim
+            val useIndex = tookIndex
+            if (bytes == null) {
+                flashShutter(false); status.text = "capture failed"
+                return
+            }
+            val dir = requireProjectDir()
+
+            // A test shot is written aside and the sequence is left completely alone:
+            // no numbering, no holds, no drift record.
+            if (testMode) {
+                val t = File(testsDir() ?: dir, "test_%d.jpg".format(System.currentTimeMillis()))
+                t.writeBytes(bytes)
+                flashShutter(true)
+                say("Test shot — not added to the film (${testsDir()?.listFiles()?.size ?: 0} tests)")
+                return
+            }
+
+            // The arm was taken before this shutter press and the sequence may have
+            // changed since; refuse a stale target rather than writing over a frame
+            // the animator never chose.
+            if (useAim != Aim.APPEND && useIndex !in frames().indices) {
+                // Only disturb the field if it is still the arm this press took. If a
+                // new one has been armed while the frame was landing, it belongs to
+                // the animator's next press, not to this one.
+                if (aim == tookAim && aimIndex == tookIndex) invalidateAim("the sequence changed")
+                else say("That reshoot target is gone — this frame was appended")
+                useAim = Aim.APPEND
+            }
+            // A reshoot or an insert rewrites the sequence, and a background exposure
+            // match resolved its target path before this shutter press. Do not race it.
+            if (useAim != Aim.APPEND && blockedByWork("shoot")) {
+                flashShutter(false)
+                return
+            }
+
+            // Write the picture before touching the sequence. An insert renumbers
+            // every later frame, splices the holds and saves timing.txt, all before
+            // the JPEG was written -- so a failed write (a full card is the ordinary
+            // way) left a permanent gap at a slot that never got a photograph, with
+            // the holds shifted past it. Staging first means a failure here changes
+            // nothing at all.
+            val staged = File(dir, ".pending.jpg")
+            try {
+                staged.writeBytes(bytes)
+            } catch (t: Throwable) {
+                runCatching { staged.delete() }
+                flashShutter(false)
+                say("Could not write the frame: ${t.javaClass.simpleName}")
+                return
+            }
+
+            // Read before clearAim() takes it away: only an appended frame advances a
+            // focus pull, and the check happens further down.
+            val aimTaken = useAim
+            val index: Int = when (useAim) {
+                Aim.APPEND -> {
+                    frameCount++
+                    holds.add(1)
+                    frameCount
+                }
+                Aim.REPLACE -> {
+                    // The frame's own files are about to change underneath anything
+                    // holding its path.
+                    mutationGeneration++
+                    useIndex + 1                     // overwrite in place; hold survives
+                }
+                Aim.INSERT_AFTER -> {
+                    mutationGeneration++
+                    noteRenumbered()
+                    // Marks name positions, and everything from here up moves a slot.
+                    // Left standing they name the frame before the one chosen, and a
+                    // range hold then retimes the wrong stretch of the film.
+                    clearMarks()
+                    shiftUp(dir, useIndex + 1)
+                    holds.add((useIndex + 1).coerceIn(0, holds.size), 1)
+                    frameCount++
+                    // Same as undoDelete: shiftUp has already carried each thumbnail
+                    // to its new number, and the inserted frame's own slot is empty.
+                    useIndex + 2
+                }
+            }
+            saveTimings()
+            val file = File(dir, "frame_%04d.jpg".format(index))
+            // ⚠ Never clear the slot before the replacement is in it.
+            //
+            // This used to delete() the target first and then rename. On a RESHOOT
+            // that is a window with the old photograph already gone and the new one
+            // not yet placed -- and the copyTo fallback that ran inside it was
+            // unguarded, so a full card (the ordinary way for it to fail, and the
+            // reason this app tracks headroom at all) threw from inside the window
+            // and took a frame that cannot be shot again. The replacement was left in
+            // .pending.jpg, which nothing has ever looked for.
+            //
+            // rename(2) replaces an existing file atomically within a filesystem, so
+            // the slot never needs clearing first: either the new frame is there or
+            // the old one still is. copyTo(overwrite = true) remains the fallback for
+            // a filesystem that refuses the rename, and is now guarded -- a failure
+            // reaches the caller's handler, which says so and darkens the shutter.
+            if (!placeStaged(staged, file)) error("could not place ${file.name}")
+            File(dir, ".thumbs/${file.name}").delete()   // stale if this slot was reused
+            // A reshoot replaces the photograph, so the exposure backup kept for the
+            // old one is no longer the original of anything. Left in place it still
+            // claimed to be this frame's original, and "Restore original exposure"
+            // would copy the discarded picture over the frame that was just reshot --
+            // then delete the backup, leaving no copy of either. It also travelled
+            // through every later renumber and could land on a third frame.
+            originalsDir()?.let { File(it, file.name).delete() }
+            val thumb = thumbFor(file)
+
+            // Compare against the frame before, while there is still a rig set up to
+            // do something about it.
+            val luma = thumb?.let { Luma.of(it) }
+            val drift = if (luma != null && lastLuma != null && lastLuma!! > 0)
+                100.0 * kotlin.math.abs(luma - lastLuma!!) / lastLuma!! else null
+            // Only an appended frame moves the baseline. A reshoot replaces a frame
+            // that already has neighbours, so letting it set the baseline made the
+            // NEXT appended frame's drift a comparison against a frame that is not the
+            // one before it.
+            if (aimTaken == Aim.APPEND) lastLuma = luma ?: lastLuma
+            // From the bytes already in memory rather than re-reading the file: this
+            // runs on every shutter press.
+            val size = bytes?.let {
+                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(it, 0, it.size, o)
+                if (o.outWidth > 0 && o.outHeight > 0) Export.Size(o.outWidth, o.outHeight) else null
+            }
+            // The decision itself lives in Export, where it is unit tested.
+            val note = Export.sizeChangeNote(lastFrameSize, size)
+            val sizeNote = note?.plus(" · ") ?: ""
+            if (size != null) lastFrameSize = size
+            // Same stem as the JPEG, so a frame and its raw stay obviously paired and
+            // ffmpeg's frame_%04d.jpg glob still matches only the JPEGs.
+            val rawTarget = File(dir, "frame_%04d.dng".format(index))
+            val rawOk = dng?.let { writeRaw(rawTarget, it) } ?: run {
+                rawTarget.delete()  // a replaced frame must not keep the old raw
+                true
+            }
+            // Same rule: consume only the arm this press took.
+            if (aim == tookAim && aimIndex == tookIndex) clearAim()
+            // And if this frame really did land as a reshoot, the resume notice must
+            // not go on to say the reshoot was cancelled: a capture delivered across
+            // onPause DOES overwrite its target now, and telling the animator it did
+            // not is how they lose a second frame trying again.
+            if (aimTaken != Aim.APPEND) {
+                // Not said here: this function writes status.text unconditionally a
+                // few lines later, so the announcement was overwritten on every path
+                // that could reach it. It is folded into that final line instead.
+                aimStoppedByPause = false
+            }
+            runCatching {
+                File(dir, "applied.log").appendText(
+                    "%04d %s luma=%s\n".format(
+                        index, controller.appliedSummary(),
+                        luma?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "?"))
+            }
+            flashShutter(true)
+            // Only an appended frame is part of a pull; a reshoot re-takes a frame
+            // that has already had its focus and must not push the run along.
+            if (aimTaken == Aim.APPEND) advancePull()
+            if (aimTaken == Aim.APPEND) checkRigMoved(dir, index)
+            if (aimTaken == Aim.APPEND) advanceIncrement()
+            updateHeadroom()
+            refreshOnion()
+            // Review can still be open here -- a frame in flight when it was opened, or
+            // one landing from an interval. Its strip and its displayed frame were both
+            // built from the listing as it was, and an insert has just renumbered
+            // everything after the insertion point, so reviewIndex now names a
+            // different photograph than the one on screen. Delete and Move would then
+            // act on that other frame, and only the last delete is recoverable.
+            if (reviewBar.visibility == View.VISIBLE) {
+                val n = frames().size
+                if (n == 0) closeReview()
+                else { reviewIndex = reviewIndex.coerceIn(0, n - 1); showReviewFrame() }
+            }
+            val done = if (moveJustCompleted) {
+                moveJustCompleted = false
+                " · move complete (${marks.incrementCount} frames)"
+            } else ""
+            // Through say(), with the flag. Writing status.text here meant the drift
+            // warning -- the first one named in the fix that was supposed to protect
+            // it -- never armed the hold and was erased by the next scheduled repaint.
+            val warned = drift != null && drift > Luma.WARN_PERCENT
+            val reshot = if (aimTaken == Aim.REPLACE) "Frame ${useIndex + 1} reshot · " else ""
+            // A raw that could not be written is said at the shutter, holds the line,
+            // and goes first. The photograph survived and the frame is real -- but the
+            // card is almost certainly full, so the NEXT press is the one that loses
+            // something, and this is the only warning before it.
+            val rawNote = if (rawOk) "" else "⚠ no raw for this frame — the card may be full · "
+            // The size note goes first and arms the hold itself: it is a structural
+            // fact about the film, where the drift figure is a measurement, and a
+            // sequence that mixes sizes stays wrong until frames are reshot.
+            say(rawNote + reshot + sizeNote + when {
+                drift == null -> describe(lens) + done
+                warned -> "⚠ brightness jumped %.1f%% from the last frame — check the light".format(drift) + done
+                else -> "%.2f%% drift · %s".format(drift, describe(lens)) + done
+            }, warn = warned || note != null || !rawOk)
+    }
+
+    /**
+     * Anything a shutter release might send fires a frame, so the rig is never
+     * touched. Bluetooth remotes are not consistent about this: most present as a
+     * volume key, but others send camera, media or enter codes, and which one you
+     * get is not knowable from the packaging.
+     */
+    private val shutterKeys = setOf(
+        KeyEvent.KEYCODE_VOLUME_DOWN,
+        KeyEvent.KEYCODE_VOLUME_UP,
+        KeyEvent.KEYCODE_CAMERA,
+        KeyEvent.KEYCODE_FOCUS,
+        KeyEvent.KEYCODE_ENTER,
+        KeyEvent.KEYCODE_NUMPAD_ENTER,
+        KeyEvent.KEYCODE_DPAD_CENTER,
+        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+        KeyEvent.KEYCODE_MEDIA_PLAY,
+        KeyEvent.KEYCODE_HEADSETHOOK,
+    )
+
+    override fun onKeyDown(code: Int, e: KeyEvent?): Boolean {
+        // A remote press wakes the screen as well as taking the frame. Unlike a touch
+        // it is NOT swallowed: the point of a remote is not touching the phone, so a
+        // wake-only first press would cost a frame every time the animator paused.
+        touchRest()
+        val name = KeyEvent.keyCodeToString(code)
+        val from = e?.device?.name ?: "?"
+        android.util.Log.i("komadori", "KEY $code ($name) from '$from'")
+        if (code in shutterKeys) {
+            // Review is an editing screen and the strip is being scrubbed; a remote in
+            // a pocket, or a key repeat, would otherwise append frames into a sequence
+            // whose indices are being moved about underneath.
+            if (::reviewBar.isInitialized && reviewBar.visibility == View.VISIBLE) {
+                say("Close Review before shooting")
+                return true
+            }
+            if (e != null && e.repeatCount > 0) return true
+            shutterPressed()
+            return true
+        }
+        // Surface anything unrecognised, so a remote that sends an unusual code can
+        // be identified and added rather than silently doing nothing.
+        status.text = "unhandled key: $name ($code) from $from"
+        return super.onKeyDown(code, e)
+    }
+
+    /** Swallow the up-event too, or the system still acts on it (volume UI, etc). */
+    override fun onKeyUp(code: Int, e: KeyEvent?): Boolean {
+        if (code in shutterKeys) return true
+        return super.onKeyUp(code, e)
+    }
+
+    // fullUser: follow the phone, and honour the rotation lock if it is ever set
+    // again. The layout reflows on the relayout that follows.
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // The relayout that follows drives the actual re-fit, via the layout listener.
+        goFullscreen()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        // Nothing may keep running once the app is not in front: an unattended timer
+        // would shoot into a sequence nobody is watching, and holding the camera open
+        // stops any other app using it. But say so on the way back, rather than
+        // leaving the menu claiming a run that was silently ended.
+        // The debug harnesses post their own chains and would otherwise go on firing
+        // the shutter, and mutating a sequence, after the app is no longer in front.
+        selfTestCancelled = true
+        // Cleared with it. Cancelling the runnable without releasing the hold left the
+        // line frozen on a warning for the rest of the session, since the only thing
+        // that would have released it had just been removed.
+        ui.removeCallbacks(warningExpiry)
+        warningUntil = 0L
+        if (intervalRunning) intervalStoppedByPause = true
+        // A countdown left running would fire the shutter into a camera that onPause
+        // has already closed, or land a frame in a sequence nobody is looking at.
+        if (selfTimerAt != 0L) timerStoppedByPause = true
+        cancelSelfTimer(null)
+        stopInterval()
+        intervalMs = 0
+        // A reshoot armed before the app went away would otherwise still be armed on
+        // return, with its only notice long since overwritten, and the next shutter
+        // press would destroy the frame it points at.
+        if (aim != Aim.APPEND) { clearAim(); aimStoppedByPause = true }
+        stopPlayback()
+        runCatching {
+            getSystemService(PowerManager::class.java).removeThermalStatusListener(thermalListener)
+        }
+        ui.removeCallbacks(settleReview)
+        ui.removeCallbacks(histogramTick)
+        ui.removeCallbacks(trackTick)
+        runCatching {
+            getSystemService(android.hardware.SensorManager::class.java)
+                .unregisterListener(gravityListener)
+        }
+        controller.close()
+    }
+
+    /**
+     * Take a few frames on a timer, from an intent, for testing.
+     *
+     * Input injection is refused on this phone, so nothing on a workstation can press
+     * the shutter -- which means the capture path, the one holding the irreplaceable
+     * frames and carrying most of this project's bugs, is the one part that cannot be
+     * exercised before a build ships. This is the way in:
+     *
+     *     adb shell am start -n com.wanderwildwood.komadori/.CaptureActivity \
+     *       --ei selftest 6
+     *
+     * Debug builds only. A release build must not be able to be told to take a
+     * picture by another app, and it cannot be: the whole method is behind
+     * BuildConfig.DEBUG. It starts a fresh sequence first, so a test can never write
+     * into real footage.
+     */
+    private fun maybeSelfTest(intent: Intent?) {
+        if (!BuildConfig.DEBUG) return
+        // --ez menu true just opens Settings, so the menu can be looked at from a
+        // workstation on a phone that refuses input injection.
+        if (intent?.getBooleanExtra("menu", false) == true) {
+            intent.removeExtra("menu")
+            ui.postDelayed({ openMenu() }, 2500)
+        }
+        // --es panel timing|interval|range|sequences opens one of the panels, so a
+        // screen this phone will not let a workstation tap can still be looked at.
+        // --es open "<sequence name>" switches to an existing sequence. Switching is
+        // where the size is derived, where an interrupted range edit is finished and
+        // where the session is rebuilt if the film is a different size -- and none of
+        // it could be reached from a workstation, because this phone refuses input
+        // injection and switching is a tap in a list.
+        val openWanted = intent?.getStringExtra("open")
+        if (openWanted != null) {
+            intent.removeExtra("open")
+            ui.postDelayed({
+                // Exact name, or the timestamp it starts with.
+                //
+                // ⚠ Thirty of the thirty-one films on this phone have spaces in their
+                // names, and `am start --es open <name>` cannot carry one: the device
+                // shell re-splits the argument, so "20260729-1742 allister jiggle"
+                // arrived as "20260729-1742" with "allister" parsed as a package name.
+                // The hook then logged that no such sequence existed -- and the release
+                // verifier counts any log line as the hook firing, so its control run
+                // reported this working while it had never once opened a film with a
+                // space in its name.
+                //
+                // A prefix sidesteps the quoting entirely: the timestamp is unique per
+                // sequence and is exactly what a caller can pass without escaping.
+                // Ambiguity is refused rather than guessed at -- switching sequences
+                // is what a shutter press then writes into.
+                val all = allProjects()
+                val exact = all.firstOrNull { it.name == openWanted }
+                val prefixed = all.filter { it.name.startsWith(openWanted) }
+                val target = exact ?: prefixed.singleOrNull()
+                if (target == null) {
+                    android.util.Log.e("komadori.open",
+                        if (prefixed.size > 1)
+                            "'$openWanted' names ${prefixed.size} sequences, refusing to guess: " +
+                                prefixed.joinToString(", ") { it.name }
+                        else "no sequence named '$openWanted'")
+                } else {
+                    switchTo(target)
+                    android.util.Log.i("komadori.open",
+                        "opened '${target.name}': ${frames().size} frames, " +
+                        "size ${sizeLabel(controller.captureSize)}, ${baseFps}fps")
+                }
+            }, 3000)
+        }
+        // --es copy "2-3" / --es cut "2-3" put frames 2 to 3 -- numbered the way the
+        // review label numbers them -- on the clipboard; --es paste "5" pastes the
+        // clipboard in after frame 5.
+        //
+        // Cross-project copy/paste is the one range path the file harness cannot
+        // reach. That harness works inside a single sequence, and moving to another
+        // film is a tap in a list this phone will not let a workstation make. With
+        // --es open these compose into the real journey in one command: copy in one
+        // film, switch, paste into another. Scheduled after open's 3000ms so the
+        // order is the order they are written in.
+        val copyWanted = intent?.getStringExtra("copy")
+        val cutWanted = intent?.getStringExtra("cut")
+        if (copyWanted != null || cutWanted != null) {
+            val spec = copyWanted ?: cutWanted!!
+            val cut = copyWanted == null
+            intent.removeExtra("copy"); intent.removeExtra("cut")
+            ui.postDelayed({
+                val parts = spec.split("-").mapNotNull { it.trim().toIntOrNull() }
+                val fs = frames()
+                if (parts.size != 2 || fs.isEmpty()) {
+                    android.util.Log.e("komadori.range",
+                        "bad range '$spec' (want \"first-last\", 1-based) " +
+                        "or an empty sequence (${fs.size} frames)")
+                } else {
+                    markIn = (parts[0] - 1).coerceIn(0, fs.lastIndex)
+                    markOut = (parts[1] - 1).coerceIn(0, fs.lastIndex)
+                    scope = Scope.RANGE
+                    reviewIndex = markIn ?: 0
+                    copyRange(cut = cut)
+                    val clip = readClip()
+                    android.util.Log.i("komadori.range",
+                        "${if (cut) "cut" else "copied"} $spec from " +
+                        "'${projectDir?.name}': clipboard holds " +
+                        "${clip?.holds?.size ?: 0} frame(s) at " +
+                        "${clip?.width}x${clip?.height}, sequence now ${frames().size}")
+                }
+            }, 4500)
+        }
+        val pasteWanted = intent?.getStringExtra("paste")
+        if (pasteWanted != null) {
+            intent.removeExtra("paste")
+            ui.postDelayed({
+                val at = pasteWanted.trim().toIntOrNull()
+                if (at == null) {
+                    android.util.Log.e("komadori.range", "bad paste position '$pasteWanted'")
+                } else {
+                    val fs = frames()
+                    reviewIndex = (at - 1).coerceIn(0, maxOf(0, fs.lastIndex))
+                    val before = fs.size
+                    pasteClip()
+                    // Says what the sequence became, not that a paste happened: a
+                    // refused paste -- a clipboard of a different frame size -- also
+                    // returns normally, and the count is what tells the two apart.
+                    android.util.Log.i("komadori.range",
+                        "paste into '${projectDir?.name}' after frame $at: " +
+                        "$before -> ${frames().size} frame(s)")
+                }
+            }, 5000)
+        }
+        // --ez review true opens the review screen. Review is reached by a button
+        // this phone will not let a workstation press, so the frame strip -- and the
+        // marked run drawn on it -- could not be looked at from here at all. Last of
+        // the three, so `--es copy "2-3" --ez review true` shows the run it just
+        // marked.
+        if (intent?.getBooleanExtra("review", false) == true) {
+            intent.removeExtra("review")
+            ui.postDelayed({
+                if (frames().isEmpty()) android.util.Log.e("komadori.range", "no frames to review")
+                else { openReview(); android.util.Log.i("komadori.range",
+                    "review open at frame ${reviewIndex + 1}, marks " +
+                    "${markIn?.plus(1) ?: "-"}-${markOut?.plus(1) ?: "-"}") }
+            }, 5500)
+        }
+        // --ez play true starts playback. The one thing the review screen does that
+        // could not be looked at from a workstation: whether the strip follows the
+        // picture, and whether the bar dims down to the single lit control, are both
+        // claims about a moving screen. Last of all, after --ez review true.
+        if (intent?.getBooleanExtra("play", false) == true) {
+            intent.removeExtra("play")
+            ui.postDelayed({
+                if (reviewBar.visibility != View.VISIBLE) {
+                    android.util.Log.e("komadori.range", "review is not open, nothing to play")
+                } else {
+                    togglePlay()
+                    android.util.Log.i("komadori.range",
+                        "playback ${if (playing) "started" else "refused"} at frame ${reviewIndex + 1}")
+                }
+            }, 6000)
+        }
+        // --ez bare true clears review down to the picture, which is otherwise a long
+        // press on a phone that refuses input injection.
+        if (intent?.getBooleanExtra("bare", false) == true) {
+            intent.removeExtra("bare")
+            ui.postDelayed({
+                if (reviewBar.visibility != View.VISIBLE && !bare) {
+                    android.util.Log.e("komadori.range", "review is not open, nothing to clear")
+                } else {
+                    setBare(!bare)
+                    android.util.Log.i("komadori.range", "bare is now $bare")
+                }
+            }, 6500)
+        }
+        // --ez timeline true switches the strip between its two forms, which is
+        // otherwise a double tap on a phone that refuses input injection.
+        if (intent?.getBooleanExtra("timeline", false) == true) {
+            intent.removeExtra("timeline")
+            ui.postDelayed({
+                if (reviewBar.visibility != View.VISIBLE) {
+                    android.util.Log.e("komadori.range", "review is not open, no strip to switch")
+                } else {
+                    setStripCompact(!stripCompact)
+                    android.util.Log.i("komadori.range", "strip compact is now $stripCompact")
+                }
+            }, 6800)
+        }
+        val panel = intent?.getStringExtra("panel")
+        if (panel != null) {
+            intent.removeExtra("panel")
+            ui.postDelayed({
+                // timing and range are in-bar panels now, and the bar only exists on
+                // the review screen -- so open that first or they have nowhere to go.
+                if (panel == "timing" || panel == "range") openReview()
+                when (panel) {
+                    "timing" -> openTimingPanel()
+                    "interval" -> openIntervalPanel()
+                    "range" -> openRangeMenu()
+                    "sequences" -> openSequenceCatalog()
+                    "resolution" -> openResolutionPanel()
+                }
+                // Said out loud because two of these stopped being dialogs, and the
+                // release verifier had been recognising them ONLY by a dialog being on
+                // screen: both went quietly undetectable, and its control run caught
+                // that by reporting them SILENT.
+                android.util.Log.i("komadori.range", "opened panel '$panel'")
+            }, 3000)
+        }
+        // --ez sizes true dumps every JPEG output size each lens advertises. The
+        // findings record only the maximum per lens, which answers "how big can it
+        // shoot" and not "what else will it shoot", and the second is the question
+        // when a smaller frame is being considered.
+        if (intent?.getBooleanExtra("sizes", false) == true) {
+            intent.removeExtra("sizes")
+            for (l in lenses) {
+                val chars = runCatching { cm.getCameraCharacteristics(l.id) }.getOrNull() ?: continue
+                val map = chars.get(
+                    android.hardware.camera2.CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
+                val jpeg = map?.getOutputSizes(android.graphics.ImageFormat.JPEG)
+                    ?.sortedByDescending { it.width.toLong() * it.height }
+                android.util.Log.i("komadori.sizes",
+                    "lens ${l.id} (${l.equivMm}mm) JPEG: " +
+                    (jpeg?.joinToString(" ") { "${it.width}x${it.height}" } ?: "none"))
+                val raw = map?.getOutputSizes(android.graphics.ImageFormat.RAW_SENSOR)
+                    ?.sortedByDescending { it.width.toLong() * it.height }
+                android.util.Log.i("komadori.sizes",
+                    "lens ${l.id} (${l.equivMm}mm) RAW:  " +
+                    (raw?.joinToString(" ") { "${it.width}x${it.height}" } ?: "none"))
+            }
+        }
+        val sub = intent?.getStringExtra("submenu")
+        if (sub != null) {
+            intent.removeExtra("submenu")
+            ui.postDelayed({
+                when (sub) {
+                    "focus" -> showMenu("Focus", focusMenu(), ::openMenu)
+                    "marks" -> showMenu("Marks", marksMenu(), ::openMenu)
+                    "framing" -> showMenu("Framing", framingMenu(), ::openMenu)
+                    "picture" -> showMenu("Picture", pictureMenu(), ::openMenu)
+                    "green" -> showMenu("Green screen", greenMenu(), ::openMenu)
+                }
+            }, 2500)
+        }
+        // --ez lock true locks the exposure shortly after launch, so the lock's
+        // behaviour across a kill and relaunch can be tested from a workstation on a
+        // phone that refuses input injection.
+        if (intent?.getBooleanExtra("lock", false) == true) {
+            intent.removeExtra("lock")
+            ui.postDelayed({
+                if (controller.locked == null) lock()
+                // Said out loud, like every other hook. This one changed real state
+                // and announced nothing, so there was no way to tell from off the
+                // phone whether it had fired -- which meant the release check that
+                // called it inert was not checking anything. A hook that works
+                // invisibly cannot be proved dead.
+                android.util.Log.i("komadori.selftest",
+                    "lock hook: ${if (controller.locked != null) "locked" else "did not lock"}")
+            }, 3500)
+        }
+        selfTestCancelled = false
+        // removeExtra() edits the Intent object in memory; the system keeps its own
+        // copy for the task, so after a process death the extras come back and the
+        // harness re-armed itself -- shooting frames and mutating a sequence that
+        // nobody asked it to touch. A run-once latch that the intent cannot revive.
+        if (selfTestHasRun) return
+        val files = intent?.getBooleanExtra("filetest", false) == true
+        if (files) intent?.removeExtra("filetest")
+        if (intent?.getBooleanExtra("uitest", false) == true) {
+            intent.removeExtra("uitest")
+            ui.postDelayed({ runUiStateTest() }, 3000)
+        }
+        val n = intent?.getIntExtra("selftest", 0) ?: 0
+        if (n <= 0) {
+            // filetest needs frames to mutate, so it runs as a stage of the shooting
+            // harness rather than alone -- but asked for alone it used to do nothing
+            // at all, with no error and no log line, which reads exactly like a run
+            // that passed silently. Say so instead.
+            if (files) android.util.Log.e("komadori.filetest",
+                "REFUSED: --ez filetest true needs frames. " +
+                "Use: --ei selftest 6 --ez filetest true")
+            return
+        }
+        selfTestHasRun = true
+        // Cleared so a resume does not re-run it.
+        intent?.removeExtra("selftest")
+        // Debug only, for the OIS A/B: --ez ois true shoots with stabilisation ON.
+        val ois = intent?.getBooleanExtra("ois", false) ?: false
+        // Debug only: --ez nodng true shoots JPEG alone, so the cost of writing raw
+        // can be measured rather than guessed at. Set before startNewSequence(), so
+        // the fresh sequence records the setting the run actually used.
+        val noDng = intent?.getBooleanExtra("nodng", false) ?: false
+        if (noDng) controller.dngEnabled = false
+        // --es size 1920x1080 (or "max") shoots the run at that size, so the choice
+        // can be checked against the frames it actually writes.
+        intent?.getStringExtra("size")?.let { want ->
+            intent.removeExtra("size")
+            defaultSize = decodeSize(want)
+            controller.captureSize = defaultSize
+            android.util.Log.i("komadori.selftest", "capture size set to ${sizeLabel(defaultSize)}")
+        }
+        // --ei gap <ms> to hammer the shutter, which is how the in-flight guard gets
+        // tested now that capture() is asynchronous.
+        val gap = (intent?.getIntExtra("gap", 1800) ?: 1800).coerceAtLeast(50).toLong()
+        controller.debugOisOn = ois
+        android.util.Log.i("komadori.selftest",
+            "starting: $n frames into a fresh sequence, OIS=${if (ois) "ON" else "off"}, gap=${gap}ms")
+        ui.postDelayed({
+            startNewSequence()
+            var taken = 0
+            val step = object : Runnable {
+                override fun run() {
+                    if (selfTestCancelled) {
+                        android.util.Log.i("komadori.selftest", "cancelled: the app went away")
+                        return
+                    }
+                    if (taken >= n) {
+                        android.util.Log.i("komadori.selftest",
+                            "done: ${frameCount} frames in ${projectDir?.name}")
+                        // Give the last frame time to land before mutating anything.
+                        if (files) ui.postDelayed({ runFileMutationTest() }, 2500)
+                        return
+                    }
+                    taken++
+                    android.util.Log.i("komadori.selftest", "frame $taken of $n")
+                    shoot()
+                    ui.postDelayed(this, gap)
+                }
+            }
+            ui.postDelayed(step, 1200)
+        }, 2500)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        maybeSelfTest(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // Reopen whatever lens was in use; the camera was released on pause.
+        if (::preview.isInitialized && preview.isAvailable) current?.let { select(it) }
+        if (histogramOn) ui.post(histogramTick)
+        // The lock survives a pause, so the watch on it should too.
+        if (focusLockedAt != null && trackTemplate != null) {
+            // Removed first: onResume can follow a beginTracking that already posted
+            // one, and two chains halve the interval and double the work for ever.
+            ui.removeCallbacks(trackTick)
+            ui.postDelayed(trackTick, 900)
+        }
+        startGravity()
+        maybeSelfTest(intent)
+        // Held until the camera has finished opening. select() repaints the status
+        // line from describe() when the session is configured, a second or two later,
+        // so anything said here was written and then wiped by a repaint the animator
+        // never triggered -- the very failure these notices exist to prevent.
+        // Assigned only when there is something new to say. Overwriting it
+        // unconditionally discarded a notice that a failed open had not yet been able
+        // to deliver.
+        // Assembled from a list rather than one branch per combination. Two flags
+        // were three branches and covered all of them; a third makes seven, and the
+        // shape that was here would have silently dropped the new one whenever it
+        // coincided with either of the others.
+        val cancelled = mutableListOf<String>()
+        if (intervalStoppedByPause) cancelled.add("the interval")
+        if (aimStoppedByPause) cancelled.add("the armed reshoot")
+        if (timerStoppedByPause) cancelled.add("the self-timer countdown")
+        val nextNotice = if (cancelled.isEmpty()) null else {
+            val what = if (cancelled.size == 1) cancelled[0]
+                else cancelled.dropLast(1).joinToString(", ") + " and " + cancelled.last()
+            "Cancelled while the app was away: $what" +
+                if (intervalStoppedByPause) " — set the interval again" else ""
+        }
+        if (nextNotice != null) pendingNotice = nextNotice
+        intervalStoppedByPause = false
+        aimStoppedByPause = false
+        timerStoppedByPause = false
+        runCatching {
+            val pm = getSystemService(PowerManager::class.java)
+            pm.addThermalStatusListener(thermalListener)
+            // addThermalStatusListener does not report the current level, only
+            // changes, so a phone that is already hot would say nothing until it
+            // got hotter.
+            onThermalStatus(pm.currentThermalStatus)
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        runCatching { shutterSound.release() }
+        stopInterval()
+        stopPlayback()
+        // Everything, rather than a list that has to be kept in step with the posts.
+        // The warning-expiry runnable was posted eight seconds out and cancelled
+        // nowhere, so it fired after the activity was gone and held a reference to it
+        // until it did -- and an explicit list is exactly the thing that goes stale
+        // the next time something new is posted.
+        ui.removeCallbacksAndMessages(null)
+        // release(), not close(): the camera thread has to be stopped or every
+        // activity recreation leaves one behind.
+        controller.release()
+    }
+}

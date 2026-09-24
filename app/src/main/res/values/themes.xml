@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- No action bar and a black ground: the preview is the workspace, and pale
+         letterbox bars beside a frame skew how you read its exposure. -->
+    <style name="Theme.Komadori" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">
+        <item name="android:windowBackground">@android:color/black</item>
+    </style>
+</resources>

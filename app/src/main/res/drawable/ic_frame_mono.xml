@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!--
+      Sized so the corners sit inside the 66dp safe circle: the body is 50x40
+      about the centre, putting a corner 32 units out against a safe radius of
+      33. At 60x48 the corners were at 38 and a round launcher mask cut them off.
+    -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M29,34 h50 v40 h-50 z
+                          M37,41 h34 v26 h-34 z
+                          M31,40 h4 v4 h-4 z
+                          M31,48 h4 v4 h-4 z
+                          M31,56 h4 v4 h-4 z
+                          M31,64 h4 v4 h-4 z
+                          M73,40 h4 v4 h-4 z
+                          M73,48 h4 v4 h-4 z
+                          M73,56 h4 v4 h-4 z
+                          M73,64 h4 v4 h-4 z" />
+</vector>
