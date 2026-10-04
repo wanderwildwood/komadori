@@ -4,5 +4,20 @@
          letterbox bars beside a frame skew how you read its exposure. -->
     <style name="Theme.Komadori" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">
         <item name="android:windowBackground">@android:color/black</item>
+
+        <!--
+          No splash screen.
+
+          Android 12 shows one whether or not an app asks, and the only lever is what it
+          draws, so it draws nothing: a transparent icon on black, the same ground the
+          viewfinder opens onto. A logo flashing up ahead of the camera is only a delay
+          between reaching for a shot and taking it.
+
+          These live in the base theme rather than under values-v31 because minSdk is
+          already 31.
+        -->
+        <item name="android:windowSplashScreenBackground">@android:color/black</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_nothing</item>
+        <item name="android:windowSplashScreenAnimationDuration">0</item>
     </style>
 </resources>
