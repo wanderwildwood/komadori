@@ -23,15 +23,15 @@ on one edge carries the lens picker, the shutter, Review, Settings, the frame co
 and Lock. The onion-skin weight is a vertical slider on the opposite edge, under a
 thumb. Everything else is one tap away in Settings.
 
-- **Lens picker**, labelled by computed 35mm equivalent rather than camera id
+- **Lens picker**, labeled by computed 35mm equivalent rather than camera id
 - **Exposure lock** by harvest-then-pin: run auto, lock it, read back what the sensor
   actually applied, then drive every later frame from those literal values with
   `CONTROL_MODE_OFF`. Asking for manual cold gives a guess; this gives the exposure
   the scene wanted
   Thirteen things are held, each checked against what the lens admits first: exposure,
-  ISO, focus, white-balance gains, the colour transform, six processing stages,
+  ISO, focus, white-balance gains, the color transform, six processing stages,
   tonemap, black level, post-raw sensitivity boost and antibanding. Optical and
-  electronic stabilisation are off in *every* request, locked or not — stabilisation
+  electronic stabilization are off in *every* request, locked or not — stabilization
   exists to hide a moving camera and this one is clamped down deliberately, though see
   below for what that is actually worth. Unlocking keeps the previous values so the
   exact exposure a shoot began with can be restored, rather than re-harvested into a
@@ -77,19 +77,19 @@ thumb. Everything else is one tap away in Settings.
   patches are matched independently between consecutive frames: agree on one offset and
   the camera moved, disagree and it was only the puppet
 - **Thermal warnings**, because a rostrum session holds a preview open for an hour and
-  the HAL changes behaviour behind a locked exposure once the phone throttles
+  the HAL changes behavior behind a locked exposure once the phone throttles
 - **Drawn marks with increment ticks** — an arc says where a puppet travels, the ticks
   say how far it goes each frame, and the one for the frame about to be shot is lit
 
 ## Review
 
-A filmstrip carousel dragged past a fixed centre marker, as SMS does it. Tap the
+A filmstrip carousel dragged past a fixed center marker, as SMS does it. Tap the
 picture for a 1:1 crop — the only reliable way to judge sharpness, since any
 fit-to-screen view of a 12-megapixel frame hides exactly the softness being looked
 for. Edit and Timing hold the actions.
 
 - Delete with **undo**, move, reshoot in place, insert mid-sequence
-- **Match exposure to neighbours** for a frame that came out wrong, adjusting the real
+- **Match exposure to neighbors** for a frame that came out wrong, adjusting the real
   frame rather than blending the two either side — a blend ghosts wherever the rig
   shifted and reads as a morph
 - **Frame ranges**: mark a run and copy, cut, paste or move it, within a sequence or
@@ -106,7 +106,7 @@ for. Edit and Timing hold the actions.
   than set once
 - Playback at the real timing, over the marked range when there is one
 
-**Sequences** is a catalogue rather than a list of names: each film shows its first
+**Sequences** is a catalog rather than a list of names: each film shows its first
 frame, its length and its rate, with the open one lit. A name says when a thing was
 shot and nothing about what it is.
 
@@ -124,7 +124,7 @@ there is room, and refuses rather than half-copying onto a full card.
       frame_0001.dng ...        only when DNG is on
       timing.txt                fps, dng, key, aspect, tolerances, the exposure lock,
                                 then one hold per frame
-      marks.txt                 drawn guides, in normalised frame coordinates
+      marks.txt                 drawn guides, in normalized frame coordinates
       applied.log               per frame: shutter, ISO, focus, warmth, lens, luma
       export.txt                ffmpeg concat list
       export-command.txt        the command to run on the desktop
@@ -192,8 +192,8 @@ a 4096-wide frame. The one larger jump across those thirty, 8 pixels with the pa
 agreeing, was the frame where the phone was picked up to work a menu — which is what set
 the camera-movement threshold at about 5 pixels.
 
-**Turning optical stabilisation off does not measurably steady this rig.** It is left off
-anyway, because stabilisation exists to correct a camera that is moving and this one is
+**Turning optical stabilization off does not measurably steady this rig.** It is left off
+anyway, because stabilization exists to correct a camera that is moving and this one is
 clamped down on purpose, and because it costs nothing. But the claim that OIS floats the
 lens between frames and quietly spoils a locked-off shot did not survive being measured:
 twenty frames on the same tripod and the same scene, ten with it on and ten with it off,
@@ -230,7 +230,7 @@ Both harnesses count the checks they make and assert the total, because a step t
 quietly stops running reports nothing and the verdict still reads ALL PASSED. That has
 happened. So has the subtler version: a check whose condition could no longer match
 anything, which the count does not catch because the check still runs. Assertions here
-are expected to be shown failing against the behaviour they forbid before they are
+are expected to be shown failing against the behavior they forbid before they are
 believed.
 
 See `docs/KNOWN-ISSUES.md`; run it after anything that touches frame files.
@@ -279,10 +279,10 @@ For updates without doing this by hand, add this repository to
 It will offer each new release as it appears. **The application id is settled** — updates
 install over what you have, keeping your settings and anything the app has stored.
 
-## Licence
+## License
 
 GPL-3.0-only. Copyright © wander wildwood. See `LICENSE`.
 
 The chroma key is derived from OBS Studio (GPL-2.0-or-later) and two details of the
-focus handling from Open Camera (GPL-3.0-or-later), so this licence is not optional and
+focus handling from Open Camera (GPL-3.0-or-later), so this license is not optional and
 cannot be loosened later.
