@@ -22,8 +22,8 @@ android {
         applicationId = "com.wanderwildwood.komadori"
         minSdk = 31
         targetSdk = 36
-        versionCode = 78
-        versionName = "0.26.30"
+        versionCode = 79
+        versionName = "0.26.31"
     }
 
     val realSigningConfig = if (rootProject.file("signing/signing.keystore").exists()) {
