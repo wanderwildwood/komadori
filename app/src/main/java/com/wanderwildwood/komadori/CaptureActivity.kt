@@ -561,7 +561,21 @@ class CaptureActivity : Activity() {
         // held. What must be corrected is the difference between the two, or the
         // preview comes out rotated no matter which way the device is turned.
         val rotate = bufferRotationDegrees()
-        val swapped = rotate == 90 || rotate == 270
+        // Which way round the picture is once it is upright on screen -- a question
+        // about the SENSOR, not about how far the view turns it. The view's buffer
+        // arrives already turned to the phone's natural orientation, so turning it by
+        // the display rotation puts it upright, but its shape on screen is the shape of
+        // the upright photograph: landscape when the phone is on its side, portrait
+        // when it is held up. This used to swap on `rotate` alone, which is exactly
+        // backwards for a sensor mounted at 90: a 4:3 picture was laid out 3:4 and
+        // stretched to fit, tall in landscape and wide in portrait. The onion skin and
+        // the guides take their box from here, so they were stretched the same way and
+        // agreed with the stretched preview -- and with each other -- while none of
+        // them agreed with the photograph. Measured on the emulator against the JPEG
+        // it took: x1.78 in landscape before, x1.00 after.
+        val upright = ((current?.sensorOrientation ?: 90) - displayRotationDegrees() +
+            rotationNudge + 360) % 360
+        val swapped = upright == 90 || upright == 270
         val bw = if (swapped) bufferSize.height.toFloat() else bufferSize.width.toFloat()
         val bh = if (swapped) bufferSize.width.toFloat() else bufferSize.height.toFloat()
 
@@ -3407,6 +3421,9 @@ class CaptureActivity : Activity() {
         // Hard against the edge: a margin here left a black gutter down the side of
         // the picture.
         root.addView(strip, FrameLayout.LayoutParams(dp(110), -1, Gravity.END))
+        strip.addOnLayoutChangeListener { _, _, t, _, b, _, ot, _, ob ->
+            if (b - t != ob - ot) strip.post { fitStrip() }
+        }
 
         // Onion weight on the opposite edge, vertical, where a thumb rests.
         val onionSlider = SeekBar(this).apply {
@@ -3559,9 +3576,7 @@ class CaptureActivity : Activity() {
             setOnClickListener { toggleMarking() }
         }
         playButton = button("Play") { togglePlay() }
-        val reviewControls = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        val reviewControls = FlowRow(this).apply {
             // Hold either one to go all the way. Stop Motion Studio floats skip-to-first
             // and skip-to-last over the picture when you tap it, but that tap is already
             // spent here on pixel peek -- which is worth more on a camera shooting
@@ -3578,7 +3593,8 @@ class CaptureActivity : Activity() {
             addView(button("Close") { closeReview() }.also { dimWhilePlaying.add(it) })
         }
         dimWhilePlaying.add(reviewLabel)
-        reviewControlsHost = scrollable(reviewControls)
+        // Wraps rather than scrolls: see [FlowRow].
+        reviewControlsHost = reviewControls
         // Where a panel opens instead of over the film.
         //
         // Every panel reachable from review used to be an AlertDialog, which covers
@@ -4086,6 +4102,59 @@ class CaptureActivity : Activity() {
 
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    /** The strip's children as built: height, top and bottom margin, in pixels. */
+    private var stripBase: List<IntArray>? = null
+
+    /**
+     * Shrink the capture strip until every control on it is on the screen.
+     *
+     * Built for a tall phone, the strip needs about 440dp. A phone on its side has
+     * 360 to 410, and the Kompakt 360, so Undo shot -- last in the column -- was
+     * simply below the edge of the screen. Everything is scaled by the same factor,
+     * so the column keeps its proportions; nothing changes where it already fits.
+     */
+    private fun fitStrip() {
+        val avail = strip.height - strip.paddingTop - strip.paddingBottom
+        if (avail <= 0) return
+        val base = stripBase ?: List(strip.childCount) { i ->
+            val c = strip.getChildAt(i)
+            val lp = c.layoutParams as LinearLayout.LayoutParams
+            intArrayOf(lp.height, lp.topMargin, lp.bottomMargin, lp.width,
+                c.paddingTop, c.paddingBottom)
+        }.also { stripBase = it }
+        var need = 0
+        for (i in 0 until strip.childCount) {
+            val c = strip.getChildAt(i)
+            if (c.visibility == View.GONE) continue
+            val h = base[i][0].takeIf { it >= 0 } ?: c.measuredHeight
+            need += h + base[i][1] + base[i][2]
+        }
+        if (need <= 0) return
+        // Not below 0.6: past that a button is smaller than a fingertip, and a screen
+        // that short is better served by the controls running off than by all of
+        // them being too small to press.
+        val f = (avail.toFloat() / need).coerceIn(0.6f, 1f)
+        for (i in 0 until strip.childCount) {
+            val c = strip.getChildAt(i)
+            val lp = c.layoutParams as LinearLayout.LayoutParams
+            val b = base[i]
+            if (b[0] >= 0) lp.height = (b[0] * f).toInt()
+            // The shutter is a circle, so it shrinks both ways.
+            if (c === shutter && b[3] >= 0) lp.width = (b[3] * f).toInt()
+            lp.topMargin = (b[1] * f).toInt()
+            lp.bottomMargin = (b[2] * f).toInt()
+            // A button's own vertical padding is what clips its label when it gets
+            // shorter, so it gives way first.
+            if (c is Button) {
+                c.minHeight = 0; c.minimumHeight = 0
+                c.setPadding(c.paddingLeft, (b[4] * f * f).toInt(), c.paddingRight, (b[5] * f * f).toInt())
+            }
+            c.layoutParams = lp
+        }
+        if (BuildConfig.DEBUG) android.util.Log.i("komadori.layout",
+            "strip: ${avail}px free, ${need}px wanted -> x${"%.2f".format(f)}")
+    }
 
     /** Step to the next lens, wrapping. One control instead of one button per lens. */
     private fun cycleLens() {
@@ -7746,32 +7815,16 @@ class CaptureActivity : Activity() {
 
         // The tag describes how the stored pixels must be turned, so a quarter turn
         // swaps what the upright dimensions are.
-        val quarterTurned = orientation == android.media.ExifInterface.ORIENTATION_ROTATE_90 ||
-            orientation == android.media.ExifInterface.ORIENTATION_ROTATE_270 ||
-            orientation == android.media.ExifInterface.ORIENTATION_TRANSPOSE ||
-            orientation == android.media.ExifInterface.ORIENTATION_TRANSVERSE
-        val uprightW = if (quarterTurned) bounds.outHeight else bounds.outWidth
-        val uprightH = if (quarterTurned) bounds.outWidth else bounds.outHeight
+        val (uprightW, uprightH) = Upright.uprightSize(bounds.outWidth, bounds.outHeight, orientation)
 
-        val needsTurn = orientation != android.media.ExifInterface.ORIENTATION_NORMAL &&
-            orientation != android.media.ExifInterface.ORIENTATION_UNDEFINED
+        val needsTurn = Upright.turnFor(orientation) != null
         val needsResize = target != null && (uprightW != target.width || uprightH != target.height)
         if (!needsTurn && !needsResize) return bytes
 
         val src = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
         val turned = if (!needsTurn) src else {
-            val m = Matrix()
-            when (orientation) {
-                android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> m.setScale(-1f, 1f)
-                android.media.ExifInterface.ORIENTATION_ROTATE_180 -> m.setRotate(180f)
-                android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL -> m.setScale(1f, -1f)
-                android.media.ExifInterface.ORIENTATION_TRANSPOSE -> { m.setRotate(90f); m.postScale(-1f, 1f) }
-                android.media.ExifInterface.ORIENTATION_ROTATE_90 -> m.setRotate(90f)
-                android.media.ExifInterface.ORIENTATION_TRANSVERSE -> { m.setRotate(270f); m.postScale(-1f, 1f) }
-                android.media.ExifInterface.ORIENTATION_ROTATE_270 -> m.setRotate(270f)
-                else -> {}
-            }
-            android.graphics.Bitmap.createBitmap(src, 0, 0, src.width, src.height, m, true)
+            android.graphics.Bitmap.createBitmap(
+                src, 0, 0, src.width, src.height, Upright.matrixFor(orientation), true)
                 .also { if (it !== src) src.recycle() }
         }
 
@@ -9082,22 +9135,39 @@ class CaptureActivity : Activity() {
         // advanced a running focus pull and burned an increment step.
         val tookAim = aim
         val tookIndex = aimIndex
-        controller.capture { bytes, dng ->
-            // Everything below touches the frame files and the holds list, which the
-            // review actions also touch. Hop to the UI thread so there is exactly one
-            // thread mutating a sequence, and wrap it so a throw here cannot kill the
-            // process from a camera callback mid-shoot.
-            runOnUiThread {
-                runCatching { onFrameCaptured(lens, bytes, dng, tookAim, tookIndex) }
-                    .onFailure {
-                        android.util.Log.e("komadori", "capture handling failed", it)
-                        status.text = "Could not save that frame: ${it.javaClass.simpleName}"
-                        flashShutter(false)
-                    }
+        controller.capture { shot, dng ->
+            // Turned upright first, on a worker of its own, so a re-encode neither
+            // holds the camera thread nor the screen. One thread, so frames still land
+            // in the order they were shot. See [Upright] for why this happens here and
+            // not wherever a frame is decoded.
+            uprightWorker.execute {
+                val bytes = shot?.let { b ->
+                    runCatching { Upright.jpeg(b) }
+                        .onFailure { android.util.Log.e("komadori", "could not turn the frame upright", it) }
+                        .getOrDefault(b)
+                }
+                if (BuildConfig.DEBUG && shot != null) android.util.Log.i("komadori.orient",
+                    "delivered EXIF orientation ${Upright.orientationOf(shot)}" +
+                        (if (bytes !== shot) ", turned upright" else ", kept as delivered"))
+                // Everything below touches the frame files and the holds list, which the
+                // review actions also touch. Hop to the UI thread so there is exactly one
+                // thread mutating a sequence, and wrap it so a throw here cannot kill the
+                // process from a camera callback mid-shoot.
+                runOnUiThread {
+                    runCatching { onFrameCaptured(lens, bytes, dng, tookAim, tookIndex) }
+                        .onFailure {
+                            android.util.Log.e("komadori", "capture handling failed", it)
+                            status.text = "Could not save that frame: ${it.javaClass.simpleName}"
+                            flashShutter(false)
+                        }
+                }
             }
         }
         return true
     }
+
+    /** Turns delivered frames upright, one at a time and in order. */
+    private val uprightWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     private fun onFrameCaptured(
         lens: Lens, bytes: ByteArray?, dng: ByteArray?,
@@ -9790,6 +9860,8 @@ class CaptureActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        // Queued frames still finish: shutdown lets them run and only refuses new ones.
+        uprightWorker.shutdown()
         runCatching { shutterSound.release() }
         stopInterval()
         stopPlayback()
