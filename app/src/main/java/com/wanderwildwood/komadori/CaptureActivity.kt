@@ -62,6 +62,9 @@ class CaptureActivity : Activity() {
     private lateinit var strip: LinearLayout
     private lateinit var lensRow: LensRow
     private lateinit var bar: ViewfinderBar
+    private lateinit var onionBox: FrameLayout
+    private lateinit var onionSliderView: SeekBar
+    private lateinit var onionWord: TextView
     private lateinit var firstRun: FirstRun
     private lateinit var shutter: View
     private lateinit var counter: TextView
@@ -3439,22 +3442,26 @@ class CaptureActivity : Activity() {
         // the badge in the top corner of the screen, a long way from the control it
         // belongs to. Anchored here it sits at the head of the slider wherever that
         // ends up.
-        root.addView(FrameLayout(this).apply {
-            addView(onionSlider, FrameLayout.LayoutParams(dp(280), dp(40), Gravity.CENTER))
-            addView(TextView(this@CaptureActivity).apply {
-                text = getString(R.string.bar_onion); textSize = 10f
-                setTextColor(Color.argb(210, 255, 255, 255))
-                setShadowLayer(4f, 0f, 1f, Color.BLACK)
-                gravity = Gravity.CENTER
-                translationY = dp(150).toFloat()
-            }, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+        // Sized and placed by fitBar from ViewfinderLayout, so the word "Onion" and the
+        // slider never run into the status line on a short screen.
+        onionSliderView = onionSlider
+        onionWord = TextView(this@CaptureActivity).apply {
+            text = getString(R.string.bar_onion); textSize = 10f
+            setTextColor(Color.argb(210, 255, 255, 255))
+            setShadowLayer(4f, 0f, 1f, Color.BLACK)
+            gravity = Gravity.CENTER
+        }
+        onionBox = FrameLayout(this).apply {
+            addView(onionSlider, FrameLayout.LayoutParams(dp(280), dp(40), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+            addView(onionWord, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
             addView(onionBadge, FrameLayout.LayoutParams(dp(38), dp(38),
                 Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
                     // Clear of the storage line, which runs along the top edge and
                     // which the badge sat on top of at dp(0).
-                    topMargin = dp(22)
+                    topMargin = dp(4)
                 })
-        }, FrameLayout.LayoutParams(dp(55), dp(360), Gravity.START or Gravity.CENTER_VERTICAL))
+        }
+        root.addView(onionBox, FrameLayout.LayoutParams(dp(55), dp(360), Gravity.START or Gravity.TOP))
         paintOnionBadge()
 
         // Status and the manual sliders sit over the picture, out of the way until wanted.
@@ -4118,6 +4125,17 @@ class CaptureActivity : Activity() {
         bar.layoutFor(land, f)
         val barW = if (land) lp.width else 0
         lensRow.fit(f, host.width - dp(14) - dp(8) - barW)
+        val lay = ViewfinderLayout.compute(host.width / d, host.height / d, lenses.size > 1)
+        val ob = onionBox.layoutParams as FrameLayout.LayoutParams
+        ob.topMargin = dp(lay.onionColumn.t.toInt()); ob.height = dp(lay.onionColumn.let { (it.b - it.t).toInt() })
+        onionBox.layoutParams = ob
+        val sl = onionSliderView.layoutParams as FrameLayout.LayoutParams
+        sl.width = dp(lay.onionSliderLen.toInt())
+        // The slider is drawn rotated about its own centre, so it is parked with its
+        // centre in the middle of the stretch the column reserves for it.
+        sl.topMargin = dp((ViewfinderLayout.ONION_HEAD + lay.onionSliderLen / 2f - 20f).toInt())
+        onionSliderView.layoutParams = sl
+        onionWord.visibility = if (lay.onionWordShown) View.VISIBLE else View.GONE
         if (BuildConfig.DEBUG) android.util.Log.i("komadori.layout",
             "bar: ${host.width}x${host.height}px land=$land -> x${"%.2f".format(f)}")
         bar.post { applyBarInsets() }
@@ -4143,7 +4161,9 @@ class CaptureActivity : Activity() {
         (manualPanel.layoutParams as FrameLayout.LayoutParams).let {
             if (it.set(0, bottomClear)) manualPanel.layoutParams = it
         }
-        firstRun.place(land, bar.width, bar.height, bar.shutterTarget, bar.thumbTarget, bar.settingsTarget)
+        val d = resources.displayMetrics.density
+        firstRun.place(ViewfinderLayout.compute(host.width / d, host.height / d, lenses.size > 1),
+            bar.shutterTarget, bar.thumbTarget, bar.settingsTarget)
     }
 
     /** Step to the next lens, wrapping. One control instead of one button per lens. */
@@ -6056,6 +6076,9 @@ class CaptureActivity : Activity() {
         reviewBar.visibility = View.VISIBLE
         strip.visibility = View.GONE
         status.visibility = View.GONE
+        lensRow.visibility = View.GONE
+        onionWord.visibility = View.GONE
+        firstRun.hideForReview(true)
         showReviewFrame()
         // Said only now. say() routes to the review label once the bar is up; before
         // that it wrote to the status line, which this same function then hides and
@@ -6078,6 +6101,9 @@ class CaptureActivity : Activity() {
         reviewBar.visibility = View.GONE
         strip.visibility = View.VISIBLE
         status.visibility = View.VISIBLE
+        lensRow.visibility = View.VISIBLE
+        fitBar()
+        firstRun.hideForReview(false)
         current?.let { status.text = describe(it) }
         // Back on the capture screen, so the clock starts again.
         touchRest()
@@ -8680,6 +8706,7 @@ class CaptureActivity : Activity() {
         if (lenses.isEmpty()) { status.text = "No rear lens available."; return }
 
         lensRow.pill.setLenses(lenses) { select(it) }
+        fitBar()
 
         preview.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {

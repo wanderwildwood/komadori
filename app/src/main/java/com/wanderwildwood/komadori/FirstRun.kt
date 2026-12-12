@@ -60,9 +60,7 @@ class FirstRun(
     }
 
     init {
-        host.addView(card, FrameLayout.LayoutParams(ctx.dpPx(300f), -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-            topMargin = ctx.dpPx(96f)
-        })
+        host.addView(card, FrameLayout.LayoutParams(ctx.dpPx(300f), -2, Gravity.TOP or Gravity.START))
         for (res in listOf(R.string.first_1, R.string.first_2, R.string.first_3)) {
             panel.addView(TextView(ctx).apply {
                 text = ctx.getString(res); textSize = 14f
@@ -86,7 +84,7 @@ class FirstRun(
     fun sync(frameCount: Int) {
         frames = frameCount
         if (frameCount > 0 && d1Showing) dismiss()
-        card.visibility = if (frameCount == 0 && !d1Showing) View.VISIBLE else View.GONE
+        card.visibility = if (frameCount == 0 && !d1Showing && !inReview) View.VISIBLE else View.GONE
     }
 
     private fun dismiss() {
@@ -96,23 +94,41 @@ class FirstRun(
         sync(frames)
     }
 
+    private var inReview = false
+
+    /** Review covers the picture; neither piece of help belongs over it. */
+    fun hideForReview(on: Boolean) {
+        inReview = on
+        overlay.visibility = if (d1Showing && !on) View.VISIBLE else View.GONE
+        sync(frames)
+    }
+
     /**
-     * Put the callouts next to the bar. [barW] and [barH] are the bar's size in
-     * pixels; targets are in shutter, thumbnail, Settings order.
+     * Put the callouts where [lay] (ViewfinderLayout, dp) says: clear of the onion
+     * column, the lens row and the status line. Targets are shutter, thumbnail, Settings.
      */
-    fun place(landscape: Boolean, barW: Int, barH: Int, shutter: View, thumb: View, settings: View) {
-        val hostW = host.width
+    fun place(lay: ViewfinderLayout.Result, shutter: View, thumb: View, settings: View) {
+        val hostH = host.height / ctx.resources.displayMetrics.density
         val lp = panel.layoutParams as FrameLayout.LayoutParams
-        if (landscape) {
-            lp.gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            lp.width = minOf(ctx.dpPx(260f), hostW - barW - ctx.dpPx(80f))
-            lp.rightMargin = barW + ctx.dpPx(12f); lp.bottomMargin = 0
+        lp.gravity = Gravity.TOP or Gravity.START
+        lp.width = ctx.dpPx(lay.d1.r - lay.d1.l)
+        lp.leftMargin = ctx.dpPx(lay.d1.l)
+        // Anchored by its bottom edge in portrait so a short block still ends above
+        // the status line; centred in landscape.
+        if (lay.landscape) {
+            lp.gravity = Gravity.TOP or Gravity.START
+            lp.topMargin = ctx.dpPx(lay.d1.t)
         } else {
-            lp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-            lp.width = minOf(ctx.dpPx(340f), hostW - ctx.dpPx(24f))
-            lp.rightMargin = 0; lp.bottomMargin = barH + ctx.dpPx(12f)
+            lp.gravity = Gravity.BOTTOM or Gravity.START
+            lp.topMargin = 0
+            lp.bottomMargin = ctx.dpPx(hostH - lay.d1.b)
         }
         panel.layoutParams = lp
+        val cl = card.layoutParams as FrameLayout.LayoutParams
+        cl.gravity = Gravity.TOP or Gravity.START
+        cl.width = ctx.dpPx(lay.d2.r - lay.d2.l)
+        cl.leftMargin = ctx.dpPx(lay.d2.l); cl.topMargin = ctx.dpPx(lay.d2.t)
+        card.layoutParams = cl
         val h = IntArray(2); host.getLocationInWindow(h)
         listOf(shutter, thumb, settings).forEachIndexed { i, v ->
             val p = IntArray(2); v.getLocationInWindow(p)
@@ -123,6 +139,5 @@ class FirstRun(
                 blp.leftMargin = l; blp.topMargin = t; badges[i].layoutParams = blp
             }
         }
-        // Badges 1..3 in the callout order: shutter, thumbnail, Settings.
     }
 }
