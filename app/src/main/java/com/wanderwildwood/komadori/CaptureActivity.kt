@@ -8390,7 +8390,7 @@ class CaptureActivity : Activity() {
         // confusing rather than saying the film moved.
         if (blockedByWork("rename it")) return
         val input = android.widget.EditText(this).apply {
-            setText(dir.name.substringAfter("-", "").substringAfter("-", ""))
+            setText(Projects.givenName(dir.name))
             hint = "name"
         }
         AlertDialog.Builder(this)

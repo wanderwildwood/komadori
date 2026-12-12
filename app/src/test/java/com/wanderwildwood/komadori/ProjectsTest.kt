@@ -374,4 +374,26 @@ class SequenceStateTest {
         assertEquals(null, Projects.sizeToAdopt(wasEmpty = true, current = hd, first = hd))
         assertEquals(null, Projects.sizeToAdopt(wasEmpty = true, current = full, first = null))
     }
+
+    // ---------------------------------------------------------- the given name
+
+    @Test
+    fun `a named film opens the rename box with its name`() {
+        assertEquals("tove", Projects.givenName("20260830-2020 tove"))
+        assertEquals("tove at Rare Bird", Projects.givenName("20260830-2020 tove at Rare Bird"))
+        assertEquals("tove-3 copy", Projects.givenName("20260830-2020 tove-3 copy"))
+        assertEquals("tove copy-2", Projects.givenName("20260830-2020 tove copy-2"))
+    }
+
+    @Test
+    fun `an unnamed film opens the rename box empty`() {
+        assertEquals("", Projects.givenName("20260830-2020"))
+        assertEquals("", Projects.givenName("20260830-2020-2"))
+        assertEquals("copy", Projects.givenName("20260830-2020 copy"))
+    }
+
+    @Test
+    fun `a name without a stamp is offered whole`() {
+        assertEquals("imported film", Projects.givenName("imported film"))
+    }
 }

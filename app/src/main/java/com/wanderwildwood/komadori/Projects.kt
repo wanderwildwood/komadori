@@ -172,6 +172,18 @@ object Projects {
     fun sizeToAdopt(wasEmpty: Boolean, current: Export.Size?, first: Export.Size?): Export.Size? =
         if (!wasEmpty || first == null || first == current) null else first
 
+    private val STAMP_RE = Regex("""^\d{8}-\d{4}(-\d+)?""")
+
+    /**
+     * The part of a sequence's directory name the animator gave it, for the rename
+     * box: everything after the yyyyMMdd-HHmm stamp and any same-minute "-2" that
+     * freeDir added. The box used to take what followed the SECOND dash, and a
+     * renamed film has only one -- "20260830-2020 tove" -- so it opened empty for
+     * every film that already had a name.
+     */
+    fun givenName(dirName: String): String =
+        STAMP_RE.find(dirName)?.let { dirName.substring(it.range.last + 1) }?.trim() ?: dirName.trim()
+
     fun freeDir(root: File, stamp: String): File {
         var d = File(root, stamp)
         var n = 2
