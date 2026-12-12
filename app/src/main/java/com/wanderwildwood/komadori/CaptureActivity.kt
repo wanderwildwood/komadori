@@ -6954,17 +6954,17 @@ class CaptureActivity : Activity() {
         // As the shutter's insert does, through Reorder: a card that could not be put
         // in leaves the film exactly as it was, and one that could lands with its hold
         // and its card data in the same order as the pictures.
-        if (insertFrame(dir, staged, null, at, hold, FrameMeta(card = card)) == null) {
-            runCatching { staged.delete() }
-            say(getString(R.string.card_not_placed, target.name), true)
-        } else {
-            say(getString(R.string.card_added, at))
-        }
+        val placed = insertFrame(dir, staged, null, at, hold, FrameMeta(card = card)) != null
+        if (!placed) runCatching { staged.delete() }
         frameCount = frames().size
         reviewIndex = at.coerceIn(0, maxOf(0, frameCount - 1))
         clearOnionCache()
         if (reviewBar.visibility == View.VISIBLE) showReviewFrame()
         refreshOnion()
+        // Said last: showReviewFrame rewrites the review label, so a notice said before
+        // it was overwritten before it could be read.
+        if (placed) say(getString(R.string.card_added, at))
+        else say(getString(R.string.card_not_placed, target.name), true)
     }
 
     // ------------------------------------------------------- review & playback
