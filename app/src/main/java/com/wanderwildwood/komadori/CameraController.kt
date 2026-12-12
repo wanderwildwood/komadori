@@ -772,6 +772,9 @@ class CameraController(private val cm: CameraManager) {
             // openCamera documents SecurityException and IllegalArgumentException, and
             // throws UnsupportedOperationException on some devices for a physical id.
             onReady(false, "${e.javaClass.simpleName}: ${e.message}")
+            // Both readers were made for this open and nothing else closes them. On
+            // the last route they stayed open until the next open or close.
+            if (seq == openSeq) closeNow()
         }
     }
 
@@ -849,6 +852,11 @@ class CameraController(private val cm: CameraManager) {
                 }))
         } catch (e: Exception) {
             onReady(false, "${e.javaClass.simpleName}: ${e.message}")
+            // The device is open and installed, and the readers with it. A session
+            // refused outright (setPhysicalCameraId naming a sensor the logical camera
+            // will not stream is the likely one) left the camera held on the last
+            // route, so the next open of any lens found it in use.
+            if (seq == openSeq) closeNow()
         }
     }
 
