@@ -2357,7 +2357,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 187
+        val EXPECTED_CHECKS = 189
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -2721,6 +2721,21 @@ class CaptureActivity : Activity() {
             }
             check("row: no button is clipped or off the screen", clipped.isEmpty(),
                 clipped.joinToString(",") { it.text })
+            // Where the bar is: under the picture upright, beside it on a screen on
+            // its side, where a bar along the bottom hid most of the frame.
+            val screen = reviewDock.parent as View
+            val wide = screen.width > screen.height
+            check("arrange: the bar is beside the picture on a wide screen, under it on a tall one",
+                reviewSide == wide && reviewUi.arrangement?.side == wide &&
+                    (if (wide) reviewDock.width <= screen.width / 2 && reviewDock.height == screen.height
+                     else reviewDock.width == screen.width),
+                "side $reviewSide on ${screen.width}x${screen.height}, bar ${reviewDock.width}x${reviewDock.height}")
+            check("arrange: beside the picture, the bar covers none of it and the corner labels keep clear",
+                !wide || (reviewImage.right <= reviewDock.left && reviewUi.summary.right <= reviewDock.left &&
+                    reviewUi.close.right < reviewUi.summary.left && reviewCaption.right <= reviewDock.left &&
+                    reviewBar.bottom <= screen.height),
+                "picture to ${reviewImage.right}, bar from ${reviewDock.left}, " +
+                    "length ${reviewUi.summary.left}..${reviewUi.summary.right}, bar to ${reviewBar.bottom}")
             check("chrome: Close and the film's length are over the picture",
                 reviewUi.close.isShown && reviewUi.summary.isShown &&
                     reviewUi.summary.text.contains("fps"), reviewUi.summary.text.toString())
@@ -3858,7 +3873,7 @@ class CaptureActivity : Activity() {
             if (r - l != or_ - ol || b - t != ob - ot) bar.post { applyBarInsets() }
         }
         root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
-            if (r - l != or_ - ol || b - t != ob - ot) root.post { fitBar() }
+            if (r - l != or_ - ol || b - t != ob - ot) root.post { fitBar(); arrangeReview() }
         }
 
         // The lens picker -- every lens visible, one tap to choose -- and Lock beside it.
@@ -4248,21 +4263,26 @@ class CaptureActivity : Activity() {
             //
             // "Timing" sits at the end of that line as a link of its own, at a fixed
             // place: whatever the line is saying, the way into Timing is still there.
-            addView(LinearLayout(this@CaptureActivity).apply {
+            reviewLabelLine = LinearLayout(this@CaptureActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 addView(reviewLabel, LinearLayout.LayoutParams(0, -2, 1f))
                 addView(reviewUi.timing, LinearLayout.LayoutParams(-2, -1))
-            })
+            }
+            addView(reviewLabelLine)
             addView(reviewControlsHost)
             addView(reviewPanel)
-            // Fitted to the bar's own width whenever that changes (a rotation), by
-            // ReviewLayout's rule: one line on a wide screen, two on a narrow one.
+            // The bar's own width changes when the screen turns, or when the bar moves
+            // between the bottom and the side (arrangeReview). The strip's padding is
+            // half the bar's width, so it is laid out again once the new width is real.
             addOnLayoutChangeListener { v, l, _, r, _, ol, _, or_, _ ->
                 if (r - l != or_ - ol) {
                     // A drag measured against the old width has nowhere true to land.
                     stripDrag.cancel(null)
-                    v.post { fitReviewControls() }
+                    v.post {
+                        arrangeReview()
+                        if (reviewBar.visibility == View.VISIBLE) showReviewFrame()
+                    }
                 }
             }
         }
@@ -4278,11 +4298,20 @@ class CaptureActivity : Activity() {
             addView(reviewUi.undoBar, FrameLayout.LayoutParams(-1, -2))
             addView(stripDrag.banner, FrameLayout.LayoutParams(-1, -2))
         }
-        root.addView(LinearLayout(this).apply {
+        // Under the picture when the bar is a column beside it: the status line as a
+        // caption, with the undo bar and a drag's banner above it. Empty and gone
+        // while the bar is along the bottom, where those sit in and on the bar.
+        reviewCaption = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        root.addView(reviewCaption, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM or Gravity.START))
+        reviewDock = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(reviewFloat, LinearLayout.LayoutParams(-1, -2))
             addView(reviewBar, LinearLayout.LayoutParams(-1, -2))
-        }, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        }
+        root.addView(reviewDock, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         // Last, so it is drawn over the bar and the picture alike: the lifted
         // thumbnail has to be able to leave the strip to reach the delete zone.
         root.addView(stripDrag.lifted, FrameLayout.LayoutParams(dp(120), dp(90), Gravity.TOP or Gravity.START))
@@ -7066,7 +7095,7 @@ class CaptureActivity : Activity() {
         setScreenRest(false)
         ui.removeCallbacks(restNow)
         reviewBar.visibility = View.VISIBLE
-        fitReviewControls()
+        arrangeReview()
         setReviewChrome(true)
         strip.visibility = View.GONE
         status.visibility = View.GONE
@@ -7218,9 +7247,11 @@ class CaptureActivity : Activity() {
             setPadding(dp(6), dp(6), dp(6), dp(2))
         }
         reviewPanel.addView(panelTitle)
+        // A fixed height under the picture; in the side column, whatever the column
+        // has left, so the panel's Close button is never pushed off the bottom.
         reviewPanel.addView(ScrollView(this).apply {
             addView(content)
-        }, LinearLayout.LayoutParams(-1, dp(150)))
+        }, LinearLayout.LayoutParams(-1, if (reviewSide) 0 else dp(150), if (reviewSide) 1f else 0f))
         reviewPanel.addView(button("Close") { closeInBar() })
         reviewPanel.visibility = View.VISIBLE
         reviewControlsHost.visibility = View.GONE
@@ -7367,15 +7398,88 @@ class CaptureActivity : Activity() {
     /** The film's length when a drag began; it cannot change while one is running. */
     private var dragCount = 0
 
-    /** Size the review buttons for the bar's width, by ReviewLayout's rule. */
-    private fun fitReviewControls() {
-        if (!::reviewUi.isInitialized) return
-        // The bar's parent, not the bar: a view that is GONE keeps the width it had
-        // when it was last shown, which after a rotation is the other orientation's.
-        val w = (reviewBar.parent as? View)?.width?.takeIf { it > 0 }
-            ?: reviewBar.width.takeIf { it > 0 }
-            ?: resources.displayMetrics.widthPixels
-        reviewUi.fitTo(w - reviewBar.paddingLeft - reviewBar.paddingRight)
+    /** The bar and what floats above it: along the bottom, or the column on the right. */
+    private lateinit var reviewDock: LinearLayout
+
+    /** The label line in the bar: the status line and the Timing link. */
+    private lateinit var reviewLabelLine: LinearLayout
+
+    /** Under the picture while the bar is a side column: the undo bar, a drag's banner, the status line. */
+    private lateinit var reviewCaption: LinearLayout
+
+    /** Whether Review's bar is a column beside the picture rather than a bar under it. */
+    private var reviewSide = false
+
+    /** What arrangeReview last placed, so that a call that changes nothing lays nothing out. */
+    private var reviewPlaced: List<Int> = emptyList()
+
+    /**
+     * Put Review's bar where ReviewLayout.arrange says it goes on this screen, and
+     * fit the picture into what that leaves.
+     *
+     * Run on every change of the screen's size, when Review opens, and when picture
+     * only is switched (which gives the picture the whole screen back).
+     *
+     * Upright nothing moves: the bar is along the bottom over the foot of a
+     * full-screen picture. On its side, the bar is a column on the right and the
+     * picture is fitted beside it. Two things then cannot stay in the bar, and move
+     * under the picture as a caption: the status line, which a 190dp column would
+     * break into six lines and push the buttons down with, and the undo bar and
+     * drag banner, which float over the picture in both arrangements.
+     */
+    private fun arrangeReview() {
+        if (!::reviewUi.isInitialized || !::reviewDock.isInitialized) return
+        val rootView = reviewDock.parent as? View
+        val w = rootView?.width?.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val h = rootView?.height?.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val a = reviewUi.arrange(w, h) ?: return
+        val column = if (a.side) (a.barWidthDp * resources.displayMetrics.density).toInt() else 0
+        val placed = listOf(w, h, column, if (bare) 1 else 0)
+        if (placed == reviewPlaced && a.side == reviewSide) return
+        reviewPlaced = placed
+
+        if (a.side != reviewSide) {
+            // Nothing measured against the other arrangement survives the move.
+            stripDrag.cancel(null)
+            closeInBar()
+            reviewSide = a.side
+            (reviewFloat.parent as? ViewGroup)?.removeView(reviewFloat)
+            (reviewLabel.parent as? ViewGroup)?.removeView(reviewLabel)
+            if (a.side) {
+                reviewCaption.addView(reviewFloat, LinearLayout.LayoutParams(-1, -2))
+                reviewCaption.addView(reviewLabel, LinearLayout.LayoutParams(-1, -2))
+            } else {
+                reviewDock.addView(reviewFloat, 0, LinearLayout.LayoutParams(-1, -2))
+                reviewLabelLine.addView(reviewLabel, 0, LinearLayout.LayoutParams(0, -2, 1f))
+            }
+            // Beside the picture there is no picture under the bar, only the
+            // viewfinder, which must neither show through it nor take its taps.
+            reviewBar.setBackgroundColor(if (a.side) Color.BLACK else Color.argb(200, 0, 0, 0))
+            reviewBar.isClickable = a.side
+            reviewBar.layoutParams = LinearLayout.LayoutParams(-1, if (a.side) -1 else -2)
+            reviewLabelLine.gravity = Gravity.CENTER_VERTICAL or (if (a.side) Gravity.END else Gravity.START)
+            reviewPanel.layoutParams = LinearLayout.LayoutParams(-1, if (a.side) 0 else -2, if (a.side) 1f else 0f)
+            if (!stripCompact) stripMarker.layoutParams =
+                FrameLayout.LayoutParams(stripPitch(), stripThumbH() + dp(4), Gravity.CENTER)
+            reviewCaption.visibility =
+                if (a.side && reviewBar.visibility == View.VISIBLE) View.VISIBLE else View.GONE
+        }
+
+        // Picture only hides the bar, and the picture then has the whole screen.
+        val beside = if (a.side && !bare) column else 0
+        reviewImage.layoutParams = FrameLayout.LayoutParams(if (beside > 0) w - beside else -1, -1,
+            Gravity.TOP or Gravity.START)
+        reviewDock.layoutParams =
+            if (a.side) FrameLayout.LayoutParams(column, -1, Gravity.END)
+            else FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)
+        reviewCaption.layoutParams = FrameLayout.LayoutParams(if (a.side) w - column else -1, -2,
+            Gravity.BOTTOM or Gravity.START)
+        // The film's length sits in the picture's top-right corner, which beside a
+        // column is not the screen's.
+        (reviewUi.summary.layoutParams as? FrameLayout.LayoutParams)?.let {
+            it.rightMargin = dp(12) + beside
+            reviewUi.summary.layoutParams = it
+        }
     }
 
     /** Close and the film's length, over the picture's top corners while Review is up. */
@@ -7384,6 +7488,8 @@ class CaptureActivity : Activity() {
         val v = if (on) View.VISIBLE else View.GONE
         reviewUi.close.visibility = v
         reviewUi.summary.visibility = v
+        if (::reviewCaption.isInitialized)
+            reviewCaption.visibility = if (on && reviewSide) View.VISIBLE else View.GONE
         if (!on) reviewUi.hideUndo()
     }
 
@@ -7514,9 +7620,18 @@ class CaptureActivity : Activity() {
      */
     private fun stripPitch() = stripThumbW() + dp(4)
 
-    private fun stripThumbW() = if (stripCompact) dp(58) else dp(120)
+    private fun stripThumbW() = when {
+        stripCompact -> dp(58)
+        // Smaller in the side column, or its strip would show one frame and two slivers.
+        reviewSide -> dp(ReviewLayout.SIDE_THUMB_W_DP.toInt())
+        else -> dp(ReviewLayout.THUMB_W_DP.toInt())
+    }
 
-    private fun stripThumbH() = if (stripCompact) dp(44) else dp(90)
+    private fun stripThumbH() = when {
+        stripCompact -> dp(44)
+        reviewSide -> dp(ReviewLayout.SIDE_THUMB_H_DP.toInt())
+        else -> dp(ReviewLayout.THUMB_H_DP.toInt())
+    }
 
     /**
      * Show the strip as a timeline, or as an editor.
@@ -7699,6 +7814,8 @@ class CaptureActivity : Activity() {
         reviewBar.visibility = if (on) View.GONE else View.VISIBLE
         // Close and the length go with the bar: bare means the picture and nothing else.
         setReviewChrome(!on)
+        // And the picture has the whole screen, not just the part beside the column.
+        arrangeReview()
         if (!on) showReviewFrame()
     }
 

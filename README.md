@@ -113,7 +113,12 @@ Under the strip there is one transport line (Prev, Play, Next, Export; hold Prev
 Next for the first or last frame) and a labeled row with the five things done most to a frame,
 one tap each: Delete, Move, Reshoot, Insert, More. Everything else that can be done to a
 frame is under More, and Timing is a link at the end of the status line. On a phone on
-its side the two lines share one. The row and the menus are built from one table
+its side the bar would hide most of the frame, so it becomes a column down the right
+(about two fifths of the width: the strip with smaller thumbnails, Timing, and the
+buttons three to a line) and the picture is fitted beside it with the status line as
+a caption underneath. Which arrangement a screen gets is a pure rule
+(`ReviewLayout.arrange`), tested at 360x600, 533x320, 600x360 and 891x411, and it is
+run again whenever the screen changes size. The row and the menus are built from one table
 (`ReviewActions.kt`), and a test holds the old eighteen-entry Edit list against it, so a
 rearrangement cannot drop an action.
 

@@ -1,6 +1,7 @@
 package com.wanderwildwood.komadori
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -47,7 +48,7 @@ class ReviewLayoutTest {
         assertEquals(emptyList<String>(), problems(f, inner(360f), 1f))
     }
 
-    @Test fun `on its side on 600x360 everything shares one line, unclipped`() {
+    @Test fun `a bar 600dp wide along the bottom has everything on one line, unclipped`() {
         val f = fit(600f)
         assertEquals(1, f.rows.size)
         assertEquals(labels.indices.toList(), f.rows[0].map { it.index })
@@ -65,10 +66,8 @@ class ReviewLayoutTest {
         }
     }
 
-    @Test fun `the bar leaves most of a short screen to the picture`() {
-        // 600x360: one line of buttons under the strip, and the picture keeps the rest.
-        assertTrue(ReviewLayout.barHeightDp(fit(600f)) <= 360f * 0.62f)
-        // 360x600: two lines, and still under half the screen.
+    @Test fun `upright the bar along the bottom takes under half the screen`() {
+        // 360x600: two lines of buttons under the strip.
         assertTrue(ReviewLayout.barHeightDp(fit(360f)) <= 600f * 0.5f)
     }
 
@@ -114,5 +113,196 @@ class ReviewLayoutTest {
     @Test fun `no labels, or no width, is no lines rather than a crash`() {
         assertTrue(ReviewLayout.fit(340f, emptyList()).rows.isEmpty())
         assertTrue(ReviewLayout.fit(0f, groups).rows.isEmpty())
+        assertTrue(ReviewLayout.stack(193f, emptyList()).rows.isEmpty())
+        assertTrue(ReviewLayout.stack(0f, sideGroups).rows.isEmpty())
+    }
+
+    // ------------------------------------------------------------ where the bar goes
+    //
+    // On its side the phone is short. The bar along the bottom covered three quarters
+    // of the frame being reviewed at 533x320, so there it is a column on the right and
+    // the picture is fitted beside it.
+
+    /** The same nine buttons as the side column orders them: Export last. */
+    private val sideGroups = listOf(transport.take(3), actions + transport.drop(3))
+    private val sideLabels = sideGroups.flatten()
+
+    private fun arrange(w: Float, h: Float, fontScale: Float = 1f) =
+        ReviewLayout.arrange(w, h, groups, sideGroups, fontScale)
+
+    private val landscape = listOf(533f to 320f, 600f to 360f, 891f to 411f)
+
+    /** A frame off this camera, and one shot with the phone upright. */
+    private val shapes = listOf(4f / 3f, 3f / 4f, 16f / 9f)
+
+    /** What "the column holds its buttons" means for one arrangement. */
+    private fun columnProblems(a: ReviewLayout.Arrangement, fontScale: Float): List<String> {
+        val out = mutableListOf<String>()
+        val inner = a.barWidthDp - 2 * ReviewLayout.BAR_SIDE_PAD_DP
+        val seen = a.fit.rows.flatten().map { it.index }
+        if (seen.sorted() != sideLabels.indices.toList()) out += "buttons shown: $seen"
+        for (row in a.fit.rows) {
+            val used = row.sumOf { it.widthDp.toDouble() }.toFloat() + (row.size - 1) * ReviewLayout.GAP_DP
+            if (used > inner + 0.05f) out += "a line is ${used}dp wide in ${inner}dp"
+            for (c in row) {
+                val need = ReviewLayout.need(sideLabels[c.index], a.fit.textSp, fontScale)
+                if (c.widthDp + 0.01f < need) out += "'${sideLabels[c.index].label}' has ${c.widthDp}dp, needs $need"
+            }
+        }
+        if (a.fit.textSp < ReviewLayout.MIN_SP) out += "text at ${a.fit.textSp}sp"
+        if (a.rowHeightDp < ReviewLayout.ROW_MIN_H_DP) out += "buttons ${a.rowHeightDp}dp high"
+        if (a.barHeightDp > a.pictureHeightDp + 0.05f) out += "the column needs ${a.barHeightDp}dp of ${a.pictureHeightDp}dp"
+        return out
+    }
+
+    @Test fun `on its side the bar is a column on the right, about two fifths of the width`() {
+        for ((w, h) in landscape) {
+            val a = arrange(w, h)
+            assertTrue("${w}x$h", a.side)
+            assertTrue("${w}x$h: column ${a.barWidthDp}", a.barWidthDp / w in 0.36f..0.42f)
+            // The picture has everything the column does not, and the whole height.
+            assertEquals("${w}x$h", w - a.barWidthDp, a.pictureWidthDp, 0.01f)
+            assertEquals("${w}x$h", h, a.pictureHeightDp, 0.01f)
+        }
+        assertEquals(533f * 0.4f, arrange(533f, 320f).barWidthDp, 0.01f)
+        assertEquals(240f, arrange(600f, 360f).barWidthDp, 0.01f)
+        assertEquals(ReviewLayout.SIDE_MAX_DP, arrange(891f, 411f).barWidthDp, 0.01f)
+    }
+
+    @Test fun `beside the column the bar covers none of the picture, and the caption at most a sliver`() {
+        // The bar is not over the picture at all. The one-line status caption lies
+        // along the foot of the picture's room, and reaches only a picture tall enough
+        // to fill that room's height.
+        for ((w, h) in landscape) for (shape in shapes) {
+            val clear = arrange(w, h).uncovered(shape)
+            assertTrue("${w}x$h, $shape: $clear", clear >= 0.9f)
+        }
+        // A frame off this camera at 533x320 sits wholly above the caption.
+        assertEquals(1f, arrange(533f, 320f).uncovered(4f / 3f), 0f)
+        // One shot upright fills the height, and the caption crosses its foot.
+        val tall = arrange(533f, 320f).uncovered(3f / 4f)
+        assertEquals(1f - ReviewLayout.CAPTION_DP / 320f, tall, 0.001f)
+    }
+
+    @Test fun `the bar it replaces left a quarter of the picture, and this check says so`() {
+        // The arrangement that was measured on the 533x320 emulator: the bar along the
+        // bottom, over a full-screen picture.
+        val f = ReviewLayout.fit(533f - 20f, groups)
+        val old = ReviewLayout.Arrangement(false, 533f, ReviewLayout.barHeightDp(f), 533f, 320f, f,
+            ReviewLayout.ROW_H_DP, ReviewLayout.THUMB_W_DP, ReviewLayout.THUMB_H_DP)
+        assertEquals(2, f.rows.size)
+        assertTrue("${old.uncovered(4f / 3f)}", old.uncovered(4f / 3f) < 0.3f)
+        assertTrue(arrange(533f, 320f).uncovered(4f / 3f) >= 0.6f)
+    }
+
+    @Test fun `the column stacks the nine buttons three to a line, unclipped, inside the screen's height`() {
+        for ((w, h) in landscape) {
+            val a = arrange(w, h)
+            assertEquals("${w}x$h", emptyList<String>(), columnProblems(a, 1f))
+            assertEquals("${w}x$h", listOf(listOf(0, 1, 2), listOf(3, 4, 5), listOf(6, 7, 8)),
+                a.fit.rows.map { r -> r.map { it.index } })
+            assertEquals("${w}x$h", ReviewLayout.ROW_H_DP, a.rowHeightDp, 0f)
+            // Prev, Play, Next keep a line to themselves, with Play the widest on it.
+            val play = a.fit.rows[0].first { it.index == 1 }.widthDp
+            assertTrue("${w}x$h", a.fit.rows[0].all { it.index == 1 || it.widthDp < play })
+            // Export is last, after More: not beside Next, where it would start Delete's line.
+            assertEquals("Export", sideLabels[a.fit.rows.last().last().index].label)
+        }
+        // The text stays as large as three lines allow, rather than shrinking first.
+        assertEquals(13.5f, arrange(533f, 320f).fit.textSp, 0f)
+        assertEquals(ReviewLayout.BASE_SP, arrange(600f, 360f).fit.textSp, 0f)
+        assertEquals(ReviewLayout.BASE_SP, arrange(891f, 411f).fit.textSp, 0f)
+    }
+
+    @Test fun `every line in the column is exactly as wide as the column`() {
+        for ((w, h) in landscape) {
+            val a = arrange(w, h)
+            for (row in a.fit.rows) {
+                val used = row.sumOf { it.widthDp.toDouble() }.toFloat() + (row.size - 1) * ReviewLayout.GAP_DP
+                assertEquals("${w}x$h", a.barWidthDp - 20f, used, 0.05f)
+            }
+        }
+    }
+
+    @Test fun `the column's strip uses the smaller thumbnail, so more than one frame shows`() {
+        for ((w, h) in landscape) {
+            val a = arrange(w, h)
+            assertEquals(ReviewLayout.SIDE_THUMB_W_DP, a.thumbWidthDp, 0f)
+            assertEquals(ReviewLayout.SIDE_THUMB_H_DP, a.thumbHeightDp, 0f)
+            // The selected frame whole, and most of one either side of it.
+            assertTrue("${w}x$h", (a.barWidthDp - 20f) / (a.thumbWidthDp + 4f) >= 2.2f)
+        }
+        assertEquals(ReviewLayout.THUMB_W_DP, arrange(360f, 600f).thumbWidthDp, 0f)
+    }
+
+    @Test fun `large system text takes more lines, then lower buttons, then a wider column`() {
+        for (scale in listOf(1.15f, 1.3f, 1.5f)) for ((w, h) in landscape) {
+            val a = arrange(w, h, scale)
+            assertEquals("${w}x$h at x$scale", emptyList<String>(), columnProblems(a, scale))
+            assertTrue("${w}x$h at x$scale", a.barWidthDp <= w / 2f + 0.01f)
+            assertTrue("${w}x$h at x$scale", a.uncovered(4f / 3f) >= 0.9f)
+        }
+        // 533x320 at x1.3: a fourth line, and the buttons give up a little height for it.
+        val four = arrange(533f, 320f, 1.3f)
+        assertEquals(4, four.fit.rows.size)
+        assertTrue(four.rowHeightDp < ReviewLayout.ROW_H_DP && four.rowHeightDp >= ReviewLayout.ROW_MIN_H_DP)
+        assertEquals(533f * 0.4f, four.barWidthDp, 0.01f)
+        // At x1.5 that is not enough, so the column takes a little more than two fifths.
+        val wider = arrange(533f, 320f, 1.5f)
+        assertTrue("${wider.barWidthDp}", wider.barWidthDp > 533f * 0.4f && wider.barWidthDp <= 533f / 2f)
+    }
+
+    @Test fun `the corner labels keep off the column and off each other`() {
+        // The close mark: 44dp, 12dp in from the left. The film's length, "24fps · 0.2s"
+        // or longer, ends 12dp short of the picture's right edge, which is the column's left.
+        val closeRight = 12f + 44f
+        for (text in listOf("24fps · 0.2s", "30fps · 1234.5s")) for (scale in listOf(1f, 1.3f)) {
+            val width = text.length * ReviewLayout.EM * 13f * scale + 16f
+            for ((w, h) in landscape) {
+                val a = arrange(w, h, scale)
+                val right = a.pictureWidthDp - 12f
+                assertTrue("${w}x$h: the length runs under the column", right <= w - a.barWidthDp)
+                assertTrue("${w}x$h: '$text' reaches the close mark", right - width >= closeRight + 8f)
+            }
+        }
+    }
+
+    @Test fun `upright on 360x600 nothing has changed`() {
+        val a = arrange(360f, 600f)
+        assertFalse(a.side)
+        assertEquals(360f, a.barWidthDp, 0f)
+        assertEquals(360f, a.pictureWidthDp, 0f)
+        assertEquals(600f, a.pictureHeightDp, 0f)
+        // The same fit the bar had before there was a side column, cell for cell.
+        assertEquals(fit(360f), a.fit)
+        assertEquals(ReviewLayout.barHeightDp(fit(360f)), a.barHeightDp, 0f)
+        assertEquals(ReviewLayout.ROW_H_DP, a.rowHeightDp, 0f)
+        assertEquals(ReviewLayout.THUMB_H_DP, a.thumbHeightDp, 0f)
+        assertEquals(listOf(listOf(0, 1, 2, 3), listOf(4, 5, 6, 7, 8)), a.fit.rows.map { r -> r.map { it.index } })
+        // And a frame off this camera keeps most of its height clear of the bar.
+        assertTrue("${a.uncovered(4f / 3f)}", a.uncovered(4f / 3f) >= 0.6f)
+    }
+
+    @Test fun `a square screen, and any taller one, keeps the bar along the bottom`() {
+        assertFalse(arrange(400f, 400f).side)
+        assertFalse(arrange(800f, 1280f).side)
+        assertTrue(arrange(401f, 400f).side)
+    }
+
+    @Test fun `a column stacks before it shrinks, where the bottom bar shrinks before it wraps`() {
+        val inner = 533f * 0.4f - 20f
+        val stacked = ReviewLayout.stack(inner, sideGroups)
+        val fitted = ReviewLayout.fit(inner, sideGroups)
+        assertEquals(3, stacked.rows.size)
+        assertEquals(3, fitted.rows.size)
+        assertEquals(13.5f, stacked.textSp, 0f)
+        assertEquals(ReviewLayout.MIN_SP, fitted.textSp, 0f)
+    }
+
+    @Test fun `no size is the bottom bar with no lines, not a crash`() {
+        val a = arrange(0f, 0f)
+        assertFalse(a.side)
+        assertTrue(a.fit.rows.isEmpty())
+        assertEquals(1f, a.uncovered(4f / 3f), 0f)
     }
 }

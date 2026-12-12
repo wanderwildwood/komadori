@@ -18,6 +18,14 @@ package com.wanderwildwood.komadori
  *
  * Widths are estimated from the label's length, on the generous side, and scaled by
  * the system font scale, so the rule holds for someone who has their text set large.
+ *
+ * Where the bar itself goes is [arrange]. Upright, it lies along the bottom, over the
+ * foot of the picture, as it always has. On its side the screen is short, and a bar
+ * along the bottom hid three quarters of the frame being reviewed (measured at
+ * 533x320dp: strip, label and two lines of buttons from y=78 to y=314 of 320). So
+ * there the bar is a column down the right-hand side, about two fifths of the width,
+ * with the buttons stacked in it by [stack], and the picture is fitted into what is
+ * left rather than lying full-screen underneath: none of it is covered.
  */
 object ReviewLayout {
 
@@ -141,4 +149,139 @@ object ReviewLayout {
 
     /** The whole review bar's height with these button lines under the strip. */
     fun barHeightDp(fit: Fit): Float = BAR_PAD_DP + STRIP_DP + LABEL_LINE_DP + GAP_DP + fit.heightDp
+
+    // ------------------------------------------------------- where the bar goes
+
+    /** The side column's share of the screen's width, and the limits on it. */
+    const val SIDE_SHARE = 0.40f
+    const val SIDE_MIN_DP = 200f
+    const val SIDE_MAX_DP = 340f
+
+    /** The bar's padding either side of what is in it. */
+    const val BAR_SIDE_PAD_DP = 10f
+
+    /** A strip thumbnail under the picture, and the smaller one the side column uses so that more than one shows. */
+    const val THUMB_W_DP = 120f
+    const val THUMB_H_DP = 90f
+    const val SIDE_THUMB_W_DP = 80f
+    const val SIDE_THUMB_H_DP = 60f
+
+    /** How much taller the selected thumbnail stands. */
+    const val PROUD_DP = 12f
+
+    /** The least a button's height may be squeezed to, when a short screen has many lines to hold. */
+    const val ROW_MIN_H_DP = 40f
+
+    /** The status line as a one-line caption under the picture, beside a side column. */
+    const val CAPTION_DP = 28f
+
+    /** Where Review's bar is on a screen, and what that leaves the picture. */
+    data class Arrangement(
+        /** A column down the right-hand side, rather than a bar along the bottom. */
+        val side: Boolean,
+        /** The bar's width: the column's, or the whole screen's. */
+        val barWidthDp: Float,
+        /** What the bar's contents take from top to bottom. */
+        val barHeightDp: Float,
+        /**
+         * The room the picture is fitted into. Beside a column it is what is left of
+         * the width; under a bottom bar it is the whole screen, and the bar lies over
+         * the picture's foot.
+         */
+        val pictureWidthDp: Float,
+        val pictureHeightDp: Float,
+        val fit: Fit,
+        val rowHeightDp: Float,
+        val thumbWidthDp: Float,
+        val thumbHeightDp: Float,
+    ) {
+        /**
+         * The share of a picture's height left uncovered, for a picture [aspect] wide
+         * to one high, fitted into its room and centered there.
+         *
+         * Under a bottom bar it is the bar that lies over the picture's foot. Beside a
+         * column the bar covers nothing; what lies along the foot of the picture's
+         * room is the status line, one line as a caption ([CAPTION_DP]), which only
+         * reaches a picture tall enough to fill the room's height.
+         */
+        fun uncovered(aspect: Float): Float {
+            if (aspect <= 0f || pictureHeightDp <= 0f || pictureWidthDp <= 0f) return 1f
+            val h = minOf(pictureHeightDp, pictureWidthDp / aspect)
+            if (h <= 0f) return 1f
+            val top = (pictureHeightDp - h) / 2f
+            val coverTop = pictureHeightDp - (if (side) CAPTION_DP else barHeightDp)
+            val covered = (top + h - maxOf(top, coverTop)).coerceIn(0f, h)
+            return 1f - covered / h
+        }
+    }
+
+    /**
+     * Buttons stacked in a narrow column: as few lines as the width allows, and then
+     * the largest text at which that many lines still hold them.
+     *
+     * Not [fit]'s rule, which shrinks the text all the way before it wraps anything.
+     * That is right under the picture, where a second line costs the picture height;
+     * in a column the lines are free until the screen's height runs out, so wrapping
+     * comes first and the text stays as large as the wrapped lines allow.
+     */
+    fun stack(widthDp: Float, groups: List<List<Button>>, fontScale: Float = 1f): Fit {
+        val scale = fontScale.coerceAtLeast(0.5f)
+        val all = groups.flatten()
+        if (all.isEmpty() || widthDp <= 0f) return Fit(emptyList(), BASE_SP)
+        fun lines(sp: Float): List<List<Int>> {
+            val out = mutableListOf<List<Int>>()
+            var first = 0
+            for (g in groups) {
+                val indices = (first until first + g.size).toList()
+                first += g.size
+                if (g.isNotEmpty()) out.addAll(wrap(indices, all, sp, scale, widthDp))
+            }
+            return out
+        }
+        val least = lines(MIN_SP).size
+        var sp = BASE_SP
+        while (sp > MIN_SP && lines(sp).size > least) sp -= 0.5f
+        sp = sp.coerceAtLeast(MIN_SP)
+        return Fit(lines(sp).map { spread(it, all, sp, scale, widthDp) }, sp)
+    }
+
+    /**
+     * Where the bar goes on a screen [widthDp] by [heightDp].
+     *
+     * Wider than tall: a column on the right, [SIDE_SHARE] of the width (held between
+     * [SIDE_MIN_DP] and [SIDE_MAX_DP], and never more than half), holding the strip
+     * with smaller thumbnails, the Timing link, and the buttons stacked. The picture
+     * has the rest of the width and all of the height. If the stacked lines would run
+     * past the bottom of a short screen, the buttons first give up height, down to
+     * [ROW_MIN_H_DP]; if that is not enough (large system text on a small screen) the
+     * column widens, a little at a time and never past half, until the lines fit.
+     *
+     * Otherwise: the bar along the bottom at the full width, by [fit], as before.
+     *
+     * @param bottom the buttons, grouped for a bar along the bottom
+     * @param side the same buttons, grouped (and ordered) for a column; cells index
+     *   into this list flattened when the result is a column
+     */
+    fun arrange(
+        widthDp: Float, heightDp: Float,
+        bottom: List<List<Button>>, side: List<List<Button>>, fontScale: Float = 1f,
+    ): Arrangement {
+        if (widthDp <= heightDp || widthDp <= 0f) {
+            val f = fit(widthDp - 2 * BAR_SIDE_PAD_DP, bottom, fontScale)
+            return Arrangement(false, widthDp, barHeightDp(f), widthDp, heightDp, f,
+                ROW_H_DP, THUMB_W_DP, THUMB_H_DP)
+        }
+        val half = widthDp / 2f
+        var column = (widthDp * SIDE_SHARE).coerceIn(SIDE_MIN_DP, SIDE_MAX_DP).coerceAtMost(half)
+        val fixed = BAR_PAD_DP + SIDE_THUMB_H_DP + PROUD_DP + LABEL_LINE_DP
+        var f = stack(column - 2 * BAR_SIDE_PAD_DP, side, fontScale)
+        while (column < half && fixed + f.rows.size * (ROW_MIN_H_DP + GAP_DP) > heightDp) {
+            column = (column + 8f).coerceAtMost(half)
+            f = stack(column - 2 * BAR_SIDE_PAD_DP, side, fontScale)
+        }
+        val rows = f.rows.size.coerceAtLeast(1)
+        val rowH = ((heightDp - fixed) / rows - GAP_DP).coerceIn(ROW_MIN_H_DP, ROW_H_DP)
+        return Arrangement(true, column, fixed + rows * (rowH + GAP_DP), widthDp - column, heightDp, f,
+            rowH, SIDE_THUMB_W_DP, SIDE_THUMB_H_DP)
+    }
 }

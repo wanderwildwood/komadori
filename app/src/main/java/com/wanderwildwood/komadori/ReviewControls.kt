@@ -69,11 +69,19 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
         a to pill(host.label(a), quiet, Color.WHITE) { host.act(a) }
     }
 
-    /** Transport first, then the actions: the order ReviewLayout's indices count in. */
+    /** Transport first, then the actions: the order ReviewLayout's indices count in under the picture. */
     private val buttons: List<TextView> =
         listOf(prev, play, next) + extras.map { it.second } + actions.map { it.second }
 
-    /** The button lines. Rebuilt by [fitTo]; empty until the bar has a width. */
+    /**
+     * The order in the side column: Prev, Play, Next on a line of their own, then the
+     * frame's actions, and Export last. Three to a line there, Export after Next would
+     * start the line that Delete is on.
+     */
+    private val sideButtons: List<TextView> =
+        listOf(prev, play, next) + actions.map { it.second } + extras.map { it.second }
+
+    /** The button lines. Rebuilt by [arrange]; empty until the screen has a size. */
     val view = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
 
     /** Close, top-left over the picture. */
@@ -162,42 +170,54 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
 
     val undoShowing get() = undoBar.visibility == View.VISIBLE
 
-    private var fittedWidth = -1
-    private var fittedScale = 0f
+    private var arranged: Triple<Int, Int, Float>? = null
 
-    /** Lay the buttons out for a bar [widthPx] wide. Cheap to call again; it only acts on a change. */
-    fun fitTo(widthPx: Int) {
+    /** Where the bar is and how its buttons are laid out, as last arranged. */
+    var arrangement: ReviewLayout.Arrangement? = null
+        private set
+
+    /**
+     * Lay the buttons out for a screen [widthPx] by [heightPx]: on lines under the
+     * picture, or stacked in the side column. Cheap to call again; it only acts on a
+     * change. Null until there has been a size to arrange for.
+     */
+    fun arrange(widthPx: Int, heightPx: Int): ReviewLayout.Arrangement? {
         val fontScale = ctx.resources.configuration.fontScale
-        if (widthPx <= 0 || (widthPx == fittedWidth && fontScale == fittedScale)) return
-        fittedWidth = widthPx
-        fittedScale = fontScale
-        val fit = fitFor(widthPx / density, fontScale)
+        if (widthPx <= 0 || heightPx <= 0) return arrangement
+        val key = Triple(widthPx, heightPx, fontScale)
+        if (key == arranged) return arrangement
+        arranged = key
+        val a = arrangementFor(widthPx / density, heightPx / density, fontScale)
+        arrangement = a
+        val order = if (a.side) sideButtons else buttons
         for (i in 0 until view.childCount) (view.getChildAt(i) as? LinearLayout)?.removeAllViews()
         view.removeAllViews()
-        for (cells in fit.rows) {
+        for (cells in a.fit.rows) {
             val line = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
             cells.forEachIndexed { k, cell ->
-                val b = buttons[cell.index]
-                b.setTextSize(TypedValue.COMPLEX_UNIT_SP, fit.textSp)
-                line.addView(b, LinearLayout.LayoutParams(dp(cell.widthDp), dp(ReviewLayout.ROW_H_DP)).apply {
+                val b = order[cell.index]
+                b.setTextSize(TypedValue.COMPLEX_UNIT_SP, a.fit.textSp)
+                line.addView(b, LinearLayout.LayoutParams(dp(cell.widthDp), dp(a.rowHeightDp)).apply {
                     if (k > 0) leftMargin = dp(ReviewLayout.GAP_DP)
                 })
             }
             view.addView(line, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(ReviewLayout.GAP_DP) })
         }
+        return a
     }
 
-    /** The fit for a width, with Play sized for the longer of its two words. */
-    fun fitFor(widthDp: Float, fontScale: Float): ReviewLayout.Fit {
+    /** The arrangement for a screen, with Play sized for the longer of its two words. */
+    fun arrangementFor(widthDp: Float, heightDp: Float, fontScale: Float): ReviewLayout.Arrangement {
         val playWord = listOf(ctx.getString(R.string.review_play), ctx.getString(R.string.review_pause))
             .maxByOrNull { it.length } ?: ""
-        val transport = listOf(
-            ReviewLayout.Button(prev.text.toString()),
-            ReviewLayout.Button(playWord, PLAY_EXTRA_DP, PLAY_STRETCH),
-            ReviewLayout.Button(next.text.toString())) +
-            extras.map { ReviewLayout.Button(it.second.text.toString()) }
-        return ReviewLayout.fit(widthDp,
-            listOf(transport, actions.map { ReviewLayout.Button(it.second.text.toString()) }), fontScale)
+        fun b(v: TextView) =
+            if (v === play) ReviewLayout.Button(playWord, PLAY_EXTRA_DP, PLAY_STRETCH)
+            else ReviewLayout.Button(v.text.toString())
+        val transport = listOf(prev, play, next)
+        return ReviewLayout.arrange(widthDp, heightDp,
+            bottom = listOf((transport + extras.map { it.second }).map(::b), actions.map { b(it.second) }),
+            side = listOf(transport.map(::b), (actions + extras).map { b(it.second) }),
+            fontScale = fontScale)
     }
 
     companion object {
