@@ -30,7 +30,7 @@ object ReferenceStill {
     const val STRENGTH_FILE = "reference.txt"
     const val DEFAULT_STRENGTH = 40
     /** Request code for the picker; CaptureActivity's own is 41. */
-    const val REQUEST = 42
+    const val REQUEST = 44
 
     fun clampStrength(percent: Int): Int = percent.coerceIn(0, 100)
 
