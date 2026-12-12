@@ -33,7 +33,11 @@ class DopeFilm(
     /** The frame Review was on: where the playhead starts. */
     val selected: Int,
     val thumbsDir: File?,
-)
+) {
+    /** Same film, same order, same holds and labels: nothing for the sheet to redraw. */
+    fun sameAs(o: DopeFilm) = dir == o.dir && fps == o.fps && holds == o.holds &&
+        labels == o.labels && frames == o.frames
+}
 
 /** What the dope sheet needs from the capture screen. */
 interface DopeHost {
@@ -75,12 +79,25 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
     private val playBtn = TextView(act)
     private val statusLine = TextView(act)
     private val labelButtons = mutableListOf<Pair<String, TextView>>()
+    private val infoCol = LinearLayout(act)
+    private val topRow = LinearLayout(act)
+    private val controls = LinearLayout(act).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(dp(8), dp(3), dp(8), dp(3))
+    }
+    private val controlsScroll = android.widget.HorizontalScrollView(act)
+    private val marksColumn = LinearLayout(act)
+    private val marksScroll = android.widget.HorizontalScrollView(act)
+    private val markViews = mutableListOf<android.view.View>()
+    private var arranged: DopeArrange? = null
+    private var peaks: Peaks? = null
 
     private var closed = false
     private var generation = 0
     private var film: DopeFilm? = null
     private var track: File? = null
-    private var plan: Map<Int, String> = emptyMap()
+    private var plan: Map<Long, String> = emptyMap()
     private var grid = DopeGrid(emptyList(), 24, 0)
     private var shownFrame = Int.MIN_VALUE
     private var pictureSeq = 0
@@ -158,23 +175,18 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
             LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(20) })
         root.addView(empty, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        // With a track.
+        // With a track. The views are made once; arrange() places them for the window.
         body.orientation = LinearLayout.VERTICAL
-        val top = row()
         picture.setBackgroundColor(Color.rgb(40, 40, 40))
         picture.scaleType = ImageView.ScaleType.CENTER_CROP
-        top.addView(picture, LinearLayout.LayoutParams(dp(96), dp(72)))
-        val infoCol = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+        infoCol.orientation = LinearLayout.VERTICAL
         info.textSize = 16f
         info.setTextColor(Color.WHITE)
         statusLine.textSize = 12f
         statusLine.setTextColor(grey)
         infoCol.addView(info)
         infoCol.addView(statusLine)
-        top.addView(infoCol, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
-        body.addView(top)
 
-        val controls = row()
         controls.add(button("‹") { step(-1) })
         controls.add(button("›") { step(1) })
         playBtn.apply {
@@ -191,28 +203,66 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
         controls.add(button(act.getString(R.string.dope_slice)) { playSlice() })
         controls.add(button("−") { zoom(1.5f) })
         controls.add(button("+") { zoom(1f / 1.5f) })
-        body.addView(android.widget.HorizontalScrollView(act).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(controls)
-        })
+        controlsScroll.isHorizontalScrollBarEnabled = false
+        controlsScroll.addView(controls)
 
-        body.addView(timeline, LinearLayout.LayoutParams(-1, 0, 1f))
+        for (l in listOf("A", "E", "I", "O", "U", "M", "F", "L")) markViews += labelButton(l, l)
+        markViews += labelButton(act.getString(R.string.dope_beat), act.getString(R.string.dope_beat))
+        markViews += button(act.getString(R.string.dope_clear)) { setLabel("") }
+        markViews += button(act.getString(R.string.dope_free)) { askFreeLabel() }
+        marksColumn.orientation = LinearLayout.VERTICAL
+        marksScroll.isHorizontalScrollBarEnabled = false
+        marksScroll.addView(marksColumn)
 
-        val marks1 = row()
-        val marks2 = row()
-        for (l in listOf("A", "E", "I", "O", "U", "M")) marks1.add(labelButton(l, l))
-        marks2.add(labelButton("F", "F"))
-        marks2.add(labelButton("L", "L"))
-        marks2.add(labelButton(act.getString(R.string.dope_beat), act.getString(R.string.dope_beat)))
-        marks2.add(button(act.getString(R.string.dope_clear)) { setLabel("") })
-        marks2.add(button(act.getString(R.string.dope_free)) { askFreeLabel() })
-        body.addView(marks1)
-        body.addView(marks2)
         root.addView(body, LinearLayout.LayoutParams(-1, 0, 1f))
+        arrange(DopeArrange.of(1, 2), force = true)
+        root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
+            if (r - l != or_ - ol || b - t != ob - ot) {
+                val w = ((r - l) / density).toInt()
+                val h = ((b - t) / density).toInt()
+                if (w > 0 && h > 0) arrange(DopeArrange.of(w, h))
+            }
+        }
 
         timeline.onSeek = { us -> stopAudio(); moveTo(us, follow = false) }
         timeline.onZoom = { f -> frames = f }
         timeline.labelOf = { i -> labelOf(i) }
+        timeline.plannedUnder = { i -> plannedUnder(i) }
+    }
+
+    /**
+     * Puts the pieces where [a] says. Portrait stacks them (picture and info, the
+     * controls, the timeline, the label buttons in two rows). Landscape gives the
+     * picture strip the controls too and the buttons one row, and the timeline keeps
+     * what is left. The timeline view itself is never recreated, so its playhead and
+     * zoom survive.
+     */
+    private fun arrange(a: DopeArrange, force: Boolean = false) {
+        if (!force && a == arranged) return
+        arranged = a
+        for (v in listOf<android.view.View>(picture, infoCol, controlsScroll, topRow, timeline, marksScroll)) {
+            (v.parent as? ViewGroup)?.removeView(v)
+        }
+        for (v in markViews) (v.parent as? ViewGroup)?.removeView(v)
+        marksColumn.removeAllViews()
+        topRow.removeAllViews()
+        body.removeAllViews()
+        topRow.orientation = LinearLayout.HORIZONTAL
+        topRow.gravity = Gravity.CENTER_VERTICAL
+        topRow.setPadding(dp(8), dp(3), dp(8), dp(3))
+        topRow.addView(picture, LinearLayout.LayoutParams(dp(a.pictureWDp), dp(a.pictureHDp)))
+        topRow.addView(infoCol, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
+        if (a.controlsBeside) topRow.addView(controlsScroll, LinearLayout.LayoutParams(0, -2, 1.4f))
+        body.addView(topRow, LinearLayout.LayoutParams(-1, -2))
+        if (!a.controlsBeside) body.addView(controlsScroll, LinearLayout.LayoutParams(-1, -2))
+        body.addView(timeline, LinearLayout.LayoutParams(-1, 0, 1f))
+        val per = (markViews.size + a.labelRows - 1) / a.labelRows
+        for (chunk in markViews.chunked(per)) {
+            val r = row()
+            chunk.forEach { r.add(it) }
+            marksColumn.addView(r)
+        }
+        body.addView(marksScroll, LinearLayout.LayoutParams(-1, -2))
     }
 
     private fun labelButton(shown: String, value: String): TextView {
@@ -270,7 +320,7 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
             body.visibility = android.view.View.GONE
             return
         }
-        plan = DopePlan.read(f.dir)
+        plan = DopePlan.read(f.dir, DopeGrid(f.holds, f.fps, 0).timeline)
         empty.visibility = android.view.View.GONE
         body.visibility = android.view.View.VISIBLE
         applyGrid(null)
@@ -285,6 +335,7 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
                     return@post
                 }
                 statusLine.text = ""
+                this.peaks = peaks
                 applyGrid(peaks)
                 if (first || timeline.playheadUs == 0L) {
                     val at = if (f.selected in 0 until grid.shot) grid.startUs(f.selected) else 0L
@@ -293,6 +344,20 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
                 }
             }
         }
+    }
+
+    /**
+     * Picks up a change to the film made while the page is open (a frame that landed,
+     * a hold, an undo, a label) without moving the playhead or the zoom. Cheap when
+     * nothing changed, so it can be called from every repaint.
+     */
+    fun refresh() {
+        if (closed || track == null) return
+        val f = host.snapshot() ?: return
+        if (film?.sameAs(f) == true) return
+        film = f
+        plan = DopePlan.read(f.dir, DopeGrid(f.holds, f.fps, 0).timeline)
+        applyGrid(peaks)
     }
 
     private fun applyGrid(peaks: Peaks?) {
@@ -307,7 +372,15 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
     // ------------------------------------------------------------ playhead
 
     private fun labelOf(i: Int): String =
-        if (grid.isShot(i)) film?.labels?.getOrNull(i).orEmpty() else plan[i].orEmpty()
+        if (grid.isShot(i)) film?.labels?.getOrNull(i).orEmpty()
+        else plan[DopePlan.beatOfPlanned(grid.timeline, i)].orEmpty()
+
+    /** A plan entry now under shot frame [i] because its hold grew: shown dimmed, never applied. */
+    private fun plannedUnder(i: Int): String {
+        if (plan.isEmpty() || !grid.isShot(i)) return ""
+        val tl = grid.timeline
+        return DopePlan.entryIn(plan, tl.startBeat(i), tl.startBeat(i + 1))?.second.orEmpty()
+    }
 
     private fun currentFrame() = grid.frameAtUs(timeline.playheadUs)
 
@@ -369,7 +442,7 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
             }
             film = host.snapshot() ?: f
         } else {
-            val next = DopePlan.set(plan, i, label)
+            val next = DopePlan.set(plan, DopePlan.beatOfPlanned(grid.timeline, i), label)
             if (!DopePlan.write(f.dir, next)) {
                 Toast.makeText(act, act.getString(R.string.dope_plan_failed), Toast.LENGTH_SHORT).show()
                 return

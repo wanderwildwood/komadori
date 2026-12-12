@@ -165,28 +165,35 @@ object DopeLogic {
 }
 
 /**
- * Labels for frames that have not been shot yet: a per-film plan, in a file of this
- * feature's own (`.dope-plan`, dotted so it is never a frame or a sequence). When a
- * frame is shot its plan label becomes the frame's own FrameMeta label and leaves the
- * plan.
+ * Labels laid against the sound before the frames exist: a per-film plan in a file of
+ * this feature's own (`.dope-plan`, dotted so it is never a frame or a sequence).
+ *
+ * A plan entry belongs to a moment in the sound, so it is keyed by BEAT (Timeline's
+ * beat number on the film's base-rate grid), not by the index of a frame that does
+ * not exist yet. Holds, inserts and deletes before it then never slide it against
+ * the sound. When a frame is shot over it, the label becomes the frame's own.
+ *
+ * File format. New: a first line `beats`, then one `<beat> <url-encoded label>` line
+ * per entry. Old (no header line): `<frame index> <url-encoded label>`, the index
+ * being the frame's position on the sheet when it was written; it is read once,
+ * turned into beats through the film's timeline, and the file rewritten as new.
  */
 object DopePlan {
 
     const val FILE = ".dope-plan"
+    const val HEADER = "beats"
 
     private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
     private fun dec(s: String) = runCatching { URLDecoder.decode(s, "UTF-8") }.getOrNull()
 
-    /** One line per labelled frame: `<0-based index> <url-encoded label>`. */
-    fun encode(plan: Map<Int, String>): String =
-        plan.toSortedMap().filter { it.value.isNotEmpty() }
+    fun encode(plan: Map<Long, String>): String =
+        HEADER + "\n" + plan.toSortedMap().filter { it.value.isNotEmpty() }
             .entries.joinToString("") { "${it.key} ${enc(it.value)}\n" }
 
-    /** Lines that are not ours or cannot be trusted are skipped, as FrameData's are. */
-    fun decode(text: String): Map<Int, String> {
-        val out = sortedMapOf<Int, String>()
+    private fun lines(text: String): Map<Long, String> {
+        val out = sortedMapOf<Long, String>()
         for (line in text.lines()) {
-            val i = line.substringBefore(' ').toIntOrNull() ?: continue
+            val i = line.substringBefore(' ').toLongOrNull() ?: continue
             if (i < 0) continue
             val label = dec(line.substringAfter(' ', "")) ?: continue
             if (label.isNotEmpty()) out[i] = label
@@ -194,14 +201,36 @@ object DopePlan {
         return out
     }
 
-    fun read(dir: File): Map<Int, String> {
+    /** Lines that are not ours or cannot be trusted are skipped, as FrameData's are. */
+    fun decode(text: String): Map<Long, String> =
+        if (text.lineSequence().firstOrNull()?.trim() == HEADER) lines(text) else emptyMap()
+
+    /**
+     * The old file's entries (frame indices on the sheet) as beats on [tl]: a shot
+     * frame's start beat, and for a frame not shot yet, the film's end plus its
+     * distance past the last shot frame.
+     */
+    fun migrate(text: String, tl: Timeline): Map<Long, String> {
+        val out = sortedMapOf<Long, String>()
+        for ((i, label) in lines(text)) {
+            val n = i.toInt()
+            val beat = if (n < tl.frames) tl.startBeat(n) else tl.beats + (n - tl.frames)
+            if (beat !in out) out[beat] = label
+        }
+        return out
+    }
+
+    /** The plan, migrated (and rewritten) when the file is the old kind. */
+    fun read(dir: File, tl: Timeline): Map<Long, String> {
         val f = File(dir, FILE)
         if (!f.isFile) return emptyMap()
-        return runCatching { decode(f.readText()) }.getOrDefault(emptyMap())
+        val text = runCatching { f.readText() }.getOrNull() ?: return emptyMap()
+        if (text.lineSequence().firstOrNull()?.trim() == HEADER) return decode(text)
+        return migrate(text, tl).also { write(dir, it) }
     }
 
     /** Staged and renamed, so a full card leaves the old plan rather than half of one. */
-    fun write(dir: File, plan: Map<Int, String>): Boolean {
+    fun write(dir: File, plan: Map<Long, String>): Boolean {
         val f = File(dir, FILE)
         if (plan.isEmpty()) return !f.exists() || f.delete()
         val staged = File(dir, "$FILE.tmp")
@@ -211,33 +240,84 @@ object DopePlan {
         }.getOrDefault(false).also { if (!it) runCatching { staged.delete() } }
     }
 
-    /** Sets (or with an empty [label] clears) the plan label of frame [index]. */
-    fun set(plan: Map<Int, String>, index: Int, label: String): Map<Int, String> =
-        plan.toMutableMap().also { if (label.isEmpty()) it.remove(index) else it[index] = label }
-
-    /** The plan label of [index], for the viewfinder's "next:" hint. */
-    fun labelAt(dir: File, index: Int): String? {
-        if (!File(dir, FILE).isFile) return null
-        return read(dir)[index]
-    }
+    /** Sets (or with an empty [label] clears) the plan label at [beat]. */
+    fun set(plan: Map<Long, String>, beat: Long, label: String): Map<Long, String> =
+        plan.toMutableMap().also { if (label.isEmpty()) it.remove(beat) else it[beat] = label }
 
     /**
-     * The rule when a frame is shot at [index]: it keeps a label it already has,
-     * otherwise takes the plan's. Returns the frame's meta and the plan with that
-     * entry used up.
+     * The plan entry a frame spanning beats [startBeat, endBeat) takes: the one at
+     * its first beat, otherwise the first one inside the span.
      */
-    fun onShot(plan: Map<Int, String>, index: Int, meta: FrameMeta): Pair<FrameMeta, Map<Int, String>> {
-        val planned = plan[index] ?: return meta to plan
-        val next = plan - index
-        return if (meta.label.isEmpty()) meta.copy(label = planned) to next else meta to next
+    fun entryIn(plan: Map<Long, String>, startBeat: Long, endBeat: Long): Pair<Long, String>? =
+        plan[startBeat]?.let { startBeat to it }
+            ?: plan.entries.filter { it.key > startBeat && it.key < endBeat }
+                .minByOrNull { it.key }?.let { it.key to it.value }
+
+    /** The beat a frame not yet shot at sheet position [i] stands on. */
+    fun beatOfPlanned(tl: Timeline, i: Int): Long = tl.beats + (i - tl.frames)
+
+    /**
+     * The rule when a frame is shot over [startBeat, endBeat): it keeps a label it
+     * already has, otherwise takes the plan's. Either way the entry it takes is used
+     * up. Entries it does not take (a hold that spans two) stay in the plan.
+     */
+    fun onShot(plan: Map<Long, String>, startBeat: Long, endBeat: Long, meta: FrameMeta): Pair<FrameMeta, Map<Long, String>> {
+        val (beat, label) = entryIn(plan, startBeat, endBeat) ?: return meta to plan
+        val next = plan - beat
+        return if (meta.label.isEmpty()) meta.copy(label = label) to next else meta to next
     }
 
-    /** [onShot] against the file: what to store for a frame just shot at [index]. */
-    fun takeFor(dir: File, index: Int, meta: FrameMeta = FrameMeta.NONE): FrameMeta {
+    /** What to store for a frame just appended after [holdsBefore]. */
+    fun takeFor(dir: File, holdsBefore: List<Int>, fps: Int, meta: FrameMeta = FrameMeta.NONE): FrameMeta {
         if (!File(dir, FILE).isFile) return meta
-        val plan = read(dir)
-        val (m, rest) = onShot(plan, index, meta)
+        val tl = Timeline(holdsBefore, fps)
+        val plan = read(dir, tl)
+        val (m, rest) = onShot(plan, tl.beats, tl.beats + 1, meta)
         if (rest != plan) write(dir, rest)
         return m
+    }
+
+    /** The plan label the next appended frame would take, for the status line. */
+    fun nextLabel(dir: File, holds: List<Int>, fps: Int): String? {
+        if (!File(dir, FILE).isFile) return null
+        val tl = Timeline(holds, fps)
+        return entryIn(read(dir, tl), tl.beats, tl.beats + 1)?.second
+    }
+}
+
+/**
+ * How the page arranges itself for a window of [widthDp] x [heightDp], as a rule that
+ * can be tested at the sizes that matter.
+ *
+ * Wider than tall: the picture shrinks and shares one strip with the info and the
+ * controls, and the label buttons make a single row, so the timeline keeps the room.
+ * Otherwise they stack. Rows too wide for the window scroll sideways.
+ */
+data class DopeArrange(
+    val landscape: Boolean,
+    val pictureWDp: Int,
+    val pictureHDp: Int,
+    /** True when the controls sit in the picture's strip rather than under it. */
+    val controlsBeside: Boolean,
+    val labelRows: Int,
+) {
+    /** The height everything but the timeline asks for, and the least the timeline gets. */
+    fun neededHeightDp(): Int {
+        val header = HEADER_DP
+        val top = pictureHDp + 8
+        val controls = if (controlsBeside) 0 else CONTROLS_DP
+        val labels = labelRows * LABEL_ROW_DP
+        return header + top + controls + labels + TIMELINE_MIN_DP
+    }
+
+    companion object {
+        const val HEADER_DP = 52
+        const val CONTROLS_DP = 46
+        const val LABEL_ROW_DP = 46
+        const val TIMELINE_MIN_DP = 134
+
+        fun of(widthDp: Int, heightDp: Int): DopeArrange =
+            if (widthDp > heightDp) DopeArrange(true, 64, 48, true, 1)
+            else DopeArrange(false, 96, 72, false, 2)
     }
 }

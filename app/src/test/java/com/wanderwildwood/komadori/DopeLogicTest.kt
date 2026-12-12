@@ -125,51 +125,120 @@ class DopeLogicTest {
         assertEquals(0, DopeLogic.columns(p, 5_000_000, 10, 100.0).max())
     }
 
+    private fun tl(vararg holds: Int) = Timeline(holds.toList(), 24)
+
     @Test
-    fun `plan file round trips and skips what it cannot read`() {
-        val plan = mapOf(48 to "O", 49 to "a b=c", 60 to "beat")
+    fun `plan file round trips by beat and skips what it cannot read`() {
+        val plan = mapOf(48L to "O", 49L to "a b=c", 60L to "beat")
         assertEquals(plan, DopePlan.decode(DopePlan.encode(plan)))
-        assertEquals(mapOf(3 to "E"), DopePlan.decode("junk\n-1 X\nx Y\n3 E\n3\n"))
+        assertEquals(mapOf(3L to "E"), DopePlan.decode("beats\njunk\n-1 X\nx Y\n3 E\n3\n"))
         val dir = Files.createTempDirectory("dope").toFile()
         try {
-            assertTrue(DopePlan.read(dir).isEmpty())
+            val t = tl(1, 1)
+            assertTrue(DopePlan.read(dir, t).isEmpty())
             assertTrue(DopePlan.write(dir, plan))
-            assertEquals(plan, DopePlan.read(dir))
-            assertEquals("a b=c", DopePlan.labelAt(dir, 49))
-            assertNull(DopePlan.labelAt(dir, 50))
+            assertEquals(plan, DopePlan.read(dir, t))
+            assertEquals("a b=c", DopePlan.nextLabel(dir, List(49) { 1 }, 24))
+            assertNull(DopePlan.nextLabel(dir, List(50) { 1 }, 24))
             assertFalse(File(dir, DopePlan.FILE + ".tmp").exists())
             assertTrue(DopePlan.write(dir, emptyMap()))
             assertFalse(File(dir, DopePlan.FILE).exists())
-            // never mistaken for a frame
             assertFalse(DopePlan.FILE.startsWith("frame_"))
         } finally { dir.deleteRecursively() }
     }
 
     @Test
-    fun `a planned label becomes the frame's own when it is shot`() {
-        val plan = mapOf(5 to "O", 6 to "M")
-        val (m, rest) = DopePlan.onShot(plan, 5, FrameMeta.NONE)
-        assertEquals("O", m.label)
-        assertEquals(mapOf(6 to "M"), rest)
-        // a label the frame already has wins; the plan entry is still used up
-        val (kept, rest2) = DopePlan.onShot(plan, 5, FrameMeta(label = "A"))
-        assertEquals("A", kept.label)
-        assertEquals(mapOf(6 to "M"), rest2)
-        // nothing planned: nothing changes
-        val (same, rest3) = DopePlan.onShot(plan, 9, FrameMeta.NONE)
-        assertEquals(FrameMeta.NONE, same)
-        assertEquals(plan, rest3)
+    fun `an old index keyed plan is read once as beats and rewritten`() {
+        val dir = Files.createTempDirectory("dope").toFile()
+        try {
+            // frames 0,1,2 held 1,3,1: 5 beats. Old entries: index 1 (shot, starts beat 1),
+            // index 3 (first frame not shot: beat 5), index 5 (beat 7).
+            File(dir, DopePlan.FILE).writeText("1 A\n3 O\n5 M\n")
+            val read = DopePlan.read(dir, tl(1, 3, 1))
+            assertEquals(mapOf(1L to "A", 5L to "O", 7L to "M"), read)
+            assertTrue(File(dir, DopePlan.FILE).readText().startsWith("beats\n"))
+            assertEquals(read, DopePlan.read(dir, tl(1, 1, 1, 1, 1, 1, 1, 1)))   // not migrated twice
+        } finally { dir.deleteRecursively() }
+    }
+
+    private val plan = mapOf(8L to "O", 9L to "M", 12L to "E")
+
+    @Test
+    fun `a hold change before the plan does not move it against the sound`() {
+        // Beats 5 and 6 on the sheet are planned frames 3 and 4 while the film is 5 beats.
+        assertEquals(8L, DopePlan.beatOfPlanned(tl(1, 3, 1), 6))
+        // Hold of frame 0 grows: the film is 7 beats, the same beat is a different frame index.
+        assertEquals(8L, DopePlan.beatOfPlanned(tl(3, 3, 1), 4))
+        assertEquals("O", plan[DopePlan.beatOfPlanned(tl(3, 3, 1), 4)])
     }
 
     @Test
-    fun `takeFor reads and uses up the plan on disk`() {
+    fun `deleting or inserting an earlier frame leaves beats under the plan to the holds`() {
+        val before = tl(1, 1, 1, 1, 1)           // 5 beats; plan beat 8 is planned frame 3 past the end
+        val deleted = tl(1, 1, 1, 1)            // one earlier frame gone: 4 beats
+        val inserted = tl(1, 1, 1, 1, 1, 1)     // one earlier frame added: 6 beats
+        assertEquals(8L, DopePlan.beatOfPlanned(before, 5 + 3))
+        assertEquals(8L, DopePlan.beatOfPlanned(deleted, 4 + 4))
+        assertEquals(8L, DopePlan.beatOfPlanned(inserted, 6 + 2))
+        // and the same plan answers the same label to each
+        for (t in listOf(before, deleted, inserted)) {
+            val i = t.frames + (8 - t.beats).toInt()
+            assertEquals("O", plan[DopePlan.beatOfPlanned(t, i)])
+        }
+    }
+
+    @Test
+    fun `a frame shot over a plan entry takes it, and an entry under a held frame stays`() {
+        val (m, rest) = DopePlan.onShot(plan, 8, 9, FrameMeta.NONE)
+        assertEquals("O", m.label)
+        assertEquals(mapOf(9L to "M", 12L to "E"), rest)
+        // nothing at its first beat: the first entry inside the span
+        val (m2, rest2) = DopePlan.onShot(plan, 7, 10, FrameMeta.NONE)
+        assertEquals("O", m2.label)
+        assertEquals(mapOf(9L to "M", 12L to "E"), rest2)
+        // a hold spanning two entries takes the first and leaves the second to be shown under it
+        val (m3, rest3) = DopePlan.onShot(plan, 8, 11, FrameMeta.NONE)
+        assertEquals("O", m3.label)
+        assertEquals("M", DopePlan.entryIn(rest3, 8, 11)?.second)
+        // a label the frame already has is never overwritten
+        val (kept, rest4) = DopePlan.onShot(plan, 8, 9, FrameMeta(label = "A"))
+        assertEquals("A", kept.label)
+        assertEquals(mapOf(9L to "M", 12L to "E"), rest4)
+        // nothing planned there: nothing changes
+        val (same, rest5) = DopePlan.onShot(plan, 20, 21, FrameMeta.NONE)
+        assertEquals(FrameMeta.NONE, same)
+        assertEquals(plan, rest5)
+    }
+
+    @Test
+    fun `takeFor appends over the film's own end and uses the entry up`() {
         val dir = Files.createTempDirectory("dope").toFile()
         try {
-            assertEquals(FrameMeta.NONE, DopePlan.takeFor(dir, 0))
-            DopePlan.write(dir, mapOf(2 to "E", 3 to "O"))
-            assertEquals("E", DopePlan.takeFor(dir, 2).label)
-            assertEquals(mapOf(3 to "O"), DopePlan.read(dir))
+            assertEquals(FrameMeta.NONE, DopePlan.takeFor(dir, listOf(1), 24))
+            DopePlan.write(dir, mapOf(2L to "E", 3L to "O"))
+            // film of holds [1,1] is 2 beats long: the next frame starts at beat 2
+            assertEquals("E", DopePlan.takeFor(dir, listOf(1, 1), 24).label)
+            assertEquals(mapOf(3L to "O"), DopePlan.read(dir, tl(1, 1, 1)))
+            // a held first frame moves the start beat on
+            assertEquals("O", DopePlan.takeFor(dir, listOf(1, 1, 1), 24).label)
         } finally { dir.deleteRecursively() }
+    }
+
+    @Test
+    fun `the page arranges itself for the sizes that matter and always fits`() {
+        val portrait = listOf(360 to 600, 411 to 891)
+        val landscape = listOf(600 to 360, 891 to 411)
+        for ((w, h) in portrait) {
+            val a = DopeArrange.of(w, h)
+            assertFalse(a.landscape); assertFalse(a.controlsBeside); assertEquals(2, a.labelRows)
+            assertTrue("$w x $h needs ${a.neededHeightDp()}", a.neededHeightDp() <= h)
+        }
+        for ((w, h) in landscape) {
+            val a = DopeArrange.of(w, h)
+            assertTrue(a.landscape); assertTrue(a.controlsBeside); assertEquals(1, a.labelRows)
+            assertTrue(a.pictureHDp < DopeArrange.of(h, w).pictureHDp)
+            assertTrue("$w x $h needs ${a.neededHeightDp()}", a.neededHeightDp() <= h)
+        }
     }
 
     @Test

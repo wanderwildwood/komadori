@@ -26,6 +26,8 @@ class DopeTimelineView(context: Context) : View(context) {
         set(v) { field = v; invalidate() }
     /** The label of frame [i], shot or planned; empty for none. */
     var labelOf: (Int) -> String = { "" }
+    /** A plan label that lies under shot frame [i] (a hold grew over it), drawn dimmed beneath its label. */
+    var plannedUnder: (Int) -> String = { "" }
     var playheadUs = 0L
         private set
     var framesOnScreen = 48f
@@ -52,7 +54,8 @@ class DopeTimelineView(context: Context) : View(context) {
         pathEffect = android.graphics.DashPathEffect(floatArrayOf(dp(3f), dp(3f)), 0f)
     }
 
-    private val waveH get() = dp(86f)
+    /** Takes what the fixed lanes leave, so a short window shrinks the waveform, not the rest. */
+    private val waveH get() = (height - dp(98f)).coerceIn(dp(36f), dp(140f))
     private val rulerH get() = dp(28f)
     private val cellsH get() = dp(40f)
     private val labelsH get() = dp(30f)
@@ -66,7 +69,7 @@ class DopeTimelineView(context: Context) : View(context) {
     override fun onMeasure(w: Int, h: Int) {
         setMeasuredDimension(
             resolveSize(suggestedMinimumWidth, w),
-            resolveSize((waveH + rulerH + cellsH + labelsH).toInt(), h))
+            resolveSize((dp(36f) + rulerH + cellsH + labelsH).toInt(), h))
     }
 
     fun setZoom(frames: Float) {
@@ -143,8 +146,18 @@ class DopeTimelineView(context: Context) : View(context) {
                 text.color = if (cell.shot) amber else grey
                 c.save()
                 c.clipRect(x0, labelsTop, max(x1, x0 + dp(10f)), labelsTop + labelsH)
-                c.drawText(label, x0 + dp(3f), labelsTop + labelsH / 2 + dp(4f), text)
+                c.drawText(label, x0 + dp(3f), labelsTop + labelsH / 2 - dp(1f), text)
                 c.restore()
+            }
+            val planned = if (cell.shot) plannedUnder(cell.index) else ""
+            if (planned.isNotEmpty()) {
+                text.color = Color.rgb(115, 115, 115)
+                text.textSize = dp(10f)
+                c.save()
+                c.clipRect(x0, labelsTop, max(x1, x0 + dp(10f)), labelsTop + labelsH)
+                c.drawText(planned, x0 + dp(3f), labelsTop + labelsH - dp(4f), text)
+                c.restore()
+                text.textSize = dp(11f)
             }
         }
         text.color = Color.WHITE

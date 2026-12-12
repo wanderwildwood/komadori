@@ -9630,6 +9630,7 @@ class CaptureActivity : Activity() {
         if (::lensRow.isInitialized) lensRow.pill.setCurrent(lens.id)
         if (::bar.isInitialized) {
             bar.showFrames(frames().lastOrNull(), frameCount)
+            dopePage?.refresh()
             firstRun.sync(frameCount)
         }
         // busy repaints through its own setter; isCapturing belongs to the controller
@@ -9673,7 +9674,7 @@ class CaptureActivity : Activity() {
             Aim.INSERT_AFTER -> " · inserting after ${aimIndex + 1}"
             Aim.APPEND -> ""
         }
-        val planned = if (aim == Aim.APPEND) projectDir?.let { DopePlan.labelAt(it, frameCount) }
+        val planned = if (aim == Aim.APPEND) projectDir?.let { DopePlan.nextLabel(it, holds, baseFps) }
             ?.let { " · " + getString(R.string.dope_next, frameCount + 1, it) } ?: "" else ""
         return "${lens.label} · $lockPart$raw$fused$test$focus$pull$aimed$planned$wrongSize$timingLost"
     }
@@ -10002,7 +10003,7 @@ class CaptureActivity : Activity() {
             // a placement that failed above has nothing of its own to undo.
             FrameData.fit(frameMeta, holds.size)
             when (useAim) {
-                Aim.APPEND -> { frameCount++; holds.add(1); frameMeta.add(DopePlan.takeFor(dir, holds.size - 1)) }
+                Aim.APPEND -> { frameCount++; holds.add(1); frameMeta.add(DopePlan.takeFor(dir, holds.dropLast(1), baseFps)) }
                 // A reshot card is a photograph now; anything else about the frame
                 // survives, as its hold does.
                 Aim.REPLACE -> if (useIndex in frameMeta.indices)
