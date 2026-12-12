@@ -46,7 +46,7 @@ thumb. Everything else is one tap away in Settings.
   exact exposure a shoot began with can be restored, rather than re-harvested into a
   slightly different one
 - **Shooting resolution**, set on the film rather than on the app and refused once a
-  sequence has frames in it, because a film of two sizes exports distorted with no
+  film has frames in it, because a film of two sizes exports distorted with no
   warning. Only sizes every lens can shoot are offered, so the lens can still be
   changed mid-film — which matters more than it sounds: on the Xiaomi 17 Ultra,
   4080x3064 is the largest size all three lenses share, and one step down from maximum the tele's sixteen-pixel narrowness
@@ -80,11 +80,22 @@ thumb. Everything else is one tap away in Settings.
 - **Guides and a delivery aspect mask** — the sensor is 4:3 and the films are 16:9
 - **Interval capture** with a visible countdown
 - **Shutter** on volume keys and Bluetooth remotes, with a flash and a sound
-- **Drift warning** after every frame, and a whole-sequence check
+- **Drift warning** after every frame, and a check across the whole film
 - **Camera-movement warning**, which is the other half of that. A knocked tripod is
   the failure that ruins a shoot silently, and nothing in post fixes it. Nine textured
   patches are matched independently between consecutive frames: agree on one offset and
   the camera moved, disagree and it was only the puppet
+- **Pinch to zoom** the live view, up to 4x; tap the chip to reset. Only the preview is
+  magnified: what is captured does not change
+- **Play chip** on the viewfinder bar plays the last 6, 12 or 24 frames (or all of them)
+  over the live view, once through or back and forth, at the film's own timing. The shutter
+  stops it
+- **Reference picture** held faintly over the live view, with its strength set in Settings.
+  It belongs to the film and is never part of a frame or an export
+- **Shoot-day safeguards.** Before an interval run the app estimates how long the battery
+  and the card will last and warns when either would run out within six hours; the
+  battery is judged only from a measured drain. The last frame saved whole is written down
+  after it is saved, so after a crash the app can say if the newest frame lacks its raw
 - **Thermal warnings**, because a rostrum session holds a preview open for an hour and
   the HAL changes behavior behind a locked exposure once the phone throttles
 - **Drawn marks with increment ticks** — an arc says where a puppet travels, the ticks
@@ -134,9 +145,9 @@ files under the films folder and nothing else.
 - **Match exposure to neighbors** for a frame that came out wrong, adjusting the real
   frame rather than blending the two either side — a blend ghosts wherever the rig
   shifted and reads as a morph
-- **Frame ranges**: mark a run and copy, cut, paste or move it, within a sequence or
+- **Frame ranges**: mark a run and copy, cut, paste or move it, within a film or
   between two. The clipboard is real files rather than remembered positions, because
-  an index into a sequence goes stale the moment anything renumbers. A paste refuses a
+  an index into a film goes stale the moment anything renumbers. A paste refuses a
   clipboard of a different frame size for the same reason the resolution is fixed per
   film. A range edit writes its intended order down before it moves a file and takes
   every frame out to a name carrying the position it came *from*, so it can always be
@@ -148,6 +159,22 @@ files under the films folder and nothing else.
   than set once
 - Playback at the real timing, over the marked range when there is one
 
+- **Title cards**: words on a white-on-black or black-on-white card, drawn at the film's
+  frame size and placed after the current frame for a length you choose. Edit it again
+  from the same menu
+- **Adjust picture**: brightness, contrast and color for one frame or a marked run. It is
+  stored beside the frame and applied at export, on the phone and in the ffmpeg recipe;
+  the photographs are never changed, and Reset takes it off
+- **Flicker report**: measures every frame's brightness, lists the ones that stand out
+  from their neighbors, and can match them. Matching stores an Adjust correction rather
+  than editing the photos, and Undo match puts it back. Title cards are left out of the
+  measurement
+- **Sound track and dope sheet**: add a sound file (kept as it came, or converted to AAC)
+  and it is cut at the film's end in the export. The dope sheet lays the film against the
+  waveform, with a ruler and a cell for each frame; you can mark beats and write a label
+  of up to twelve characters, such as a mouth shape, on a frame. Frames not shot yet can
+  carry planning labels, and the sheet says "not shot yet" for them
+
 **Films** is a page of poster cards rather than a list of names: each film shows its first
 frame, its length and its rate, with the open one outlined. A name says when a thing was
 shot and nothing about what it is.
@@ -158,10 +185,15 @@ and its confirmation names the frame count — a name is a name, but "104 frames
 afternoon. Duplicate copies everything except the derived and the discarded, checks
 there is room, and refuses rather than half-copying onto a full card.
 
+**Settings** is its own page, in sections (While shooting, Focus and exposure, Framing and
+marks, Picture, Green screen, Film, About), each row showing its current value. Rows that
+cannot apply yet say why. The film's name, its note, importing images, the sound track
+and New film are all there.
+
 ## Layout on disk
 
     projects/<yyyyMMdd-HHmm name>/
-      frame_0001.jpg ...        the sequence, contiguous
+      frame_0001.jpg ...        the film's frames, contiguous
       frame_0001.dng ...        only when DNG is on
       timing.txt                fps, dng, key, aspect, tolerances, the exposure lock,
                                 then one hold per frame
@@ -178,12 +210,12 @@ data-loss bugs have all been.
 The exposure lock is written into `timing.txt` too, because it belongs to the film
 rather than to the app: every frame already taken was shot under it. Every pinned
 stage goes in, along with the lens it was harvested on, and it is re-pinned and announced
-when the sequence is next opened. Without that, Android killing the app in the
+when the film is next opened. Without that, Android killing the app in the
 background brought it back reading "not locked" with nothing to say it ever had been —
 and the following frames would not have matched the ones before them.
 
 A deleted film is moved to `deleted-sequences/` rather than removed, so a copy pulled
-off the phone afterwards still has it. Pull the whole app folder, deleted sequences
+off the phone afterwards still has it. Pull the whole app folder, deleted films
 included, and nothing deleted on the phone is gone until you decide it is.
 
 ## Things that had to be measured rather than reasoned about
@@ -264,7 +296,7 @@ Input injection is refused on this phone, so no gesture, lifecycle or threading 
 be exercised from a workstation directly. A debug-only hook fires the shutter from an
 intent instead, and on top of it runs a hash-verified pass over every path that renumbers
 or rewrites a frame, including racing a delete against a running background match, and
-duplicating and deleting a whole sequence. A second hook asserts what the screen says
+duplicating and deleting a whole film. A second hook asserts what the screen says
 against what the app holds.
 
 Both harnesses count the checks they make and assert the total, because a step that
@@ -280,7 +312,7 @@ The debug hooks are the other side of that. Every one of them fires the app at r
 running the harnesses — all behind a single `if (!BuildConfig.DEBUG) return`, which
 reads as airtight, and this app's history is guards that read as airtight and were
 not. A separate check fires every hook at the installed release build
-and asks the phone whether anything happened: a sequence appearing or changing length,
+and asks the phone whether anything happened: a film appearing or changing length,
 a harness log line, a dialog on screen, a crash. It refuses to run against a debug
 build, because a debug build passing would prove nothing.
 
@@ -293,6 +325,8 @@ nothing at all. It logs what it did now, like the others.
 ## Building
 
     ./gradlew assembleDebug
+
+The release build is minified and shrunk with R8, and ships arm64-v8a and armeabi-v7a.
 
 Signing keys live in `signing/`, which is gitignored. A build without them comes out
 unsigned rather than silently debug-signed.
