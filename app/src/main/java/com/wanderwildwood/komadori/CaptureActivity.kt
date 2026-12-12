@@ -544,6 +544,7 @@ class CaptureActivity : Activity() {
         applyAspect()
         // The resumed sequence may carry marks; they belong to it, not to the session.
         loadMarks()
+        aids.loadReference()
         refreshToggles()
 
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -3385,7 +3386,12 @@ class CaptureActivity : Activity() {
             override fun requireProjectDir() = this@CaptureActivity.requireProjectDir()
             override fun say(msg: String) = this@CaptureActivity.say(msg)
             override fun show(b: AlertDialog.Builder) = this@CaptureActivity.show(b)
+            override fun startPicker(intent: Intent, request: Int) {
+                runCatching { startActivityForResult(intent, request) }
+                    .onFailure { status.text = "No file picker available" }
+            }
             override fun remember(key: String, value: Int) = this@CaptureActivity.remember(key, value)
+            override fun runOnUi(r: Runnable) { runOnUiThread(r) }
         })
         aids.quickCount = QuickPlay.sanitize(getPreferences(MODE_PRIVATE).getInt("quickPlayCount", QuickPlay.DEFAULT_COUNT))
         root.addView(aids.layer, FrameLayout.LayoutParams(-1, -1))
@@ -3430,6 +3436,7 @@ class CaptureActivity : Activity() {
 
         onion = OnionView(this).apply { visibility = View.GONE }
         aids.layer.addView(onion, FrameLayout.LayoutParams(-1, -1))
+        aids.layer.addView(aids.refView, FrameLayout.LayoutParams(-1, -1))
 
         guides = GuideView(this)
         aids.layer.addView(guides, FrameLayout.LayoutParams(-1, -1))
@@ -4212,6 +4219,8 @@ class CaptureActivity : Activity() {
                 remember("levelRollOffset", 0); remember("levelTiltOffset", 0)
                 say("Level calibration cleared — back to true")
             },
+
+            MenuItem(getString(R.string.ref_menu)) { aids.openReferenceDialog() },
 
             MenuItem("Rotate preview (+90)") {
                 rotationNudge = (rotationNudge + 90) % 360
@@ -8325,6 +8334,10 @@ class CaptureActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (onPickerResult(requestCode, resultCode, data)) return
+        if (requestCode == ReferenceStill.REQUEST) {
+            if (resultCode == RESULT_OK) data?.data?.let { aids.onPicked(it) }
+            return
+        }
         if (requestCode != REQ_IMPORT || resultCode != RESULT_OK || data == null) return
 
         val uris = mutableListOf<android.net.Uri>()
@@ -9024,6 +9037,7 @@ class CaptureActivity : Activity() {
         loadTimings()
         applyAspect()
         loadMarks()
+        aids.loadReference()
         markIn = null; markOut = null
         refreshOnion()
         // loadTimings can flip DNG, and whether a raw stream exists is decided when

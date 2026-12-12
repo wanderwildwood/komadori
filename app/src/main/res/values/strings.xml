@@ -71,6 +71,17 @@
     <string name="quickplay_back_forth">back and forth</string>
     <string name="quickplay_hint">Playing the %1$s — tap Play or the shutter to stop</string>
     <string name="zoom_chip">%1$s · tap to reset</string>
+    <string name="bar_close">Close</string>
+    <string name="ref_title">Reference picture</string>
+    <string name="ref_none">No reference picture for this film. Pick one to hold over the live view as a ghost.</string>
+    <string name="ref_have">This film has a reference picture, shown faintly over the live view. It is never part of a frame or an export.</string>
+    <string name="ref_pick">Pick a picture</string>
+    <string name="ref_strength">Strength: %1$d%%</string>
+    <string name="ref_remove">Remove</string>
+    <string name="ref_set">Reference picture set — change its strength in Settings, Framing</string>
+    <string name="ref_failed">Could not read that picture</string>
+    <string name="ref_removed">Reference picture removed</string>
+    <string name="ref_menu">Reference picture…</string>
     <string name="gestures_zoom">Preview · pinch, then drag\n    magnify the live view up to 4x; tap the 2.0x chip to reset. Capture is not affected</string>
     <string name="gestures_play">Play chip\n    plays the last few frames over the live view; tap it again or press the shutter to stop</string>
     <string name="bar_lock">Lock</string>
