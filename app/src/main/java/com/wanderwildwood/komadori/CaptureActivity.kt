@@ -10688,8 +10688,9 @@ class CaptureActivity : Activity() {
             return true
         }
         // Surface anything unrecognised, so a remote that sends an unusual code can
-        // be identified and added rather than silently doing nothing.
-        status.text = "unhandled key: $name ($code) from $from"
+        // be identified and added rather than silently doing nothing. Back is the
+        // system's own key (it closes a page or leaves the app), not a remote's.
+        if (code != KeyEvent.KEYCODE_BACK) status.text = "unhandled key: $name ($code) from $from"
         return super.onKeyDown(code, e)
     }
 
