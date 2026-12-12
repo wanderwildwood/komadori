@@ -162,18 +162,27 @@
     <string name="card_failed">⚠ The card could not be saved — nothing was changed</string>
     <string name="card_not_placed">⚠ The card could not be put in place: %1$s</string>
     <string name="flicker_menu">Flicker report</string>
-    <string name="flicker_need_frames">Need at least %1$d frames.</string>
     <string name="flicker_measuring">measuring…</string>
     <string name="flicker_unreadable">Could not measure.</string>
     <string name="flicker_changed">Stopped measuring — the sequence changed.</string>
-    <string name="flicker_title">Exposure report</string>
+    <string name="flicker_title">Flicker report</string>
     <string name="flicker_none">No frame stands out from its neighbors (limit %1$.1f%%).</string>
-    <string name="flicker_some">%1$d of %2$d frames sit more than %3$.1f%% off their neighbors: %4$s.</string>
+    <string name="flicker_too_few">Only %1$d frames can be measured (title cards are left out); the report needs at least %2$d.</string>
     <string name="flicker_match">Match flagged</string>
     <string name="flicker_close">Close</string>
-    <string name="flicker_stored">Corrected %1$d frames. The photos are not changed; the correction is applied at export.</string>
     <string name="flicker_undo">Undo match</string>
-    <string name="flicker_undone">Put back the adjustments of %1$d frames.</string>
+    <plurals name="flicker_some">
+        <item quantity="one">%1$d of %2$d frames sits more than %3$.1f%% off its neighbors: %4$s.</item>
+        <item quantity="other">%1$d of %2$d frames sit more than %3$.1f%% off their neighbors: %4$s.</item>
+    </plurals>
+    <plurals name="flicker_stored">
+        <item quantity="one">Corrected %1$d frame. The photo is not changed; the correction is applied at export.</item>
+        <item quantity="other">Corrected %1$d frames. The photos are not changed; the correction is applied at export.</item>
+    </plurals>
+    <plurals name="flicker_undone">
+        <item quantity="one">Put back the adjustment of %1$d frame.</item>
+        <item quantity="other">Put back the adjustments of %1$d frames.</item>
+    </plurals>
     <string name="flicker_note">Matching does not change the photos. It stores a brightness correction on each flagged frame (see Adjust), applied when you export.</string>
     <string name="resume_unfinished">Frame %1$s was saved without its raw before the app stopped. Reshoot it from Review if you need the raw.</string>
     <string name="forecast_warn">⚠ This run will stop in about %1$s when the %2$s runs out.</string>

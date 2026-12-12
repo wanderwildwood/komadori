@@ -73,7 +73,7 @@ class FlickerTest {
         assertEquals(listOf(14), r.flags.map { it.index })
     }
 
-    @Test fun `a flicker at the first frame uses its one-sided neighbours`() {
+    @Test fun `a flicker at the first frame uses its one-sided neighbors`() {
         val l = steady(20).toMutableList(); l[0] = 80.0
         assertEquals(listOf(0), Flicker.analyse(l).flags.map { it.index })
     }
@@ -139,5 +139,62 @@ class FlickerTest {
         val fixed = l.mapIndexed { i, v -> if (i == 12) Flicker.effective(v!!, Flicker.withGain(Adjust.NONE, g)) else v }
         assertTrue(Flicker.analyse(fixed).flags.isEmpty())
         assertEquals(100.0, Flicker.effective(100.0, Adjust.NONE), 1e-9)
+    }
+
+    // ---- title cards
+
+    private fun cards(n: Int, vararg at: Int) = List(n) { it in at }
+
+    /** A card is white words on black: a very different mean, which must never matter. */
+    private fun withCards(n: Int, vararg at: Int): List<Double?> =
+        List(n) { if (it in at) 20.0 else 100.0 }
+
+    @Test fun `a card in the middle is not flagged, measured or used as a neighbor`() {
+        val r = Flicker.analyseFilm(withCards(30, 15), cards(30, 15))
+        assertTrue(r.flags.isEmpty())
+        assertNull(r.lumas[15]); assertNull(r.references[15])
+        assertEquals(29, r.measurable)
+    }
+
+    @Test fun `neighbors are the nearest non-card frames`() {
+        val l = withCards(30, 15).toMutableList(); l[14] = 100.0
+        // frame 16 would see the card at 15 as a neighbor if cards were counted: its
+        // reference would drop. It must stay at 100.
+        assertEquals(100.0, Flicker.analyseFilm(l, cards(30, 15)).references[16]!!, 1e-9)
+    }
+
+    @Test fun `cards at both ends are left out`() {
+        val r = Flicker.analyseFilm(withCards(30, 0, 29), cards(30, 0, 29))
+        assertTrue(r.flags.isEmpty())
+        assertNull(r.lumas[0]); assertNull(r.lumas[29])
+        assertEquals(28, r.measurable)
+    }
+
+    @Test fun `two cards in a row are both left out`() {
+        val r = Flicker.analyseFilm(withCards(30, 10, 11), cards(30, 10, 11))
+        assertTrue(r.flags.isEmpty())
+        assertEquals(28, r.measurable)
+    }
+
+    @Test fun `a real dip is still found beside a card and indexed in the whole film`() {
+        val l = withCards(30, 3).toMutableList(); l[20] = 85.0
+        val r = Flicker.analyseFilm(l, cards(30, 3))
+        assertEquals(listOf(20), r.flags.map { it.index })
+    }
+
+    @Test fun `a film that is all cards has nothing to measure`() {
+        val r = Flicker.analyseFilm(List(8) { 20.0 }, List(8) { true })
+        assertEquals(0, r.measurable)
+        assertFalse(r.enough)
+        assertTrue(r.flags.isEmpty())
+    }
+
+    @Test fun `fewer than five measurable frames is not enough, even in a longer film`() {
+        val r = Flicker.analyseFilm(withCards(7, 5, 6), cards(7, 5, 6))
+        assertEquals(5, r.measurable)
+        assertTrue(r.enough)
+        val r2 = Flicker.analyseFilm(withCards(7, 3, 4, 5, 6), cards(7, 3, 4, 5, 6))
+        assertEquals(3, r2.measurable)
+        assertFalse(r2.enough)
     }
 }

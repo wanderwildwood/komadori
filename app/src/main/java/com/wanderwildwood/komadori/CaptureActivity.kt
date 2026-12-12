@@ -5497,10 +5497,12 @@ class CaptureActivity : Activity() {
         if (blockedByWork("measure it")) return
         val dir = projectDir ?: return
         val fs = frames()
-        if (fs.size < Flicker.MIN_FRAMES) { say(getString(R.string.flicker_need_frames, Flicker.MIN_FRAMES)); return }
+        if (fs.isEmpty()) return
         say(getString(R.string.flicker_measuring))
         val generation = mutationGeneration
         val originalsKept = originalsDir()?.listFiles()?.isNotEmpty() == true
+        // Title cards are not exposures: not measured, not flagged, nobody's neighbor.
+        val isCard = fs.indices.map { metaAt(it).card != null }
         scanningDrift = true
         busy = true
         Thread {
@@ -5509,13 +5511,13 @@ class CaptureActivity : Activity() {
                 val fromLog = if (originalsKept) null else runCatching {
                     Flicker.lumasFromLog(File(dir, "applied.log").readLines(), fs.size)
                 }.getOrNull()
-                val measured: List<Double?> = fromLog ?: fs.map { Luma.of(it, sample = 16) }
+                val measured: List<Double?> = fromLog ?: fs.mapIndexed { i, f -> if (isCard[i]) null else Luma.of(f, sample = 16) }
                 // As the export will show them: a frame already corrected or adjusted is
                 // judged by what it will look like, not by the photograph.
                 val lumas = measured.mapIndexed { i, v ->
                     v?.let { Flicker.effective(it, metaAt(i).adjust) }
                 }
-                report = Flicker.analyse(lumas)
+                report = Flicker.analyseFilm(lumas, isCard)
             } catch (t: Throwable) {
                 android.util.Log.e("komadori", "flicker scan failed", t)
             } finally {
@@ -5542,13 +5544,17 @@ class CaptureActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(4))
         }
-        body.addView(FlickerView(this).apply { show(r) }, LinearLayout.LayoutParams(-1, dp(160)))
+        if (r.enough) body.addView(FlickerView(this).apply { show(r) }, LinearLayout.LayoutParams(-1, dp(160)))
         body.addView(TextView(this).apply {
             textSize = 13f
             setPadding(0, dp(8), 0, 0)
-            text = if (r.flags.isEmpty()) getString(R.string.flicker_none, r.threshold.coerceAtMost(99.0))
-            else getString(R.string.flicker_some, r.flags.size, fs.size, r.threshold,
-                r.flags.joinToString(", ") { (it.index + 1).toString() })
+            text = when {
+                !r.enough -> getString(R.string.flicker_too_few, r.measurable, Flicker.MIN_FRAMES)
+                r.flags.isEmpty() -> getString(R.string.flicker_none, r.threshold.coerceAtMost(99.0))
+                else -> resources.getQuantityString(R.plurals.flicker_some, r.flags.size,
+                    r.flags.size, r.measurable, r.threshold,
+                    r.flags.joinToString(", ") { (it.index + 1).toString() })
+            }
         })
         if (r.flags.isNotEmpty()) body.addView(TextView(this).apply {
             textSize = 11f
@@ -5576,7 +5582,7 @@ class CaptureActivity : Activity() {
             }
             saveTimings()
             flickerUndo = generation to before
-            say(getString(R.string.flicker_stored, before.size))
+            say(resources.getQuantityString(R.plurals.flicker_stored, before.size, before.size))
         }
         val undo = flickerUndo
         if (undo != null && undo.first == generation) b.setNeutralButton(getString(R.string.flicker_undo)) { _, _ ->
@@ -5588,7 +5594,7 @@ class CaptureActivity : Activity() {
             for ((i, a) in undo.second) if (i in frameMeta.indices) frameMeta[i] = frameMeta[i].copy(adjust = a)
             saveTimings()
             flickerUndo = null
-            say(getString(R.string.flicker_undone, undo.second.size))
+            say(resources.getQuantityString(R.plurals.flicker_undone, undo.second.size, undo.second.size))
         }
         show(b)
     }

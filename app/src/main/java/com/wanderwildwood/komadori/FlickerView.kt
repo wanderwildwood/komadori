@@ -7,7 +7,7 @@ import android.graphics.Paint
 import android.view.View
 
 /**
- * Per-frame brightness as a line, the neighbours' reference as a dimmer line under it,
+ * Per-frame brightness as a line, the neighbors' reference as a dimmer line under it,
  * and a ring and a short bar on every flagged frame. Black ground, white and gray only.
  */
 class FlickerView(context: Context) : View(context) {

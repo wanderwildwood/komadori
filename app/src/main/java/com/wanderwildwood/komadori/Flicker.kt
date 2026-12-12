@@ -4,7 +4,7 @@ package com.wanderwildwood.komadori
  * Finding the frames that flickered, after the shoot, from numbers alone.
  *
  * [Luma.drift] answers "what was the worst single step". This answers a different
- * question for the edit: which frames sit off the brightness their own neighbours agree
+ * question for the edit: which frames sit off the brightness their own neighbors agree
  * on, so a lamp that dipped for one frame is named even when a slow drift makes every
  * step look unremarkable.
  *
@@ -16,7 +16,7 @@ object Flicker {
     /** Neighbours taken on each side for the local reference. */
     const val SIDE = 2
 
-    /** Fewer frames than this and "neighbours" mean nothing. */
+    /** Fewer frames than this and "neighbors" mean nothing. */
     const val MIN_FRAMES = 5
 
     /**
@@ -42,7 +42,7 @@ object Flicker {
     /**
      * @param index 0-based position in the film
      * @param luma the frame's mean
-     * @param reference median of its neighbours' means
+     * @param reference median of its neighbors' means
      * @param percent signed deviation from the reference, in percent of the reference
      * @param gain multiplier that would bring the frame to the reference
      */
@@ -54,7 +54,12 @@ object Flicker {
         val references: List<Double?>,
         val threshold: Double,
         val flags: List<Flag>,
-    )
+        /** Frames that were actually measured: not cards, and readable. */
+        val measurable: Int = lumas.count { it != null },
+    ) {
+        /** False when there are too few frames for "neighbors" to mean anything. */
+        val enough get() = measurable >= MIN_FRAMES
+    }
 
     private fun median(v: List<Double>): Double {
         val s = v.sorted()
@@ -63,7 +68,7 @@ object Flicker {
     }
 
     /**
-     * A frame at either end has neighbours on one side only, and on a slowly drifting
+     * A frame at either end has neighbors on one side only, and on a slowly drifting
      * film that side's median is a step or two away from where the frame itself sits,
      * so it reads as a deviation that is only the drift. Those frames must clear
      * twice the bar.
@@ -72,14 +77,14 @@ object Flicker {
 
     private fun edgeFactor(i: Int, n: Int) = if (i < SIDE || i > n - 1 - SIDE) EDGE_FACTOR else 1.0
 
-    /** How many times larger a neighbour's deviation must be to explain this one away. */
+    /** How many times larger a neighbor's deviation must be to explain this one away. */
     const val SHADOW_RATIO = 3.0
 
     /**
-     * An outlier sits inside its neighbours' reference windows and drags their medians
+     * An outlier sits inside its neighbors' reference windows and drags their medians
      * toward itself, so the frames either side of a real dip read as small deviations of
-     * their own. A frame is not flagged when a neighbour within [SIDE] deviates at least
-     * [SHADOW_RATIO] times more: that neighbour is the cause. Two frames that dipped
+     * their own. A frame is not flagged when a neighbor within [SIDE] deviates at least
+     * [SHADOW_RATIO] times more: that neighbor is the cause. Two frames that dipped
      * together deviate alike and both stay.
      */
     private fun shadowed(dev: List<Double?>, i: Int): Boolean {
@@ -99,12 +104,36 @@ object Flicker {
             if (k == i) continue
             lumas[k]?.let { near.add(it) }
         }
-        // A frame with a single neighbour is not outvoted by anything.
+        // A frame with a single neighbor is not outvoted by anything.
         return if (near.size < 2) null else median(near)
     }
 
     /**
-     * @param lumas one slot per frame of the film, null where a frame could not be read
+     * The whole film, with title cards left out entirely. A card is not an exposure: it
+     * is not measured, never flagged, never anyone's neighbor (a frame's neighbors are
+     * the nearest non-card frames on each side), and never given a correction.
+     *
+     * @param lumas one slot per frame of the film; the values at cards are ignored
+     * @param isCard whether each frame is a title card
+     * @return a report in whole-film positions, with null at cards
+     */
+    fun analyseFilm(lumas: List<Double?>, isCard: List<Boolean>): Report {
+        val keep = lumas.indices.filter { !isCard.getOrElse(it) { false } }
+        val inner = analyse(keep.map { lumas[it] })
+        fun spread(v: List<Double?>): List<Double?> {
+            val out = MutableList<Double?>(lumas.size) { null }
+            keep.forEachIndexed { k, i -> out[i] = v[k] }
+            return out
+        }
+        return Report(
+            spread(inner.lumas), spread(inner.references), inner.threshold,
+            inner.flags.map { it.copy(index = keep[it.index]) },
+            inner.lumas.count { it != null },
+        )
+    }
+
+    /**
+     * @param lumas one slot per frame, null where a frame could not be read
      */
     fun analyse(lumas: List<Double?>): Report {
         val refs = lumas.indices.map { reference(lumas, it) }
