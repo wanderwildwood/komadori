@@ -410,7 +410,17 @@ class CaptureActivity : Activity() {
     private var lenses: List<Lens> = emptyList()
     private var current: Lens? = null
 
+    /**
+     * The open sequence. Remembered by name as it changes, so a process killed in
+     * the background comes back on this film rather than on the newest one.
+     */
     private var projectDir: File? = null
+        set(value) {
+            field = value
+            getPreferences(MODE_PRIVATE).edit().apply {
+                if (value != null) putString("sequence", value.name) else remove("sequence")
+            }.apply()
+        }
     private var frameCount = 0
 
     private lateinit var reviewImage: ImageView
@@ -3149,7 +3159,10 @@ class CaptureActivity : Activity() {
         // back, so a sequence the process died inside has no frame_ files at all and
         // frameCountIn reads it as empty. Without this the app resumes some other
         // film and leaves the broken one sitting in the catalogue showing 0 frames.
-        val latest = allProjects().firstOrNull { frameCountIn(it) > 0 || midRangeEdit(it) }
+        val latest = Projects.resumeTarget(
+            allProjects(),
+            getPreferences(MODE_PRIVATE).getString("sequence", null),
+        ) { frameCountIn(it) > 0 || midRangeEdit(it) }
         if (latest != null) {
             projectDir = latest
             // BEFORE the count is taken. A renumber the process died inside leaves

@@ -47,6 +47,23 @@ object Projects {
     fun staleThumbs(names: List<String>, oneBased: Int): List<String> =
         names.filter { val n = frameIndex(it); n == 0 || n >= oneBased }
 
+    /**
+     * Which sequence to reopen after the process has been killed.
+     *
+     * The one that was open, when it is still there and still has something in it;
+     * only otherwise the newest. Always taking the newest meant an animator who had
+     * gone back to an older film, and whose phone then killed the app in the
+     * background, came back on a different film -- and the next frames were appended
+     * to it, with nothing on screen but a name to say so.
+     *
+     * @param candidates newest first, as the catalogue lists them
+     * @param remembered the name of the directory that was open, if any
+     * @param usable whether a directory holds a sequence worth reopening
+     */
+    fun resumeTarget(candidates: List<File>, remembered: String?, usable: (File) -> Boolean): File? =
+        candidates.firstOrNull { remembered != null && it.name == remembered && usable(it) }
+            ?: candidates.firstOrNull(usable)
+
     fun freeDir(root: File, stamp: String): File {
         var d = File(root, stamp)
         var n = 2

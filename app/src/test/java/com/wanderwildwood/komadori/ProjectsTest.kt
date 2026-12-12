@@ -154,4 +154,52 @@ class FrameOrderTest {
         assertEquals(listOf("frame_10000.jpg", "frame_10001.jpg"),
             Projects.staleThumbs(long, 10000))
     }
+
+    // ------------------------------------------------------------ resume target
+
+    private fun seq(root: File, name: String, frames: Int) = File(root, name).apply {
+        mkdirs()
+        for (i in 1..frames) File(this, "frame_%04d.jpg".format(i)).writeText("$name $i")
+    }
+
+    private fun hasFrames(d: File) =
+        d.listFiles { f: File -> f.name.startsWith("frame_") }?.isNotEmpty() == true
+
+    /**
+     * The bug: an older film reopened from Sequences, the process killed in the
+     * background, and the app came back on the newest film instead -- so the next
+     * frames went into the wrong one.
+     */
+    @Test
+    fun `a killed process comes back on the film that was open, not the newest`() {
+        val root = tmp.newFolder("projects")
+        val older = seq(root, "20260801-1000 tove", 12)
+        val newer = seq(root, "20260830-2020", 40)
+        val list = listOf(newer, older)
+        assertEquals(older, Projects.resumeTarget(list, older.name, ::hasFrames))
+    }
+
+    @Test
+    fun `with nothing remembered the newest film with frames is resumed`() {
+        val root = tmp.newFolder("projects")
+        val empty = File(root, "20260901-0900").apply { mkdirs() }
+        val newer = seq(root, "20260830-2020", 3)
+        val older = seq(root, "20260801-1000", 3)
+        assertEquals(newer, Projects.resumeTarget(listOf(empty, newer, older), null, ::hasFrames))
+    }
+
+    @Test
+    fun `a remembered film that is gone or empty falls back to the newest`() {
+        val root = tmp.newFolder("projects")
+        val emptied = File(root, "20260901-0900").apply { mkdirs() }
+        val newer = seq(root, "20260830-2020", 3)
+        val list = listOf(emptied, newer)
+        assertEquals(newer, Projects.resumeTarget(list, "20260715-1200 deleted", ::hasFrames))
+        assertEquals(newer, Projects.resumeTarget(list, emptied.name, ::hasFrames))
+    }
+
+    @Test
+    fun `nothing to resume is null`() {
+        assertEquals(null, Projects.resumeTarget(emptyList(), "x", ::hasFrames))
+    }
 }
