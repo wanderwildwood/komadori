@@ -5953,6 +5953,9 @@ class CaptureActivity : Activity() {
         // are each a thing that was got wrong once and cannot be eyeballed.
         val holds = fs.indices.map { holdAt(it) }
         val lines = Export.concatLines(fs.map { it.name }, holds, baseFps)
+        // Per-frame adjustments, as eq filters switched on for their own beats. Empty
+        // when nothing is adjusted, which leaves the command exactly as before.
+        val eqs = ColorAdjust.eqTimeline(holds, fs.indices.map { metaAt(it).adjust })
         // Guarded. This app shows frames-remaining precisely because a card fills
         // mid-shoot, and then the export -- the one step that turns the work into a
         // film -- threw and killed the process.
@@ -5997,7 +6000,8 @@ class CaptureActivity : Activity() {
                 "chromakey=0x00B140:${String.format(java.util.Locale.US, "%.3f",
                     keySimilarity.coerceIn(0.01f, 1f))}:" +
                 "${String.format(java.util.Locale.US, "%.3f", keySmoothness)}," +
-                "despill=type=green:mix=${String.format(java.util.Locale.US, "%.2f", keySpill)}:expand=0\" " +
+                "despill=type=green:mix=${String.format(java.util.Locale.US, "%.2f", keySpill)}:expand=0" +
+                eqs.joinToString("") { ",$it" } + "\" " +
                 "-c:v qtrle -movflags +faststart \"${dir.name}-keyed.mov\"\n" +
                 "\n# Over a background instead, keeping it all in one pass:\n" +
                 "# ffmpeg -i BACKGROUND -f concat -safe 0 -i export.txt -r $baseFps \\\n" +
@@ -6011,7 +6015,8 @@ class CaptureActivity : Activity() {
                 // what was composed against, so they are what should be exported; on
                 // frames written since, the tag is 0 and this changes nothing.
                 "ffmpeg -noautorotate -f concat -safe 0 -i export.txt -r $baseFps " +
-                (cropFilter?.let { "-vf \"$it\" " } ?: "") +
+                (listOfNotNull(cropFilter).plus(eqs).takeIf { it.isNotEmpty() }
+                    ?.let { "-vf \"${it.joinToString(",")}\" " } ?: "") +
                 "-pix_fmt yuv420p -c:v libx264 -crf 18 -movflags +faststart " +
                 "\"${dir.name}.mp4\"\n")
         }
@@ -6091,8 +6096,43 @@ class CaptureActivity : Activity() {
         val ratio = ASPECTS.getOrElse(aspectIndex) { ASPECTS[0] }.second
         val size = Mp4Plan.deliverySize(Mp4Plan.Dims(common.w, common.h), ratio)
         val holdList = fs.indices.map { holdAt(it) }
+        val adjusts = fs.indices.map { metaAt(it).adjust }
         val fps = baseFps
-        mp4Flow.start({ out -> Mp4Encoder.Job(fs, holdList, fps, size, out) }, target)
+        mp4Flow.start({ out ->
+            Mp4Encoder.Job(fs, holdList, fps, size, out,
+                filterFor = { i -> ColorAdjust.colorFilter(adjusts.getOrElse(i) { Adjust.NONE }) })
+        }, target)
+    }
+
+    // ------------------------------------------------------- picture adjustment
+
+    /**
+     * Brightness, contrast and saturation for the frame being looked at, or for the
+     * marked run. Previewed live on the review picture while the dialog is open;
+     * stored per frame and applied only at export, so the capture is never touched.
+     */
+    private fun openAdjustDialog() {
+        playing = false
+        if (blockedByWork("adjust it")) return
+        val n = frames().size
+        if (reviewIndex !in 0 until n) return
+        val a = markIn
+        val b = markOut
+        val run = if (a != null && b != null)
+            minOf(a, b).coerceIn(0, n - 1)..maxOf(a, b).coerceIn(0, n - 1) else null
+        val here = reviewIndex
+        show(AdjustDialog.build(this, metaAt(here).adjust, run?.let { (it.first + 1)..(it.last + 1) },
+            onDone = { adj, onRun -> applyAdjust(adj, if (onRun && run != null) run else here..here) },
+            preview = { adj -> reviewImage.colorFilter = adj?.let { ColorAdjust.colorFilter(it) } }))
+    }
+
+    private fun applyAdjust(a: Adjust, range: IntRange) {
+        FrameData.fit(frameMeta, holds.size)
+        for (i in range) if (i in frameMeta.indices) frameMeta[i] = frameMeta[i].copy(adjust = a)
+        saveTimings()
+        val count = range.count { it in frameMeta.indices }
+        say(if (a.isIdentity) getString(R.string.adjust_cleared, count)
+            else getString(R.string.adjust_applied, count))
     }
 
     // ------------------------------------------------------- title cards
@@ -7805,6 +7845,7 @@ class CaptureActivity : Activity() {
             Act(getString(R.string.menu_export_mp4)) { startMp4Export() },
             Act(getString(if (metaAt(reviewIndex).card != null) R.string.menu_card_edit
                 else R.string.menu_card)) { openCardDialog() },
+            Act(getString(R.string.menu_adjust)) { openAdjustDialog() },
             Act("Just the picture (long-press it to come back)") { setBare(true) },
         )
         showMenuInBar("Frame ${reviewIndex + 1} of ${frames().size}",

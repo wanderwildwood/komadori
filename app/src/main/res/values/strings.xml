@@ -94,6 +94,18 @@
     <string name="share_none">No app on this phone can take the film</string>
     <string name="no_picker">No file picker available</string>
 
+    <!-- Picture adjustment, applied at export -->
+    <string name="menu_adjust">Adjust picture…</string>
+    <string name="adjust_title">Adjust picture (at export)</string>
+    <string name="adjust_brightness">Brightness %1$s</string>
+    <string name="adjust_contrast">Contrast %1$s</string>
+    <string name="adjust_saturation">Saturation %1$s</string>
+    <string name="adjust_this_frame">This frame</string>
+    <string name="adjust_marked_run">Marked run %1$d–%2$d</string>
+    <string name="adjust_reset">Reset</string>
+    <string name="adjust_applied">Adjustment set on %1$d frame(s) — the export applies it; the photographs are untouched</string>
+    <string name="adjust_cleared">Adjustment taken off %1$d frame(s)</string>
+
     <!-- Title and credit cards -->
     <string name="menu_card">Title card…</string>
     <string name="menu_card_edit">Edit this title card…</string>

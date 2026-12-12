@@ -24,6 +24,8 @@ import java.net.URLEncoder
 data class FrameMeta(
     /** Set when this frame is a title card the app drew, so it can be edited again. */
     val card: Card? = null,
+    /** Brightness, contrast and saturation, applied at export only. */
+    val adjust: Adjust = Adjust.NONE,
 ) {
     val isDefault get() = this == NONE
 
@@ -53,6 +55,9 @@ object FrameData {
         if (m.isDefault) return null
         val parts = mutableListOf("$KEY$index")
         m.card?.let { parts += "card=" + (if (it.dark) "d:" else "l:") + enc(it.text) }
+        if (!m.adjust.isIdentity) parts += "adj=" + listOf(
+            m.adjust.brightness, m.adjust.contrast, m.adjust.saturation,
+        ).joinToString(",") { java.lang.String.format(java.util.Locale.US, "%.3f", it) }
         return parts.joinToString(" ")
     }
 
@@ -84,6 +89,13 @@ object FrameData {
                     }
                     val text = dec(v.substring(2)) ?: return null
                     m = m.copy(card = Card(text, dark))
+                }
+                "adj" -> {
+                    // Parsed with toFloatOrNull, which reads only a point, and written
+                    // in Locale.US for the same reason the export durations are.
+                    val v = v.split(',').map { it.toFloatOrNull() ?: return null }
+                    if (v.size != 3) return null
+                    m = m.copy(adjust = Adjust(v[0], v[1], v[2]).clamped())
                 }
             }
         }
