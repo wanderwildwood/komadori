@@ -5480,7 +5480,7 @@ class CaptureActivity : Activity() {
         clearAim()
         // say(), not status.text: delete, move and undo all run from Review, where the
         // status line is hidden and the message would never be seen.
-        say("Reshoot/insert cancelled — $reason")
+        say(getString(R.string.reshoot_canceled, reason))
     }
 
     /**
@@ -5647,7 +5647,7 @@ class CaptureActivity : Activity() {
         val i = reviewIndex
         if (i !in fs.indices) return
         val neighbours = listOfNotNull(fs.getOrNull(i - 1), fs.getOrNull(i + 1))
-        if (neighbours.isEmpty()) { reviewLabel.text = "No neighbour to match"; return }
+        if (neighbours.isEmpty()) { reviewLabel.text = getString(R.string.no_neighbor); return }
 
         reviewLabel.text = "matching…"
         busy = true
@@ -5694,7 +5694,7 @@ class CaptureActivity : Activity() {
 
             if (generation != mutationGeneration) {
                 src.recycle(); out.recycle()
-                runOnUiThread { busy = false; reviewLabel.text = "Cancelled — the sequence changed" }
+                runOnUiThread { busy = false; reviewLabel.text = getString(R.string.match_canceled_changed) }
                 return@Thread
             }
             // ⚠ No backup, no match. This used to copy the original across unguarded
@@ -6052,7 +6052,7 @@ class CaptureActivity : Activity() {
                 // Refuse to speak about a sequence that moved under the measurement,
                 // rather than describing the film that used to be there.
                 if (generation != mutationGeneration) {
-                    say("Stopped measuring — the sequence changed."); return@runOnUiThread
+                    say(getString(R.string.flicker_changed)); return@runOnUiThread
                 }
                 say(when {
                     dd == null -> "Could not measure."
@@ -6116,7 +6116,7 @@ class CaptureActivity : Activity() {
                 busy = false
                 scanningMovement = false
                 when {
-                    generation != mutationGeneration -> say("Stopped — the sequence changed.")
+                    generation != mutationGeneration -> say(getString(R.string.drift_changed))
                     comparisons == 0 -> say("Could not compare these frames.")
                     jumps.isEmpty() -> say(
                         "Steady: no camera movement across $comparisons pairs — worst %.0f px at frame %d"
@@ -6567,20 +6567,7 @@ class CaptureActivity : Activity() {
         // rather than a filter because the demuxer's rescale happens at decode, before
         // any -vf could undo it.
         val preamble = if (!mixed || common == null) "" else
-            "# WARNING: this sequence mixes frame sizes: ${Export.sizeSummary(sizes)}.\n" +
-            "# That means more than one lens was used -- the tele sensor on this phone\n" +
-            "# is sixteen pixels narrower than the other two.\n" +
-            "#\n" +
-            "# ffmpeg's concat demuxer takes its geometry from the FIRST frame and\n" +
-            "# rescales every frame after it WITHOUT SAYING SO, so the command below on\n" +
-            "# its own would squash most of the film horizontally.\n" +
-            "#\n" +
-            "# Run this first. It crops every frame to the size they all share, which is\n" +
-            "# exact -- it only discards pixels, where rescaling invents them.\n" +
-            "mkdir -p normalised\n" +
-            "for f in frame_*.jpg; do ffmpeg -noautorotate -loglevel error -i \"\$f\" " +
-            "-vf \"crop=${common.w}:${common.h}\" -q:v 1 -y \"normalised/\$f\"; done\n" +
-            "cp export.txt normalised/ && cd normalised\n\n"
+            getString(R.string.export_mixed_preamble, Export.sizeSummary(sizes), common.w, common.h)
 
         // Keying goes in the export rather than the capture: the frames stay exactly
         // as shot, and the key can be re-run with different tolerances without
@@ -8123,18 +8110,15 @@ class CaptureActivity : Activity() {
         if (fs.isNotEmpty()) {
             val here = frameSize(fs[0])
             if (here == null) {
-                say("⚠ could not read this sequence's frame size — nothing pasted", warn = true)
+                say(getString(R.string.paste_size_unreadable), warn = true)
                 return
             }
             if (here.w != clip.width || here.h != clip.height) {
                 show(AlertDialog.Builder(this)
                     .setTitle("Different frame size")
                     .setMessage(
-                        "The clipboard holds ${clip.width}x${clip.height} frames from " +
-                        "${clip.from}, and this sequence is $here.\n\n" +
-                        "A sequence of two sizes exports distorted with no warning — " +
-                        "ffmpeg takes its shape from the first frame and rescales the " +
-                        "rest. Paste them into a sequence of their own instead.")
+                        getString(R.string.paste_size_mismatch,
+                            "${clip.width}x${clip.height}", clip.from, here.toString()))
                     .setNegativeButton("Close", null))
                 return
             }
@@ -8189,7 +8173,7 @@ class CaptureActivity : Activity() {
         val dir = projectDir ?: return
         val range = scopeRange() ?: run { say("No frames yet."); return }
         val n = frames().size
-        if (range.first == 0 && range.last == n - 1) { say("That is the whole sequence"); return }
+        if (range.first == 0 && range.last == n - 1) { say(getString(R.string.range_whole)); return }
         val dest = Clip.destAfterFrame(n, range.first, range.last, reviewIndex)
         val order = Clip.orderAfterMove(n, range.first, range.last, dest)
         if (order == Clip.identity(n)) { say("The run is already there"); return }
@@ -8275,7 +8259,7 @@ class CaptureActivity : Activity() {
             loadTimings()
             frameCount = frames().size
             showReviewFrame()
-            say("⚠ that edit could not be finished — the sequence was put back", warn = true)
+            say(getString(R.string.edit_put_back), warn = true)
             return false
         }
 
@@ -8359,7 +8343,7 @@ class CaptureActivity : Activity() {
             }
             Reorder.Recovery.Unreadable -> {
                 android.util.Log.w("komadori", "unreadable edit plan in $where; rolled back")
-                "An edit left an unreadable plan — the sequence was put back as it was"
+                getString(R.string.recovery_unreadable)
             }
             Reorder.Recovery.Held -> {
                 android.util.Log.e("komadori", "edit recovery could not finish in $where; holding")
@@ -9443,7 +9427,7 @@ class CaptureActivity : Activity() {
     private fun human(bytes: Long): String = when {
         bytes >= 1L shl 30 -> "%.1f GB".format(bytes.toDouble() / (1L shl 30))
         bytes >= 1L shl 20 -> "%.0f MB".format(bytes.toDouble() / (1L shl 20))
-        else -> "%d KB".format(bytes / 1024)
+        else -> "%d kB".format(bytes / 1024)
     }
 
     /**
@@ -9645,12 +9629,12 @@ class CaptureActivity : Activity() {
      * so backing out of a new sequence leaves no empty folder behind.
      */
     private fun startNewSequence() {
-        if (blockedByWork("start a new sequence")) return
+        if (blockedByWork(getString(R.string.busy_start_film))) return
         // A new film starts at whatever was chosen for new films, not at whatever
         // the last one happened to be shot at.
         val sizeChanged = controller.captureSize != defaultSize
         controller.captureSize = defaultSize
-        if (pullActive) endPull("Focus pull ended — new sequence")
+        if (pullActive) endPull(getString(R.string.pull_new_film))
         clearIncrements()
         // The brightness baseline belongs to the sequence it was measured in. Carried
         // over, the first frame of a new film was compared against the last frame of
@@ -9697,7 +9681,7 @@ class CaptureActivity : Activity() {
 
     private fun switchTo(dir: File) {
         if (blockedByWork("switch")) return
-        if (pullActive) endPull("Focus pull ended — the sequence changed")
+        if (pullActive) endPull(getString(R.string.pull_film_changed))
         clearIncrements()
         // A background write resolved .originals/ and .thumbs/ against whatever
         // projectDir was when it started. Changing it out from under one would land
@@ -10059,18 +10043,14 @@ class CaptureActivity : Activity() {
                         controller.relock(fromRecord(rec)) { applied ->
                             runOnUiThread {
                                 tintStatus(); refreshToggles(); updateManualGating()
-                                if (applied) say("Exposure lock restored — " +
-                                    "${LockRecord.describe(rec)}, as this sequence was shot")
-                                else say("⚠ this sequence was shot locked at " +
-                                    "${LockRecord.describe(rec)} and the lock could NOT be " +
-                                    "restored — the next frames will not match", warn = true)
+                                if (applied) say(getString(R.string.lock_restored, LockRecord.describe(rec)))
+                                else say(getString(R.string.lock_not_restored, LockRecord.describe(rec)), warn = true)
                             }
                         }
                     } else if (rec != null && frames().isNotEmpty()) {
                         // Said rather than silently skipped: the frames were shot under
                         // a lock, and this lens cannot reproduce it.
-                        say("⚠ this sequence was shot on another lens, locked at " +
-                            "${LockRecord.describe(rec)} — switch back to restore it", warn = true)
+                        say(getString(R.string.lock_other_lens, LockRecord.describe(rec)), warn = true)
                     }
                 }
                 // closeNow() drops the exposure lock, so a resume comes back unlocked.
@@ -10316,7 +10296,7 @@ class CaptureActivity : Activity() {
         // is watching a move, not aiming, and a frame taken the instant they reach for
         // the shutter to stop the clip would be the wrong one. Press again to shoot.
         if (aids.isPlaying) { aids.stopPlay(); return }
-        if (selfTimerAt != 0L) { cancelSelfTimer("Timer cancelled"); return }
+        if (selfTimerAt != 0L) { cancelSelfTimer(getString(R.string.timer_canceled)); return }
         if (selfTimerSeconds <= 0) { shoot(); return }
         // A remote can send a shutter before the views are built -- the key handler
         // guards reviewBar with isInitialized for exactly that reason, one screen up.
@@ -10473,7 +10453,7 @@ class CaptureActivity : Activity() {
                 // Only disturb the field if it is still the arm this press took. If a
                 // new one has been armed while the frame was landing, it belongs to
                 // the animator's next press, not to this one.
-                if (aim == tookAim && aimIndex == tookIndex) invalidateAim("the sequence changed")
+                if (aim == tookAim && aimIndex == tookIndex) invalidateAim(getString(R.string.aim_film_changed))
                 else say("That reshoot target is gone — this frame was appended")
                 useAim = Aim.APPEND
             }
@@ -11148,8 +11128,8 @@ class CaptureActivity : Activity() {
         val nextNotice = if (cancelled.isEmpty()) null else {
             val what = if (cancelled.size == 1) cancelled[0]
                 else cancelled.dropLast(1).joinToString(", ") + " and " + cancelled.last()
-            "Cancelled while the app was away: $what" +
-                if (intervalStoppedByPause) " — set the interval again" else ""
+            if (intervalStoppedByPause) getString(R.string.away_canceled_interval, what)
+            else getString(R.string.away_canceled, what)
         }
         if (nextNotice != null) pendingNotice = nextNotice
         intervalStoppedByPause = false

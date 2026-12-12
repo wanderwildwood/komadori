@@ -41,7 +41,7 @@
     <string name="about_links_head">Links</string>
 
     <string name="about_privacy_head">Privacy</string>
-    <string name="about_privacy">Stop Motion sends nothing anywhere: it has no permission to use the internet. The camera is used only to take your pictures, and the vibration only to confirm a focus lock. Your sequences stay on this phone, in the app\'s own folder, until you export or delete them.</string>
+    <string name="about_privacy">Stop Motion sends nothing anywhere: it has no permission to use the internet. The camera is used only to take your pictures, and the vibration only to confirm a focus lock. Your films stay on this phone, in the app\'s own folder, until you export or delete them.</string>
     <string name="about_terms_head">Terms</string>
     <string name="about_terms">Stop Motion is provided as it is, without any warranty of any kind, as the GNU General Public License says, and you use it at your own risk. Keep a copy of anything you cannot do again.</string>
     <string name="about_credits_head">Credits</string>
@@ -53,7 +53,7 @@
     <string name="privacy_contact_title">How to contact us</string>
     <string name="privacy_contact">Write to email@wanderthe.dev, about your data or anything else.</string>
     <string name="privacy_rights_title">Your rights</string>
-    <string name="privacy_rights">Under the GDPR you can ask to see the data held about you, to have it corrected or deleted, to limit or object to its use, to take a copy with you, to withdraw consent, and to complain to a data protection authority. Since the app keeps what it stores only on your phone, you can do most of this yourself: delete any sequence in the app, clear the app\'s data in Android\'s settings, or uninstall the app.</string>
+    <string name="privacy_rights">Under the GDPR you can ask to see the data held about you, to have it corrected or deleted, to limit or object to its use, to take a copy with you, to withdraw consent, and to complain to a data protection authority. Since the app keeps what it stores only on your phone, you can do most of this yourself: delete any film in the app, clear the app\'s data in Android\'s settings, or uninstall the app.</string>
     <!-- /shared-about -->
     <string name="bar_review">Review</string>
     <string name="bar_no_frames">no frames yet</string>
@@ -107,7 +107,7 @@
     <!-- MP4 export on the phone -->
     <string name="mp4_exporting">Exporting the film</string>
     <string name="mp4_progress">Frame %1$d of %2$d</string>
-    <string name="mp4_cancelled">Export cancelled — nothing was saved</string>
+    <string name="mp4_cancelled">Export canceled — nothing was saved</string>
     <string name="mp4_failed">⚠ The film could not be exported: %1$s</string>
     <string name="mp4_saved_title">Film saved</string>
     <string name="mp4_saved">%1$s, %2$s.</string>
@@ -128,7 +128,7 @@
     <string name="sound_importing">Bringing in the sound…</string>
     <string name="sound_added">Sound track added — %1$ss, kept as it came</string>
     <string name="sound_added_converted">Sound track added — %1$ss, converted to AAC</string>
-    <string name="sound_cancelled">Sound import cancelled</string>
+    <string name="sound_cancelled">Sound import canceled</string>
     <string name="sound_failed">⚠ The sound could not be brought in: %1$s</string>
     <string name="sound_removed">Sound track removed (set aside in .trash)</string>
 
@@ -163,7 +163,7 @@
     <string name="flicker_menu">Flicker report</string>
     <string name="flicker_measuring">measuring…</string>
     <string name="flicker_unreadable">Could not measure.</string>
-    <string name="flicker_changed">Stopped measuring — the sequence changed.</string>
+    <string name="flicker_changed">Stopped measuring — the film changed.</string>
     <string name="flicker_title">Flicker report</string>
     <string name="flicker_none">No frame stands out from its neighbors (limit %1$.1f%%).</string>
     <string name="flicker_too_few">Only %1$d frames can be measured (title cards are left out); the report needs at least %2$d.</string>
@@ -335,7 +335,7 @@
     <string name="move_only_one">There is only one frame, so nowhere to move it</string>
     <string name="move_out_of_range">That is not a frame of this film (1 to %1$d) — nothing was moved</string>
     <string name="move_done">Moved frame %1$d to %2$d</string>
-    <string name="move_aim_cancelled">  ·  the reshoot or insert that was armed is cancelled</string>
+    <string name="move_aim_cancelled">  ·  the reshoot or insert that was armed is canceled</string>
     <string name="move_failed_untouched">⚠ Frame %1$d could not be moved — the film is exactly as it was</string>
     <string name="move_finished_late">⚠ The move hit a problem and was finished on a second pass — frame %1$d is now at %2$d. Check the film.</string>
     <string name="move_failed_check">⚠ The move did not finish and the film could not be confirmed — close the film and open it again, then check it</string>
@@ -401,4 +401,24 @@
     <string name="export_copied">The command is copied, ready to paste</string>
     <string name="export_copy_failed">⚠ The command could not be copied</string>
     <string name="export_share_none">No app on this phone can take the files</string>
+    <string name="match_canceled_changed">Canceled — the film changed</string>
+    <string name="drift_changed">Stopped — the film changed.</string>
+    <string name="paste_size_unreadable">⚠ could not read this film\'s frame size — nothing pasted</string>
+    <string name="paste_size_mismatch">The clipboard holds %1$s frames from %2$s, and this film is %3$s.\n\nA film of two sizes exports distorted with no warning — ffmpeg takes its shape from the first frame and rescales the rest. Paste them into a film of their own instead.</string>
+    <string name="range_whole">That is the whole film</string>
+    <string name="edit_put_back">⚠ that edit could not be finished — the film was put back</string>
+    <string name="recovery_unreadable">An edit left an unreadable plan — the film was put back as it was</string>
+    <string name="busy_start_film">start a new film</string>
+    <string name="pull_new_film">Focus pull ended — new film</string>
+    <string name="pull_film_changed">Focus pull ended — the film changed</string>
+    <string name="lock_restored">Exposure lock restored — %1$s, as this film was shot</string>
+    <string name="lock_not_restored">⚠ this film was shot locked at %1$s and the lock could NOT be restored — the next frames will not match</string>
+    <string name="lock_other_lens">⚠ this film was shot on another lens, locked at %1$s — switch back to restore it</string>
+    <string name="aim_film_changed">the film changed</string>
+    <string name="reshoot_canceled">Reshoot/insert canceled — %1$s</string>
+    <string name="no_neighbor">No neighbor to match</string>
+    <string name="timer_canceled">Timer canceled</string>
+    <string name="away_canceled">Canceled while the app was away: %1$s</string>
+    <string name="away_canceled_interval">Canceled while the app was away: %1$s — set the interval again</string>
+    <string name="export_mixed_preamble"># WARNING: this film mixes frame sizes: %1$s.\n# That means more than one lens was used -- the tele sensor on this phone\n# is sixteen pixels narrower than the other two.\n#\n# ffmpeg\'s concat demuxer takes its geometry from the FIRST frame and\n# rescales every frame after it WITHOUT SAYING SO, so the command below on\n# its own would squash most of the film horizontally.\n#\n# Run this first. It crops every frame to the size they all share, which is\n# exact -- it only discards pixels, where rescaling invents them.\nmkdir -p normalized\nfor f in frame_*.jpg; do ffmpeg -noautorotate -loglevel error -i \"$f\" -vf \"crop=%2$d:%3$d\" -q:v 1 -y \"normalized/$f\"; done\ncp export.txt normalized/ &amp;&amp; cd normalized\n\n</string>
 </resources>

@@ -13,9 +13,9 @@ That is the whole policy. The rest of this page is the evidence for it.
 - **Vibration** (`VIBRATE`): one short tick that confirms a focus lock, so it can be felt
   without looking up from the puppet.
 
-## Where your sequences are
+## Where your films are
 
-Every sequence, frame and export is saved in the app's own folder on this phone. Nothing goes into
+Every film, frame and export is saved in the app's own folder on this phone. Nothing goes into
 a cloud backup or a phone-to-phone transfer, and nothing is read from anywhere else except the
 pictures you choose to import with Android's own picker.
 
@@ -42,5 +42,5 @@ If you are in the EU, the EEA or the UK, the GDPR gives you the right to:
 
 Similar laws elsewhere, such as the CCPA in California, give you the right to know, delete and correct, and to opt out of the sale or sharing of your data. Nothing from Stop Motion is sold or shared.
 
-Since Stop Motion keeps what it stores only on your phone, you can exercise most of these rights yourself: delete any sequence in the app, clear the app's data in Android's settings, or uninstall the app, which deletes all of it. For anything you cannot do yourself, write to the address above.
+Since Stop Motion keeps what it stores only on your phone, you can exercise most of these rights yourself: delete any film in the app, clear the app's data in Android's settings, or uninstall the app, which deletes all of it. For anything you cannot do yourself, write to the address above.
 <!-- /shared-about privacy section -->
