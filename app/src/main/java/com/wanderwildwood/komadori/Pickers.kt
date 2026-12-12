@@ -1,0 +1,44 @@
+package com.wanderwildwood.komadori
+
+import android.content.Intent
+import android.net.Uri
+
+/**
+ * The system file pickers this app hands work to, through the Storage Access
+ * Framework, the same way Import images already does. Nothing here needs a storage
+ * permission: the picker grants access to exactly the one document chosen.
+ */
+object Pickers {
+
+    /** Request codes. REQ_IMPORT (41) lives in CaptureActivity and is not reused. */
+    const val REQ_EXPORT_MP4 = 42
+    const val REQ_SOUND = 43
+
+    const val MP4 = "video/mp4"
+
+    /** Where the finished film should go, chosen by the animator, named after the film. */
+    fun createMp4(title: String): Intent =
+        Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = MP4
+            putExtra(Intent.EXTRA_TITLE, title)
+        }
+
+    /** One audio file to become the film's sound track. */
+    fun openAudio(): Intent =
+        Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "audio/" + "*"
+        }
+
+    /**
+     * Hand a saved film to another app. The read grant goes with it, so the receiver
+     * can open the document without any permission of its own.
+     */
+    fun share(uri: Uri, chooserTitle: String): Intent =
+        Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+            type = MP4
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }, chooserTitle).apply { addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+}

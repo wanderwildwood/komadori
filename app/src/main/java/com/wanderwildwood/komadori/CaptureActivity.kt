@@ -5888,6 +5888,56 @@ class CaptureActivity : Activity() {
         }
     }
 
+    // ------------------------------------------------------- MP4 on the phone
+
+    private val mp4Flow by lazy {
+        Mp4ExportFlow(this, ::show, { m, w -> say(m, w) }, { busy = it })
+    }
+
+    /** Ask where the film should go; the export itself starts when the picker answers. */
+    private fun startMp4Export() {
+        playing = false
+        if (blockedByWork("export it")) return
+        val dir = projectDir
+        if (dir == null || frames().isEmpty()) { say(getString(R.string.mp4_no_frames)); return }
+        runCatching { startActivityForResult(Pickers.createMp4("${dir.name}.mp4"), Pickers.REQ_EXPORT_MP4) }
+            .onFailure { say(getString(R.string.no_picker)) }
+    }
+
+    /** The answers from the pickers the newer features open. True when handled. */
+    private fun onPickerResult(requestCode: Int, resultCode: Int, data: Intent?): Boolean {
+        when (requestCode) {
+            Pickers.REQ_EXPORT_MP4 -> {
+                val uri = data?.data
+                if (resultCode == RESULT_OK && uri != null) runMp4Export(uri)
+            }
+            else -> return false
+        }
+        return true
+    }
+
+    /**
+     * Snapshot the film and hand it to the encoder.
+     *
+     * The frames, holds and rate are copied now, and `busy` holds every edit off
+     * until the export finishes, so the film cannot renumber under the worker.
+     */
+    private fun runMp4Export(target: android.net.Uri) {
+        if (blockedByWork("export it")) return
+        val fs = frames()
+        if (fs.isEmpty()) { say(getString(R.string.mp4_no_frames)); return }
+        // The size every frame can supply, as the desktop export crops to: frames
+        // from two lenses differ by sixteen pixels, and the encoder crops each one
+        // to this shape rather than squashing it.
+        val common = Export.commonSize(fs.mapNotNull { frameSize(it) })
+            ?: run { say(getString(R.string.mp4_no_size), true); return }
+        val ratio = ASPECTS.getOrElse(aspectIndex) { ASPECTS[0] }.second
+        val size = Mp4Plan.deliverySize(Mp4Plan.Dims(common.w, common.h), ratio)
+        val holdList = fs.indices.map { holdAt(it) }
+        val fps = baseFps
+        mp4Flow.start({ out -> Mp4Encoder.Job(fs, holdList, fps, size, out) }, target)
+    }
+
     // ------------------------------------------------------- review & playback
 
     /**
@@ -7477,6 +7527,7 @@ class CaptureActivity : Activity() {
             Act("Check drift across the sequence") { reportDrift() },
             Act("Check for camera movement") { reportMovement() },
             Act("Export") { writeExportList() },
+            Act(getString(R.string.menu_export_mp4)) { startMp4Export() },
             Act("Just the picture (long-press it to come back)") { setBare(true) },
         )
         showMenuInBar("Frame ${reviewIndex + 1} of ${frames().size}",
@@ -7832,6 +7883,7 @@ class CaptureActivity : Activity() {
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (onPickerResult(requestCode, resultCode, data)) return
         if (requestCode != REQ_IMPORT || resultCode != RESULT_OK || data == null) return
 
         val uris = mutableListOf<android.net.Uri>()
