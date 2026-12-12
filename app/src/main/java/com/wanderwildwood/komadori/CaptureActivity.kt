@@ -3921,6 +3921,9 @@ class CaptureActivity : Activity() {
         MenuItem("Framing…") { showMenu("Framing", framingMenu(), ::openMenu) },
         MenuItem("Picture…") { showMenu("Picture", pictureMenu(), ::openMenu) },
         MenuItem("Green screen…") { showMenu("Green screen", greenMenu(), ::openMenu) },
+        MenuItem(getString(R.string.menu_about)) {
+            startActivity(android.content.Intent(this, AboutActivity::class.java))
+        },
     )
 
     private fun focusMenu(): List<MenuItem> = listOf(
