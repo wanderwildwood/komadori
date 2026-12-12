@@ -3168,6 +3168,8 @@ class CaptureActivity : Activity() {
             // BEFORE the count is taken. A renumber the process died inside leaves
             // frames under tmp_ names that frameCountIn cannot see, and the next
             // shutter press would then append over one of them.
+            if (recoverSwaps(latest) > 0) pendingNotice =
+                "Finished an interrupted frame move — nothing was lost"
             val repaired = repairInterruptedRenumber(latest)
             if (repaired > 0) pendingNotice =
                 "Finished an interrupted renumber — $repaired frames, all present"
@@ -4893,6 +4895,15 @@ class CaptureActivity : Activity() {
         val a = reviewIndex
         val b = a + by
         if (a !in fs.indices || b !in fs.indices) { reviewLabel.text = "At the end"; return }
+        // A frame stranded by an earlier swap that could not be put back must not be
+        // renamed over by this one.
+        recoverSwaps(dir)
+        val swapNames = listOf("jpg", "dng").map { Projects.swapName(a + 1, b + 1, it) }
+        if (listOfNotNull(dir, thumbsDir(), originalsDir()).any { d ->
+                swapNames.any { File(d, it).exists() } }) {
+            say("⚠ an earlier move left a frame under a swap_ name — nothing was moved", warn = true)
+            return
+        }
 
         invalidateAim("frames were reordered")
         noteRenumbered()
@@ -4903,7 +4914,7 @@ class CaptureActivity : Activity() {
             val fa = File(dir, "frame_%04d.%s".format(a + 1, ext))
             val fb = File(dir, "frame_%04d.%s".format(b + 1, ext))
             if (!fa.exists() && !fb.exists()) continue
-            val tmp = File(dir, "swap_.%s".format(ext))
+            val tmp = File(dir, Projects.swapName(a + 1, b + 1, ext))
             if (fa.exists()) fa.renameTo(tmp)
             if (fb.exists()) fb.renameTo(fa)
             if (tmp.exists()) tmp.renameTo(fb)
@@ -4911,7 +4922,7 @@ class CaptureActivity : Activity() {
         for (d in listOfNotNull(thumbsDir(), originalsDir())) {
             val ta = File(d, "frame_%04d.jpg".format(a + 1))
             val tb = File(d, "frame_%04d.jpg".format(b + 1))
-            val tmp = File(d, "swap_.jpg")
+            val tmp = File(d, Projects.swapName(a + 1, b + 1, "jpg"))
             if (ta.exists()) ta.renameTo(tmp)
             if (tb.exists()) tb.renameTo(ta)
             if (tmp.exists()) tmp.renameTo(tb)
@@ -4923,6 +4934,33 @@ class CaptureActivity : Activity() {
         reviewIndex = b
         showReviewFrame()
         refreshOnion()
+    }
+
+    /**
+     * Put back any frame a killed swap left under a swap_ name, where it can be told
+     * where it belongs (see Projects.swapHome). One that cannot is left exactly where
+     * it is; a stranded thumbnail is only a cache and is dropped instead.
+     *
+     * @return how many files were put back
+     */
+    private fun recoverSwaps(dir: File): Int {
+        var back = 0
+        val thumbs = File(dir, ".thumbs")
+        for (d in listOf(dir, thumbs, File(dir, ".originals"))) {
+            val stranded = d.listFiles { f: File -> Projects.isSwapName(f.name) } ?: continue
+            for (f in stranded) {
+                if (d == thumbs) { f.delete(); continue }
+                // The old fixed name is placed by the gap in the numbering, which only
+                // means something among the frames themselves: .originals holds a
+                // backup for a few frames, not one for each.
+                if (d != dir && f.name == "swap_.jpg") continue
+                val present = d.list()?.toSet() ?: emptySet()
+                val home = Projects.swapHome(f.name, present) ?: continue
+                if (f.renameTo(File(d, home))) back++
+            }
+        }
+        if (back > 0) android.util.Log.w("komadori", "put back $back files from an interrupted move in ${dir.name}")
+        return back
     }
 
     /** Every file that belongs to a frame and must move with it. */
@@ -8435,6 +8473,7 @@ class CaptureActivity : Activity() {
         scanningDrift = false
         scanningMovement = false
         clearOnionCache()
+        if (recoverSwaps(dir) > 0) say("Finished an interrupted frame move — nothing was lost")
         repairInterruptedRenumber(dir)
         finishInterruptedRange(dir)?.let { say(it, warn = true) }
         frameCount = frameCountIn(dir)

@@ -257,4 +257,61 @@ class SequenceStateTest {
         // A frame counted in this session whose file has not been listed yet.
         assertEquals(7, Projects.appendNumber(listOf("frame_0001.jpg"), 6))
     }
+
+    // ------------------------------------------------------------ swap recovery
+
+    private fun frames(vararg n: Int, ext: String = "jpg") =
+        n.map { "frame_%04d.$ext".format(it) }.toSet()
+
+    @Test
+    fun `a swap name carries both slots`() {
+        assertEquals("swap_0004_0005.jpg", Projects.swapName(4, 5, "jpg"))
+        assertEquals("frame_0004.dng",
+            Projects.swapHome("swap_0004_0005.dng", frames(1, 2, 3, 5, ext = "dng")))
+    }
+
+    /** Killed after A went out: A's slot is empty, so it goes back and nothing changed. */
+    @Test
+    fun `killed after the first rename the frame goes back to its own slot`() {
+        val present = frames(1, 2, 3, 5, 6) + "swap_0004_0005.jpg"
+        assertEquals("frame_0004.jpg", Projects.swapHome("swap_0004_0005.jpg", present))
+    }
+
+    /** Killed after B moved into A: B's slot is empty, so the swap is finished. */
+    @Test
+    fun `killed after the second rename the swap is finished`() {
+        val present = frames(1, 2, 3, 4, 6) + "swap_0004_0005.jpg"
+        assertEquals("frame_0005.jpg", Projects.swapHome("swap_0004_0005.jpg", present))
+    }
+
+    /** Moving earlier: A is the later frame. */
+    @Test
+    fun `a move earlier recovers the same way`() {
+        assertEquals("frame_0005.jpg",
+            Projects.swapHome("swap_0005_0004.jpg", frames(1, 2, 3, 4, 6)))
+        assertEquals("frame_0004.jpg",
+            Projects.swapHome("swap_0005_0004.jpg", frames(1, 2, 3, 5, 6)))
+    }
+
+    /** Both slots full: renaming anywhere would replace a frame, so it stays put. */
+    @Test
+    fun `a stranded frame with no empty slot is never renamed over anything`() {
+        assertEquals(null, Projects.swapHome("swap_0004_0005.jpg", frames(1, 2, 3, 4, 5, 6)))
+    }
+
+    @Test
+    fun `the old fixed swap name is placed by the one gap`() {
+        // Moving the last frame earlier, killed after the first rename.
+        assertEquals("frame_0006.jpg", Projects.swapHome("swap_.jpg", frames(1, 2, 3, 4, 5)))
+        // Killed after the second: the gap is the neighbour's slot.
+        assertEquals("frame_0003.jpg", Projects.swapHome("swap_.jpg", frames(1, 2, 4, 5, 6)))
+        // Two gaps: no telling which is the swap's.
+        assertEquals(null, Projects.swapHome("swap_.jpg", frames(1, 3, 5, 6)))
+    }
+
+    @Test
+    fun `names that are not swaps have no home`() {
+        assertEquals(null, Projects.swapHome("frame_0004.jpg", frames(1, 2)))
+        assertEquals(null, Projects.swapHome("swap_.dng", frames(1, 2)))
+    }
 }

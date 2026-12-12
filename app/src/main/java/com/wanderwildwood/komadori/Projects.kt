@@ -82,6 +82,64 @@ object Projects {
      */
     fun undoSlot(at: Int, count: Int): Int = at.coerceIn(0, maxOf(0, count))
 
+    /**
+     * The name a frame waits under while it swaps places with a neighbour.
+     *
+     * Both numbers are in it. A swap of A and B is three renames -- A out to this
+     * name, B into A, this name into B -- and a process killed between them leaves a
+     * frame under it that frames() cannot see. With only one fixed name ("swap_")
+     * nothing could say where it belonged, and the next swap renamed straight over
+     * it: a photograph gone for good.
+     */
+    fun swapName(from: Int, to: Int, ext: String) = "swap_%04d_%04d.%s".format(from, to, ext)
+
+    private val SWAP_RE = Regex("""^swap_(\d+)_(\d+)\.(\w+)$""")
+
+    /**
+     * Where a stranded swap file goes back, or null to leave it where it is.
+     *
+     * Killed after the first rename, the swap file's own slot is empty: it goes back
+     * there and nothing has changed. Killed after the second, its own slot holds the
+     * neighbour and the neighbour's slot is empty: it goes there and the swap is
+     * finished. With both slots full there is no empty home and guessing would rename
+     * over a frame, so it is left alone -- and moveFrame refuses while it is there.
+     *
+     * @param present every file name in the same directory
+     */
+    fun swapHome(stranded: String, present: Set<String>): String? {
+        if (stranded == "swap_.jpg") return legacySwapHome(present)
+        val m = SWAP_RE.matchEntire(stranded) ?: return null
+        val (a, b, ext) = m.destructured
+        val mine = "frame_%04d.%s".format(a.toInt(), ext)
+        val theirs = "frame_%04d.%s".format(b.toInt(), ext)
+        return when {
+            mine !in present -> mine
+            theirs !in present -> theirs
+            else -> null
+        }
+    }
+
+    /**
+     * The same answer for the old fixed name, which carries no numbers, so the
+     * numbering has to supply them: the one JPEG missing from an otherwise
+     * contiguous run, or the slot after the last when there is no gap. More than one
+     * gap and there is no telling which was the swap's, so it is left alone. Raws are
+     * not guessed at this way at all: a frame may simply have none.
+     */
+    private fun legacySwapHome(present: Set<String>): String? {
+        val numbers = present.filter { it.startsWith("frame_") && it.endsWith(".jpg") }
+            .map { frameIndex(it) }.filter { it > 0 }.toSet()
+        val max = numbers.maxOrNull() ?: 0
+        val gaps = (1..max).filter { it !in numbers }
+        return when (gaps.size) {
+            0 -> "frame_%04d.jpg".format(max + 1)
+            1 -> "frame_%04d.jpg".format(gaps[0])
+            else -> null
+        }
+    }
+
+    fun isSwapName(name: String) = name.startsWith("swap_")
+
     fun freeDir(root: File, stamp: String): File {
         var d = File(root, stamp)
         var n = 2
