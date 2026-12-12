@@ -39,5 +39,5 @@ fun AboutDialog(onDismiss: () -> Unit) {
         contact = stringResource(R.string.about_contact_head),
         links = stringResource(R.string.about_links_head),
     )
-    HouseAboutDialog(data, labels, R.drawable.llama, onDismiss)
+    HouseAboutDialog(data, labels, R.drawable.llama_white, onDismiss)
 }
