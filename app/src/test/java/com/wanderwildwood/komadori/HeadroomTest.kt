@@ -45,4 +45,18 @@ class HeadroomTest {
         assertEquals(74_000L, l.frames)
         assertFalse(l.onBattery)
     }
+
+    /** Twelve frames shot, then a switch from a 500-frame film to a 10-frame one. */
+    @Test fun `switching films keeps the frames shot this session`() {
+        val start = 488                       // sampled when the 500-frame film had 488
+        val after = Headroom.rebase(start, oldCount = 500, newCount = 10)
+        assertEquals(12, 10 - after)
+        // And back again, with three more shot in between.
+        val back = Headroom.rebase(after, oldCount = 13, newCount = 500)
+        assertEquals(15, 500 - back)
+    }
+
+    @Test fun `a new empty film keeps the count too`() {
+        assertEquals(7, 0 - Headroom.rebase(93, oldCount = 100, newCount = 0))
+    }
 }

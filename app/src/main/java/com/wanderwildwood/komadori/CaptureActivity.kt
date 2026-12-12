@@ -8474,6 +8474,7 @@ class CaptureActivity : Activity() {
         clearAim()
         if (::marks.isInitialized) marks.clear()
         projectDir = null
+        framesAtStart = Headroom.rebase(framesAtStart, frameCount, 0)
         frameCount = 0
         holds.clear()
         // The note describes the film it was written on ("light, set, what happened").
@@ -8524,6 +8525,7 @@ class CaptureActivity : Activity() {
         if (recoverSwaps(dir) > 0) say("Finished an interrupted frame move — nothing was lost")
         repairInterruptedRenumber(dir)
         finishInterruptedRange(dir)?.let { say(it, warn = true) }
+        framesAtStart = Headroom.rebase(framesAtStart, frameCount, frameCountIn(dir))
         frameCount = frameCountIn(dir)
         val dngBefore = controller.dngEnabled
         val sizeBefore = controller.captureSize

@@ -35,4 +35,17 @@ object Headroom {
         val onBattery = (battNow / perFrame).toLong().coerceAtLeast(0)
         return if (onBattery < storageFrames) Left(onBattery, true) else Left(storageFrames, false)
     }
+
+    /**
+     * Where the session's frame baseline moves to when the film changes.
+     *
+     * The drain is measured as frames shot since the battery was sampled, read as the
+     * open film's count minus a baseline. Switching films changes the count by however
+     * many frames the other film has, none of them shot now: from a 500-frame film to
+     * a 10-frame one the count went negative and the estimate vanished; the other way
+     * it gained 490 frames and claimed the battery would last for ever. Moving the
+     * baseline by the same jump keeps the frames actually shot in this session.
+     */
+    fun rebase(framesAtStart: Int, oldCount: Int, newCount: Int): Int =
+        framesAtStart + (newCount - oldCount)
 }
