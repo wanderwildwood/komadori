@@ -8518,6 +8518,10 @@ class CaptureActivity : Activity() {
         projectDir = null
         frameCount = 0
         holds.clear()
+        // The note describes the film it was written on ("light, set, what happened").
+        // Kept, it was written into the new film's timing.txt at its first frame and
+        // the new take carried the last one's journal as its own.
+        sequenceNote = ""
         onion.visibility = View.GONE
         markIn = null; markOut = null
         // The still reader is built at the old size and the session around it, so a
