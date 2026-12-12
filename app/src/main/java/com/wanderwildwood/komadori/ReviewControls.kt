@@ -170,7 +170,7 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
 
     val undoShowing get() = undoBar.visibility == View.VISIBLE
 
-    private var arranged: Triple<Int, Int, Float>? = null
+    private var arranged: Triple<Pair<Int, Int>, Float, SafeInset>? = null
 
     /** Where the bar is and how its buttons are laid out, as last arranged. */
     var arrangement: ReviewLayout.Arrangement? = null
@@ -178,16 +178,17 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
 
     /**
      * Lay the buttons out for a screen [widthPx] by [heightPx]: on lines under the
-     * picture, or stacked in the side column. Cheap to call again; it only acts on a
-     * change. Null until there has been a size to arrange for.
+     * picture, or stacked in the side column, in what the camera hole ([inset]) leaves.
+     * Cheap to call again; it only acts on a change. Null until there has been a size
+     * to arrange for.
      */
-    fun arrange(widthPx: Int, heightPx: Int): ReviewLayout.Arrangement? {
+    fun arrange(widthPx: Int, heightPx: Int, inset: SafeInset = SafeInset.ZERO): ReviewLayout.Arrangement? {
         val fontScale = ctx.resources.configuration.fontScale
         if (widthPx <= 0 || heightPx <= 0) return arrangement
-        val key = Triple(widthPx, heightPx, fontScale)
+        val key = Triple(widthPx to heightPx, fontScale, inset)
         if (key == arranged) return arrangement
         arranged = key
-        val a = arrangementFor(widthPx / density, heightPx / density, fontScale)
+        val a = arrangementFor(widthPx / density, heightPx / density, fontScale, inset)
         arrangement = a
         val order = if (a.side) sideButtons else buttons
         for (i in 0 until view.childCount) (view.getChildAt(i) as? LinearLayout)?.removeAllViews()
@@ -207,7 +208,9 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
     }
 
     /** The arrangement for a screen, with Play sized for the longer of its two words. */
-    fun arrangementFor(widthDp: Float, heightDp: Float, fontScale: Float): ReviewLayout.Arrangement {
+    fun arrangementFor(
+        widthDp: Float, heightDp: Float, fontScale: Float, inset: SafeInset = SafeInset.ZERO,
+    ): ReviewLayout.Arrangement {
         val playWord = listOf(ctx.getString(R.string.review_play), ctx.getString(R.string.review_pause))
             .maxByOrNull { it.length } ?: ""
         fun b(v: TextView) =
@@ -217,7 +220,7 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
         return ReviewLayout.arrange(widthDp, heightDp,
             bottom = listOf((transport + extras.map { it.second }).map(::b), actions.map { b(it.second) }),
             side = listOf(transport.map(::b), (actions + extras).map { b(it.second) }),
-            fontScale = fontScale)
+            fontScale = fontScale, inset = inset)
     }
 
     companion object {

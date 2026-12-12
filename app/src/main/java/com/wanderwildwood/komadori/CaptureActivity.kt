@@ -566,6 +566,18 @@ class CaptureActivity : Activity() {
         // used, and waking it risks nudging the rig.
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.setDecorFitsSystemWindows(false)
+        // The whole screen, camera hole included: the picture fills it, and every
+        // control keeps clear of the hole itself (cutoutPx, read from the insets).
+        // Left at DEFAULT, a Pixel 4a cut a black band the hole's height out of the
+        // window on the hole's side in landscape, and a Xiaomi let the hole land on
+        // the status line and the bar.
+        val attrs = window.attributes
+        if (attrs.layoutInDisplayCutoutMode !=
+            android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS) {
+            attrs.layoutInDisplayCutoutMode =
+                android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            window.attributes = attrs
+        }
         window.insetsController?.let {
             it.hide(WindowInsets.Type.systemBars())
             it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
@@ -2357,7 +2369,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 190
+        val EXPECTED_CHECKS = 192
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -2390,6 +2402,17 @@ class CaptureActivity : Activity() {
 
         val steps = ArrayDeque<Pair<String, () -> Unit>>()
 
+        // The camera hole: every control on the viewfinder inside the part of the
+        // screen the hole leaves. Trivially true on a phone without one, so the count
+        // does not depend on the phone; it is the Pixel 4a and the Xiaomi it is for.
+        steps.add("check the viewfinder's controls keep clear of the camera hole" to {
+            val on = onTheHoleBand(listOf("battery line" to headroom, "lens row" to lensRow,
+                "onion" to onionBox, "status" to status, "Review" to bar.thumbTarget,
+                "shutter" to bar.shutterTarget, "Settings" to bar.settingsTarget,
+                "Compare" to compareButton, "Play" to aids.playChip))
+            check("cutout: no viewfinder control is in the camera hole's band", on.isEmpty(),
+                "$on in $cutoutPx")
+        })
         steps.add("lock exposure" to { lock() })
         steps.add("check the lock is claimed only if held" to {
             val held = controller.locked != null
@@ -2727,7 +2750,10 @@ class CaptureActivity : Activity() {
             val wide = screen.width > screen.height
             check("arrange: the bar is beside the picture on a wide screen, under it on a tall one",
                 reviewSide == wide && reviewUi.arrangement?.side == wide &&
-                    (if (wide) reviewDock.width <= screen.width / 2 && reviewDock.height == screen.height
+                    // The column is at most half of what the camera hole leaves; it
+                    // reaches over a hole on its own side, so that band is not counted.
+                    (if (wide) reviewDock.width - cutoutPx.right <=
+                        (screen.width - cutoutPx.left - cutoutPx.right) / 2 && reviewDock.height == screen.height
                      else reviewDock.width == screen.width),
                 "side $reviewSide on ${screen.width}x${screen.height}, bar ${reviewDock.width}x${reviewDock.height}")
             check("arrange: beside the picture, the bar covers none of it and the corner labels keep clear",
@@ -2736,6 +2762,11 @@ class CaptureActivity : Activity() {
                     reviewBar.bottom <= screen.height),
                 "picture to ${reviewImage.right}, bar from ${reviewDock.left}, " +
                     "length ${reviewUi.summary.left}..${reviewUi.summary.right}, bar to ${reviewBar.bottom}")
+            val inBand = onTheHoleBand(listOf("Close" to reviewUi.close, "length" to reviewUi.summary,
+                "strip" to stripScroll, "label" to reviewLabel, "Timing" to reviewUi.timing, "Play" to playButton) +
+                row.filterNotNull().map { it.text.toString() to it })
+            check("cutout: no Review control is in the camera hole's band", inBand.isEmpty(),
+                "$inBand in $cutoutPx")
             check("chrome: Close and the film's length are over the picture",
                 reviewUi.close.isShown && reviewUi.summary.isShown &&
                     reviewUi.summary.text.contains("fps"), reviewUi.summary.text.toString())
@@ -3685,6 +3716,11 @@ class CaptureActivity : Activity() {
     private fun buildUi(): View {
         val root = FrameLayout(this)
         root.setBackgroundColor(Color.BLACK)
+        screenRoot = root
+        // The camera hole's insets arrive here first, before the first layout, and
+        // again whenever they change -- a half turn from one side to the other
+        // included, which changes no size and so wakes no layout listener.
+        root.setOnApplyWindowInsetsListener { _, wi -> takeCutout(wi); wi }
 
         // Every layer anchored to the picture lives in aids.layer and is zoomed as one:
         // preview, onion skin, reference still, guides, marks, Compare and quick play.
@@ -4786,16 +4822,36 @@ class CaptureActivity : Activity() {
         if (host.width <= 0 || host.height <= 0) return
         val d = resources.displayMetrics.density
         val land = BarSizing.isLandscape(host.width, host.height)
-        val f = BarSizing.scale(land, host.width / d, host.height / d)
+        // Arranged in what the camera hole leaves (ViewfinderLayout takes the inset);
+        // with no hole this is the whole screen, exactly as before.
+        val lay = viewfinderLayout(host) ?: return
+        val f = lay.scale
+        val c = cutoutPx
+        // The bar's shade runs to the edge; its controls are padded out of the hole.
+        val clear = if (land) android.graphics.Insets.of(0, c.top, c.right, c.bottom)
+            else android.graphics.Insets.of(c.left, 0, c.right, c.bottom)
         val lp = bar.layoutParams as FrameLayout.LayoutParams
-        if (land) { lp.width = (BarSizing.wantedDp(true).first * f * d).toInt(); lp.height = -1; lp.gravity = Gravity.END }
+        if (land) { lp.width = (BarSizing.wantedDp(true).first * f * d).toInt() + clear.right; lp.height = -1; lp.gravity = Gravity.END }
         else { lp.width = -1; lp.height = -2; lp.gravity = Gravity.BOTTOM }
         bar.layoutParams = lp
-        bar.layoutFor(land, f)
-        val barW = if (land) lp.width else 0
-        lensRow.fit(f, host.width - dp(14) - dp(8) - barW)
-        val lay = ViewfinderLayout.compute(host.width / d, host.height / d, lenses.size > 1)
+        bar.layoutFor(land, f, clear)
+        val barW = if (land) lp.width else c.right
+        lensRow.fit(f, host.width - dp(14) - dp(8) - barW - c.left)
+        (lensRow.layoutParams as FrameLayout.LayoutParams).let {
+            if (it.leftMargin != dp(14) + c.left || it.topMargin != dp(42) + c.top) {
+                it.leftMargin = dp(14) + c.left; it.topMargin = dp(42) + c.top; lensRow.layoutParams = it
+            }
+        }
+        (headroom.layoutParams as FrameLayout.LayoutParams).let {
+            if (it.leftMargin != dp(14) + c.left || it.topMargin != dp(10) + c.top) {
+                it.leftMargin = dp(14) + c.left; it.topMargin = dp(10) + c.top; headroom.layoutParams = it
+            }
+        }
+        (countdown.layoutParams as FrameLayout.LayoutParams).let {
+            if (it.topMargin != c.top) { it.topMargin = c.top; countdown.layoutParams = it }
+        }
         val ob = onionBox.layoutParams as FrameLayout.LayoutParams
+        ob.leftMargin = c.left
         ob.topMargin = dp(lay.onionColumn.t.toInt()); ob.height = dp(lay.onionColumn.let { (it.b - it.t).toInt() })
         onionBox.layoutParams = ob
         val sl = onionSliderView.layoutParams as FrameLayout.LayoutParams
@@ -4810,34 +4866,78 @@ class CaptureActivity : Activity() {
         bar.post { applyBarInsets() }
     }
 
-    /** Keep the status line, scopes and manual sliders clear of the bar. */
+    /** Keep the status line, scopes and manual sliders clear of the bar, and of the camera hole. */
     private fun applyBarInsets() {
         val host = bar.parent as? View ?: return
         if (bar.width <= 0 || bar.height <= 0) return
         val land = BarSizing.isLandscape(host.width, host.height)
-        val rightClear = if (land) bar.width else 0
-        val bottomClear = if (land) 0 else bar.height
-        fun FrameLayout.LayoutParams.set(r: Int, b: Int): Boolean {
-            if (rightMargin == r && bottomMargin == b) return false
-            rightMargin = r; bottomMargin = b; return true
+        val c = cutoutPx
+        // The bar already reaches over the hole on its own side (fitBar), so its
+        // width or height counts the hole there; the other edges add the hole's own.
+        val rightClear = if (land) bar.width else c.right
+        val bottomClear = if (land) c.bottom else bar.height
+        fun FrameLayout.LayoutParams.set(l: Int, t: Int, r: Int, b: Int): Boolean {
+            if (leftMargin == l && topMargin == t && rightMargin == r && bottomMargin == b) return false
+            leftMargin = l; topMargin = t; rightMargin = r; bottomMargin = b; return true
         }
         (status.layoutParams as FrameLayout.LayoutParams).let {
-            if (it.set(rightClear + dp(14), bottomClear + dp(10))) status.layoutParams = it
+            if (it.set(dp(14) + c.left, it.topMargin, rightClear + dp(14), bottomClear + dp(10))) status.layoutParams = it
         }
         (histogram.layoutParams as FrameLayout.LayoutParams).let {
-            if (it.set(rightClear + dp(10), bottomClear + dp(52))) histogram.layoutParams = it
+            if (it.set(it.leftMargin, it.topMargin, rightClear + dp(10), bottomClear + dp(52))) histogram.layoutParams = it
         }
         (manualPanel.layoutParams as FrameLayout.LayoutParams).let {
-            if (it.set(0, bottomClear)) manualPanel.layoutParams = it
+            if (it.set(c.left, it.topMargin, 0, bottomClear)) manualPanel.layoutParams = it
         }
         (aids.zoomChip.layoutParams as FrameLayout.LayoutParams).let {
-            if (it.rightMargin != rightClear + dp(14)) {
-                it.rightMargin = rightClear + dp(14); aids.zoomChip.layoutParams = it
-            }
+            if (it.set(it.leftMargin, dp(10) + c.top, rightClear + dp(14), it.bottomMargin)) aids.zoomChip.layoutParams = it
         }
-        val d = resources.displayMetrics.density
-        firstRun.place(ViewfinderLayout.compute(host.width / d, host.height / d, lenses.size > 1),
+        firstRun.place(viewfinderLayout(host) ?: return,
             bar.shutterTarget, bar.thumbTarget, bar.settingsTarget)
+    }
+
+    /** The viewfinder's arrangement on [host], in what the camera hole leaves of it. */
+    private fun viewfinderLayout(host: View): ViewfinderLayout.Result? {
+        if (host.width <= 0 || host.height <= 0) return null
+        val d = resources.displayMetrics.density
+        return ViewfinderLayout.compute(host.width / d, host.height / d, lenses.size > 1, cutoutDp())
+    }
+
+    /** The camera hole's safe insets in pixels, as the window last reported them; none on a phone without one. */
+    private var cutoutPx: android.graphics.Insets = android.graphics.Insets.NONE
+
+    private fun cutoutDp(): SafeInset = cutoutPx.let {
+        SafeInset.ofPx(it.left, it.top, it.right, it.bottom, resources.displayMetrics.density)
+    }
+
+    /**
+     * Which of [views] reach into the band the camera hole keeps, by name: the uitest
+     * harness's check that the controls stand clear of it. Views not shown are skipped.
+     */
+    private fun onTheHoleBand(views: List<Pair<String, View>>): List<String> {
+        val c = cutoutPx
+        val safe = android.graphics.Rect(c.left, c.top, screenRoot.width - c.right, screenRoot.height - c.bottom)
+        val r = android.graphics.Rect()
+        return views.filter { (_, v) ->
+            v.isShown && v.width > 0 && v.height > 0 && v.getGlobalVisibleRect(r) && !safe.contains(r)
+        }.map { it.first }
+    }
+
+    /** The capture screen's own root, where the insets arrive. */
+    private lateinit var screenRoot: FrameLayout
+
+    /**
+     * Take the hole's insets from the window and, when they have moved, lay every
+     * control out again: the viewfinder's (fitBar, which goes on to applyBarInsets)
+     * and Review's. The pages over the screen follow on their own (CutoutPad).
+     */
+    private fun takeCutout(wi: WindowInsets?) {
+        // No insets is "not known yet", not "no hole".
+        val c = CutoutPad.of(wi ?: return)
+        if (c == cutoutPx) return
+        cutoutPx = c
+        if (BuildConfig.DEBUG) android.util.Log.i("komadori.layout", "cutout: $c")
+        screenRoot.post { fitBar(); arrangeReview() }
     }
 
     /** Step to the next lens, wrapping. One control instead of one button per lens. */
@@ -7474,9 +7574,10 @@ class CaptureActivity : Activity() {
         val rootView = reviewDock.parent as? View
         val w = rootView?.width?.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
         val h = rootView?.height?.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
-        val a = reviewUi.arrange(w, h) ?: return
+        val c = cutoutPx
+        val a = reviewUi.arrange(w, h, cutoutDp()) ?: return
         val column = if (a.side) (a.barWidthDp * resources.displayMetrics.density).toInt() else 0
-        val placed = listOf(w, h, column, if (bare) 1 else 0)
+        val placed = listOf(w, h, column, if (bare) 1 else 0, c.left, c.top, c.right, c.bottom)
         if (placed == reviewPlaced && a.side == reviewSide) return
         reviewPlaced = placed
 
@@ -7507,20 +7608,37 @@ class CaptureActivity : Activity() {
                 if (a.side && reviewBar.visibility == View.VISIBLE) View.VISIBLE else View.GONE
         }
 
+        // The camera hole: the column reaches over a hole on the right and pads its
+        // contents out of it, a bar along the bottom pads them in from the hole's
+        // sides, and the picture is never held back from it. All zero without a hole.
+        val dock = if (a.side) column + c.right else column
+        reviewBar.setPadding(dp(10) + (if (a.side) 0 else c.left), dp(6) + (if (a.side) c.top else 0),
+            dp(10) + c.right, dp(6) + c.bottom)
+        reviewFloat.setPadding(dp(10) + (if (a.side) 0 else c.left), 0,
+            dp(10) + (if (a.side) 0 else c.right), dp(6))
+        reviewCaption.setPadding(c.left, 0, 0, c.bottom)
+
         // Picture only hides the bar, and the picture then has the whole screen.
-        val beside = if (a.side && !bare) column else 0
+        val beside = if (a.side && !bare) dock else 0
         reviewImage.layoutParams = FrameLayout.LayoutParams(if (beside > 0) w - beside else -1, -1,
             Gravity.TOP or Gravity.START)
         reviewDock.layoutParams =
-            if (a.side) FrameLayout.LayoutParams(column, -1, Gravity.END)
+            if (a.side) FrameLayout.LayoutParams(dock, -1, Gravity.END)
             else FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)
-        reviewCaption.layoutParams = FrameLayout.LayoutParams(if (a.side) w - column else -1, -2,
+        reviewCaption.layoutParams = FrameLayout.LayoutParams(if (a.side) w - dock else -1, -2,
             Gravity.BOTTOM or Gravity.START)
         // The film's length sits in the picture's top-right corner, which beside a
-        // column is not the screen's.
+        // column is not the screen's. Close sits in the other, both below a hole at
+        // the top and in from one at the side.
         (reviewUi.summary.layoutParams as? FrameLayout.LayoutParams)?.let {
-            it.rightMargin = dp(12) + beside
+            it.rightMargin = dp(12) + (if (beside > 0) beside else c.right)
+            it.topMargin = dp(18) + c.top
             reviewUi.summary.layoutParams = it
+        }
+        (reviewUi.close.layoutParams as? FrameLayout.LayoutParams)?.let {
+            it.leftMargin = dp(12) + c.left
+            it.topMargin = dp(12) + c.top
+            reviewUi.close.layoutParams = it
         }
     }
 
@@ -11273,6 +11391,14 @@ class CaptureActivity : Activity() {
             val d = display ?: return
             if (id != d.displayId || d.rotation == lastDisplayRotation) return
             lastDisplayRotation = d.rotation
+            // The camera hole has gone to another edge. Its new insets reach takeCutout
+            // through the root's insets listener as well; read them here too, now and
+            // again after the next pass, so the controls end up clear of it whichever
+            // of the two comes first. takeCutout acts only on a change.
+            if (::screenRoot.isInitialized) {
+                takeCutout(screenRoot.rootWindowInsets)
+                screenRoot.post { takeCutout(screenRoot.rootWindowInsets) }
+            }
             if (!::preview.isInitialized) return
             bufferSize?.let { size ->
                 preview.post {

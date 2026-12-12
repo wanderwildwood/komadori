@@ -209,6 +209,12 @@ object ReviewLayout {
         val rowHeightDp: Float,
         val thumbWidthDp: Float,
         val thumbHeightDp: Float,
+        /**
+         * The camera hole's safe insets this was arranged around. The bar's contents
+         * keep clear of them (the caller pads the bar by them on the sides it touches);
+         * the picture does not, and fills the band the hole is in.
+         */
+        val inset: SafeInset = SafeInset.ZERO,
     ) {
         /**
          * How many entries of an in-bar menu share a line: two under the picture, as
@@ -219,7 +225,8 @@ object ReviewLayout {
         val menuColumns: Int get() = if (side) 1 else 2
 
         /** The width one menu entry has. In the column that is the column's whole inner width. */
-        val menuCellWidthDp: Float get() = (barWidthDp - 2 * BAR_SIDE_PAD_DP) / menuColumns
+        val menuCellWidthDp: Float get() =
+            (barWidthDp - 2 * BAR_SIDE_PAD_DP - (if (side) 0f else inset.l + inset.r)) / menuColumns
 
         /** How many lines an entry may wrap to before it is cut. */
         val menuMaxLines: Int get() = if (side) 3 else 2
@@ -231,8 +238,8 @@ object ReviewLayout {
          */
         val panelScrollDp: Float
             get() = if (!side) PANEL_SCROLL_DP else
-                (pictureHeightDp - BAR_PAD_DP - SIDE_THUMB_H_DP - PROUD_DP - LABEL_LINE_DP -
-                    PANEL_TITLE_DP - PANEL_CLOSE_DP).coerceAtLeast(0f)
+                (pictureHeightDp - inset.t - inset.b - BAR_PAD_DP - SIDE_THUMB_H_DP - PROUD_DP -
+                    LABEL_LINE_DP - PANEL_TITLE_DP - PANEL_CLOSE_DP).coerceAtLeast(0f)
 
         /**
          * The share of a picture's height left uncovered, for a picture [aspect] wide
@@ -248,7 +255,7 @@ object ReviewLayout {
             val h = minOf(pictureHeightDp, pictureWidthDp / aspect)
             if (h <= 0f) return 1f
             val top = (pictureHeightDp - h) / 2f
-            val coverTop = pictureHeightDp - (if (side) CAPTION_DP else barHeightDp)
+            val coverTop = pictureHeightDp - inset.b - (if (side) CAPTION_DP else barHeightDp)
             val covered = (top + h - maxOf(top, coverTop)).coerceIn(0f, h)
             return 1f - covered / h
         }
@@ -315,6 +322,14 @@ object ReviewLayout {
      *
      * Otherwise: the bar along the bottom at the full width, by [fit], as before.
      *
+     * With a camera hole ([inset]) everything is measured in what the hole leaves:
+     * the lines under the picture are fitted to the width between the insets, and the
+     * column is sized from the clear width and stacked into the clear height, and
+     * stands clear of a hole on the right (the caller pads it by [Arrangement.inset]).
+     * The picture is not held clear: under a bottom bar it still has the whole screen,
+     * and beside a column it has everything up to the column, the band of a hole on
+     * the left included. Which way round the screen is goes by the whole screen.
+     *
      * @param bottom the buttons, grouped for a bar along the bottom
      * @param side the same buttons, grouped (and ordered) for a column; cells index
      *   into this list flattened when the result is a column
@@ -322,23 +337,26 @@ object ReviewLayout {
     fun arrange(
         widthDp: Float, heightDp: Float,
         bottom: List<List<Button>>, side: List<List<Button>>, fontScale: Float = 1f,
+        inset: SafeInset = SafeInset.ZERO,
     ): Arrangement {
+        val clearW = widthDp - inset.l - inset.r
+        val clearH = heightDp - inset.t - inset.b
         if (widthDp <= heightDp || widthDp <= 0f) {
-            val f = fit(widthDp - 2 * BAR_SIDE_PAD_DP, bottom, fontScale)
+            val f = fit(clearW - 2 * BAR_SIDE_PAD_DP, bottom, fontScale)
             return Arrangement(false, widthDp, barHeightDp(f), widthDp, heightDp, f,
-                ROW_H_DP, THUMB_W_DP, THUMB_H_DP)
+                ROW_H_DP, THUMB_W_DP, THUMB_H_DP, inset)
         }
-        val half = widthDp / 2f
-        var column = (widthDp * SIDE_SHARE).coerceIn(SIDE_MIN_DP, SIDE_MAX_DP).coerceAtMost(half)
+        val half = clearW / 2f
+        var column = (clearW * SIDE_SHARE).coerceIn(SIDE_MIN_DP, SIDE_MAX_DP).coerceAtMost(half)
         val fixed = BAR_PAD_DP + SIDE_THUMB_H_DP + PROUD_DP + LABEL_LINE_DP
         var f = stack(column - 2 * BAR_SIDE_PAD_DP, side, fontScale)
-        while (column < half && fixed + f.rows.size * (ROW_MIN_H_DP + GAP_DP) > heightDp) {
+        while (column < half && fixed + f.rows.size * (ROW_MIN_H_DP + GAP_DP) > clearH) {
             column = (column + 8f).coerceAtMost(half)
             f = stack(column - 2 * BAR_SIDE_PAD_DP, side, fontScale)
         }
         val rows = f.rows.size.coerceAtLeast(1)
-        val rowH = ((heightDp - fixed) / rows - GAP_DP).coerceIn(ROW_MIN_H_DP, ROW_H_DP)
-        return Arrangement(true, column, fixed + rows * (rowH + GAP_DP), widthDp - column, heightDp, f,
-            rowH, SIDE_THUMB_W_DP, SIDE_THUMB_H_DP)
+        val rowH = ((clearH - fixed) / rows - GAP_DP).coerceIn(ROW_MIN_H_DP, ROW_H_DP)
+        return Arrangement(true, column, fixed + rows * (rowH + GAP_DP), widthDp - column - inset.r, heightDp, f,
+            rowH, SIDE_THUMB_W_DP, SIDE_THUMB_H_DP, inset)
     }
 }

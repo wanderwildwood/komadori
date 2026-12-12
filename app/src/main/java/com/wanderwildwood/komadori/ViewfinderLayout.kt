@@ -25,6 +25,8 @@ object ViewfinderLayout {
         /** First-run callouts block (D1) and the empty-film card (D2). */
         val d1: R,
         val d2: R,
+        /** How far the bar's contents are held in from its edges, clear of the hole. */
+        val barPad: SafeInset = SafeInset.ZERO,
     )
 
     const val STATUS_H = 36f
@@ -40,8 +42,34 @@ object ViewfinderLayout {
     const val D1_H = 190f
     const val D2_H = 170f
 
-    fun compute(w: Float, h: Float, multiLens: Boolean): Result {
+    /**
+     * @param inset the camera hole's safe insets ([SafeInset]): everything is arranged
+     *   in the part of the screen clear of the hole, and the bar still reaches the
+     *   screen's edge, its contents held clear by [Result.barPad]. With [SafeInset.ZERO]
+     *   the result is exactly what it was before there was an inset to take.
+     */
+    fun compute(w: Float, h: Float, multiLens: Boolean, inset: SafeInset = SafeInset.ZERO): Result {
+        // Which way round the phone is goes by the whole screen, never by what the
+        // hole leaves: the bar must not change sides because of a hole.
         val land = w > h
+        if (inset.isZero) return arrange(w, h, multiLens, land)
+        val cw = (w - inset.l - inset.r).coerceAtLeast(1f)
+        val ch = (h - inset.t - inset.b).coerceAtLeast(1f)
+        val c = arrange(cw, ch, multiLens, land)
+        fun R.shift() = R(l + inset.l, t + inset.t, r + inset.l, b + inset.t)
+        // The bar runs on to the screen's edge so its shade covers the band the hole
+        // is in; its controls are kept out of the band by padding.
+        val bar = c.bar.shift().let {
+            if (land) R(it.l, 0f, w, h) else R(0f, it.t, w, h)
+        }
+        val pad = if (land) SafeInset(0f, inset.t, inset.r, inset.b) else SafeInset(inset.l, 0f, inset.r, inset.b)
+        return c.copy(bar = bar, headroom = c.headroom.shift(), lensRow = c.lensRow.shift(),
+            onionColumn = c.onionColumn.shift(), status = c.status.shift(),
+            d1 = c.d1.shift(), d2 = c.d2.shift(), barPad = pad)
+    }
+
+    /** The arrangement on a [w] by [h] screen with nothing in the way. */
+    private fun arrange(w: Float, h: Float, multiLens: Boolean, land: Boolean): Result {
         val f = BarSizing.scale(land, w, h)
         val (bw, bh) = BarSizing.wantedDp(land)
         val bar = if (land) R(w - bw * f, 0f, w, h) else R(0f, h - bh * f, w, h)

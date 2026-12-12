@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Insets
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
@@ -210,15 +211,20 @@ class ViewfinderBar(
         return BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = s })
     }
 
-    /** Lay the bar out for this orientation at this scale (see [BarSizing]). */
-    fun layoutFor(landscape: Boolean, f: Float) {
+    /**
+     * Lay the bar out for this orientation at this scale (see [BarSizing]). [clear] is
+     * extra padding, in pixels, that keeps the controls out of a camera hole on the
+     * bar's side of the screen while its shade still reaches the edge
+     * (ViewfinderLayout.Result.barPad).
+     */
+    fun layoutFor(landscape: Boolean, f: Float, clear: Insets = Insets.NONE) {
         val c = context
         fun px(v: Float) = c.dpPx(v * f)
 
         background = GradientDrawable(
             if (landscape) GradientDrawable.Orientation.LEFT_RIGHT else GradientDrawable.Orientation.TOP_BOTTOM,
             intArrayOf(Color.TRANSPARENT, Color.argb(110, 0, 0, 0), Color.argb(170, 0, 0, 0)))
-        setPadding(px(8f), px(8f), px(8f), px(8f))
+        setPadding(px(8f) + clear.left, px(8f) + clear.top, px(8f) + clear.right, px(8f) + clear.bottom)
         gravity = if (landscape) Gravity.CENTER_VERTICAL else Gravity.CENTER_HORIZONTAL
 
         main.orientation = if (landscape) VERTICAL else HORIZONTAL

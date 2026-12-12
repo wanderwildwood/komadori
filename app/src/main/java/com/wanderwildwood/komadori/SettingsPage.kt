@@ -212,6 +212,9 @@ class SettingsPage(private val host: SettingsHost, private val onClosed: () -> U
 
     fun show() {
         act.addContentView(root, ViewGroup.LayoutParams(-1, -1))
+        // Over the whole screen, camera hole included: the header and the content
+        // keep clear of the hole, the page's background does not.
+        CutoutPad.keepClear(root)
         root.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
         if (Build.VERSION.SDK_INT >= 33) {
             val cb = android.window.OnBackInvokedCallback { close() }

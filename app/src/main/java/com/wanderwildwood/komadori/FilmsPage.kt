@@ -147,13 +147,18 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
         list.isVerticalScrollBarEnabled = true
         root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        root.addOnLayoutChangeListener { _, l, _, r, _, ol, _, or_, _ ->
-            if (r - l != or_ - ol) relayout((r - l) / density)
+        // The cards are counted across the width the camera hole leaves (the page's
+        // padding, CutoutPad), which changes on a half turn with no change of size.
+        root.addOnLayoutChangeListener { _, l, _, r, _, _, _, _, _ ->
+            relayout((r - l - root.paddingLeft - root.paddingRight) / density)
         }
     }
 
     fun show() {
         act.addContentView(root, ViewGroup.LayoutParams(-1, -1))
+        // Over the whole screen, camera hole included: the header and the content
+        // keep clear of the hole, the page's background does not.
+        CutoutPad.keepClear(root)
         if (Build.VERSION.SDK_INT >= 33) {
             val cb = android.window.OnBackInvokedCallback { close() }
             backCallback = cb
