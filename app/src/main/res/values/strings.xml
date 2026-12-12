@@ -161,4 +161,16 @@
     <string name="card_updated">Title card redrawn</string>
     <string name="card_failed">⚠ The card could not be saved — nothing was changed</string>
     <string name="card_not_placed">⚠ The card could not be put in place: %1$s</string>
+    <string name="flicker_menu">Flicker report</string>
+    <string name="flicker_need_frames">Need at least %1$d frames.</string>
+    <string name="flicker_measuring">measuring…</string>
+    <string name="flicker_unreadable">Could not measure.</string>
+    <string name="flicker_changed">Stopped measuring — the sequence changed.</string>
+    <string name="flicker_title">Exposure report</string>
+    <string name="flicker_none">No frame stands out from its neighbours (limit %1$.1f%%).</string>
+    <string name="flicker_some">%1$d of %2$d frames sit more than %3$.1f%% off their neighbours: %4$s.</string>
+    <string name="flicker_match">Match flagged</string>
+    <string name="flicker_close">Close</string>
+    <string name="flicker_stored">Stored a correction for %1$d frames. The captures are unchanged.</string>
+    <string name="flicker_store_failed">Could not store the corrections.</string>
 </resources>

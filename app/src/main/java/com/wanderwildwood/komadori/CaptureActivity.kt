@@ -5413,6 +5413,80 @@ class CaptureActivity : Activity() {
         return out.ifEmpty { null }
     }
 
+    /**
+     * Which frames sit off their neighbours' brightness, as a graph with those frames
+     * marked, and a stored correction for all of them at once.
+     *
+     * Reads means from applied.log when it covers the film and nothing has been
+     * rewritten since; otherwise from the frames themselves, the way the drift scan does,
+     * under the same exclusion. The match does not touch the captures: it stores gains in
+     * exposure-corrections.txt for whatever applies them at export.
+     */
+    private fun reportFlicker() {
+        if (scanningDrift) { say("Already measuring."); return }
+        if (blockedByWork("measure it")) return
+        val dir = projectDir ?: return
+        val fs = frames()
+        if (fs.size < Flicker.MIN_FRAMES) { say(getString(R.string.flicker_need_frames, Flicker.MIN_FRAMES)); return }
+        say(getString(R.string.flicker_measuring))
+        val generation = mutationGeneration
+        val originalsKept = originalsDir()?.listFiles()?.isNotEmpty() == true
+        scanningDrift = true
+        busy = true
+        Thread {
+            var report: Flicker.Report? = null
+            try {
+                val fromLog = if (originalsKept) null else runCatching {
+                    Flicker.lumasFromLog(File(dir, "applied.log").readLines(), fs.size)
+                }.getOrNull()
+                val lumas: List<Double?> = fromLog ?: fs.map { Luma.of(it, sample = 16) }
+                report = Flicker.analyse(lumas)
+            } catch (t: Throwable) {
+                android.util.Log.e("komadori", "flicker scan failed", t)
+            } finally {
+                val r = report
+                runOnUiThread {
+                    busy = false
+                    scanningDrift = false
+                    if (generation != mutationGeneration) {
+                        say(getString(R.string.flicker_changed)); return@runOnUiThread
+                    }
+                    if (r == null) { say(getString(R.string.flicker_unreadable)); return@runOnUiThread }
+                    showFlickerReport(dir, fs, r)
+                }
+            }
+        }.start()
+    }
+
+    private fun showFlickerReport(dir: File, fs: List<File>, r: Flicker.Report) {
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(8), dp(16), dp(4))
+        }
+        body.addView(FlickerView(this).apply { show(r) }, LinearLayout.LayoutParams(-1, dp(160)))
+        body.addView(TextView(this).apply {
+            textSize = 13f
+            setPadding(0, dp(8), 0, 0)
+            text = if (r.flags.isEmpty()) getString(R.string.flicker_none, r.threshold.coerceAtMost(99.0))
+            else getString(R.string.flicker_some, r.flags.size, fs.size, r.threshold,
+                r.flags.joinToString(", ") { (it.index + 1).toString() })
+        })
+        val b = AlertDialog.Builder(this)
+            .setTitle(getString(R.string.flicker_title))
+            .setView(body)
+            .setNegativeButton(getString(R.string.flicker_close), null)
+        if (r.flags.isNotEmpty()) b.setPositiveButton(getString(R.string.flicker_match)) { _, _ ->
+            if (dir != projectDir) return@setPositiveButton
+            val now = Flicker.valid(Flicker.read(dir)) { n -> File(dir, n).takeIf { it.exists() }?.length() }
+            val add = r.flags.mapNotNull { f ->
+                fs.getOrNull(f.index)?.let { Flicker.Correction(it.name, f.gain, it.length()) }
+            }
+            if (Flicker.write(dir, Flicker.merge(now, add))) say(getString(R.string.flicker_stored, add.size))
+            else say(getString(R.string.flicker_store_failed), warn = true)
+        }
+        show(b)
+    }
+
     private fun noteRenumbered() {
         val dir = projectDir ?: return
         val f = File(dir, "applied.log")
@@ -7963,6 +8037,7 @@ class CaptureActivity : Activity() {
             Act("Match exposure to neighbours") { matchNeighbours() },
             Act("Restore original exposure") { restoreOriginal() },
             Act("Check drift across the sequence") { reportDrift() },
+            Act(getString(R.string.flicker_menu)) { reportFlicker() },
             Act("Check for camera movement") { reportMovement() },
             Act("Export") { writeExportList() },
             Act(getString(R.string.menu_export_mp4)) { startMp4Export() },
