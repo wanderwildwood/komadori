@@ -40,7 +40,10 @@ class CameraController(private val cm: CameraManager) {
     fun appliedSummary(): String {
         val l = effective() ?: return "auto"
         return "shutter=${l.exposureNs}ns iso=${l.iso} focus=${l.focusDistance} " +
-            "warmth=${warmthValue()} lens=${openLens?.label ?: "?"}"
+            "warmth=${warmthValue()} lens=${openLens?.label ?: "?"}" +
+            // A fused lens is a frame the phone may have shot on another sensor;
+            // the record says so, so a drift report can say why.
+            (openRoute?.zoom?.let { " fused@${"%.2f".format(java.util.Locale.US, it)}x" } ?: "")
     }
 
     /** What is currently pinned, including any manual override. */
@@ -205,6 +208,10 @@ class CameraController(private val cm: CameraManager) {
     @Volatile var debugOisOn = false
 
     private fun applySteady(r: CaptureRequest.Builder) {
+        // Every request on the fused zoom route has to carry the ratio, or the
+        // logical camera falls back to its own default lens. Fused: the phone may
+        // still switch the sensor underneath, and a lock may drift when it does.
+        openRoute?.zoom?.let { r.set(CaptureRequest.CONTROL_ZOOM_RATIO, it) }
         if (canDisableOis) r.set(CaptureRequest.LENS_OPTICAL_STABILIZATION_MODE,
             if (debugOisOn) CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_ON
             else CameraMetadata.LENS_OPTICAL_STABILIZATION_MODE_OFF)
@@ -610,28 +617,25 @@ class CameraController(private val cm: CameraManager) {
     private var released = false
 
     /**
-     * One way to reach a lens: the camera to open, and (for a lens only reachable
-     * through its logical camera) the physical id every stream is pinned to.
+     * How the open lens was reached; read by capture for the DNG's metadata and by
+     * every request for the zoom ratio. The order routes are tried in, and when the
+     * next one is: LensRoutes.
      */
-    private data class Route(val openId: String, val physical: String? = null) {
-        /** Whose characteristics describe the streams: the sensor they come from. */
-        val charsId: String get() = physical ?: openId
-    }
+    private var openRoute: LensRoute? = null
 
     /**
-     * Every way to try, in order. Opening the lens on its own comes first: one
-     * sensor and nothing fused behind it is what keeps a lock locked. Phones that
-     * refuse that for an unlisted physical id get it through its logical camera,
-     * and a logical camera that is the same lens comes last.
+     * Set while the open lens is reached by the fused zoom route, saying so; null on
+     * every other route. For the screen: the phone may switch sensors under a fused
+     * lens, so a lock on it is not the guarantee it is elsewhere.
      */
-    private fun routesFor(lens: Lens): List<Route> = buildList {
-        add(Route(lens.id))
-        lens.via?.let { add(Route(it, lens.id)) }
-        lens.alternates.forEach { add(Route(it)) }
-    }
+    @Volatile
+    var fusedNote: String? = null
+        private set
 
-    /** How the open lens was reached; read by capture for the DNG's metadata. */
-    private var openRoute: Route? = null
+    /** Why this open lens writes no DNG though DNG is on, or null when it writes one. */
+    @Volatile
+    var dngRefused: String? = null
+        private set
 
     /** Which open attempt is current, so a stale callback cannot answer for a new one. */
     private var openSeq = 0
@@ -649,12 +653,13 @@ class CameraController(private val cm: CameraManager) {
         closeNow()
         val seq = ++openSeq
         var answered = false
-        val routes = routesFor(lens)
+        val routes = LensRoutes.routesFor(lens)
         val route = routes[attempt]
+        Log.i(Lenses.TAG, "lens ${lens.label}: route ${attempt + 1}/${routes.size}, $route")
         // A timeout is not retried by another route: it says another app holds the
         // camera, and its own close() is posted behind it, so a retry started now
         // would be torn down by it.
-        var retryable = true
+        var timedOut = false
 
         // openCamera can simply never call back -- another app holding the camera, or
         // a wedged HAL -- and there was nothing to say so: the screen sat on
@@ -666,19 +671,30 @@ class CameraController(private val cm: CameraManager) {
                 answered = true
                 openTimeout?.let { handler.removeCallbacks(it) }
                 openTimeout = null
-                if (!ok && retryable && attempt + 1 < routes.size) {
+                val next = LensRoutes.nextAttempt(routes.size, attempt, ok, timedOut)
+                if (next != null) {
                     // This way in failed before the camera ever worked: try the next.
                     // Posted, so whatever teardown the failing path does first has run.
-                    Log.w("komadori", "lens ${lens.label} via $route failed ($msg), trying ${routes[attempt + 1]}")
-                    handler.post { if (!released) openNow(lens, preview, onReadyRaw, attempt + 1) }
-                } else onReadyRaw(ok, msg)
+                    Log.w(Lenses.TAG, "lens ${lens.label}: $route failed ($msg), trying ${routes[next]}")
+                    handler.post { if (!released) openNow(lens, preview, onReadyRaw, next) }
+                } else {
+                    if (ok && route.fused) {
+                        Log.w(Lenses.TAG, "lens ${lens.label} opened FUSED: $route")
+                    } else if (ok) {
+                        Log.i(Lenses.TAG, "lens ${lens.label} opened: $route")
+                    } else {
+                        Log.w(Lenses.TAG, "lens ${lens.label}: $route failed ($msg)" +
+                            if (timedOut) ", a timeout, not retried" else ", no route left")
+                    }
+                    onReadyRaw(ok, msg)
+                }
             }
         }
 
         val timeout = Runnable {
             if (seq != openSeq || answered) return@Runnable
             Log.w("komadori", "camera open timed out")
-            retryable = false
+            timedOut = true
             onReady(false, "camera did not open — is another app using it?")
             close()
         }
@@ -691,6 +707,7 @@ class CameraController(private val cm: CameraManager) {
             return
         }
         openRoute = route
+        fusedNote = if (route.fused) "${lens.label} fused (zoom ${"%.2f".format(java.util.Locale.US, route.zoom)}x)" else null
         discoverPinnableModes(chars)
         minFocusDioptres = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
         activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
@@ -722,7 +739,12 @@ class CameraController(private val cm: CameraManager) {
         stillReader = reader
         openLens = lens
 
-        rawReader = if (dngEnabled && lens.hasRaw) {
+        // Through the zoom route the raw stream is the logical camera's, so that is
+        // what has to offer RAW.
+        val refusal = LensRoutes.rawRefusal(route, lens.hasRaw, lens.zoom?.hasRaw == true)
+        dngRefused = if (dngEnabled) refusal else null
+        if (dngEnabled && refusal != null && route.fused) Log.w(Lenses.TAG, "lens ${lens.label}: $refusal")
+        rawReader = if (dngEnabled && refusal == null) {
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             val rawSize = map?.getOutputSizes(ImageFormat.RAW_SENSOR)
                 ?.maxByOrNull { it.width.toLong() * it.height }
@@ -1211,6 +1233,9 @@ class CameraController(private val cm: CameraManager) {
             rawImage = null
             // Through a logical camera the sensor's own result describes the raw
             // frame; the logical one may not match the characteristics given.
+            // On the fused zoom route there is no pinned sensor and so no physical
+            // result: the logical camera's characteristics and result describe the
+            // raw, which is only written when that camera offers RAW (openNow).
             val res = result?.let { r -> route?.physical?.let { r.physicalCameraTotalResults[it] } ?: r }
             if (raw != null && img != null && res != null && chars != null) {
                 dngBytes = runCatching {
@@ -1520,5 +1545,8 @@ class CameraController(private val cm: CameraManager) {
         capturing = false
         stillReader = null; rawReader = null
         locked = null
+        openRoute = null
+        fusedNote = null
+        dngRefused = null
     }
 }

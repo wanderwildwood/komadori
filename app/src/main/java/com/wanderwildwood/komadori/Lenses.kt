@@ -54,6 +54,11 @@ data class Lens(
      * same focal length), tried last when neither [id] nor [via] will open.
      */
     val alternates: List<String> = emptyList(),
+    /**
+     * The fused last resort: this lens's logical camera framed to it by
+     * CONTROL_ZOOM_RATIO, tried only when every route above fails. See [ZoomRoute].
+     */
+    val zoom: ZoomRoute? = null,
 ) {
     /** What the picker shows. Focal length, never an opaque camera id. */
     val label: String get() = "${equivMm}mm"
@@ -66,7 +71,7 @@ object Lenses {
     /** 35mm film diagonal, for equivalent-focal-length arithmetic. */
     private const val FULL_FRAME_DIAGONAL_MM = 43.267
 
-    private const val TAG = "komadori.lenses"
+    const val TAG = "komadori.lenses"
 
     /**
      * Find every rear lens this device will actually let us open.
@@ -77,46 +82,47 @@ object Lenses {
      * sees one rear lens and concludes the others are unreachable.
      */
     fun discoverRear(cm: CameraManager): List<Lens> {
+        // Each id's characteristics read once; null when it will not report any.
+        val charsOf = HashMap<String, CameraCharacteristics?>()
+        fun chars(id: String): CameraCharacteristics? =
+            if (charsOf.containsKey(id)) charsOf[id]
+            else runCatching { cm.getCameraCharacteristics(id) }.getOrNull().also { charsOf[id] = it }
+        fun physicalsOf(c: CameraCharacteristics?): List<String> =
+            c?.let { runCatching { it.physicalCameraIds.toList() }.getOrNull() } ?: emptyList()
+
         val candidates = LinkedHashSet<String>()
 
         val listed = runCatching { cm.cameraIdList.toList() }.getOrDefault(emptyList())
         candidates += listed
 
-        // Physical sub-cameras of any logical camera, and which logical camera each
-        // can be streamed through when it will not open on its own.
-        val viaFor = HashMap<String, String>()
-        for (id in listed) {
-            val c = runCatching { cm.getCameraCharacteristics(id) }.getOrNull() ?: continue
-            val physicals = runCatching { c.physicalCameraIds }.getOrDefault(emptySet())
-            candidates += physicals
-            if (c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK) {
-                for (p in physicals) viaFor.putIfAbsent(p, id)
-            }
-        }
+        // Physical sub-cameras of any logical camera.
+        for (id in listed) candidates += physicalsOf(chars(id))
 
         // And ids the platform simply does not advertise. Cheap to probe, and on
         // this hardware it is the difference between one lens and three.
         for (n in 0..9) candidates += n.toString()
 
-        val found = candidates.mapNotNull { describe(cm, it) }
+        val described = HashMap<String, Lens>()
+        val facts = candidates.mapNotNull { id ->
+            val c = chars(id) ?: return@mapNotNull null
+            val lens = describe(c, id)?.also { described[id] = it }
+            CameraFacts(
+                id = id,
+                back = c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK,
+                equivMm = lens?.equivMm,
+                physicalIds = physicalsOf(c),
+                zoomRange = runCatching { c.get(CameraCharacteristics.CONTROL_ZOOM_RATIO_RANGE) }
+                    .getOrNull()?.let { it.lower..it.upper },
+                hasRaw = (c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0))
+                    .contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_RAW),
+            )
+        }
 
-        // Several ids can be the same physical lens: a logical camera and the
-        // physical sensor behind it report identical focal lengths. Keep one per
-        // focal length, preferring a real single sensor over a logical wrapper.
-        return found
-            .groupBy { it.second.equivMm }
-            .values
-            .mapNotNull { group ->
-                val sorted = group.sortedWith(
-                    compareBy({ it.first.isLogical }, { it.first.id.toIntOrNull() ?: 99 })
-                )
-                val best = sorted.firstOrNull() ?: return@mapNotNull null
-                best.second.copy(
-                    via = if (best.first.id in listed) null else viaFor[best.first.id],
-                    alternates = sorted.drop(1).map { it.first.id }.filter { it in listed },
-                )
+        // Which id each lens is shot through, and every other way in: LensRoutes.
+        return LensRoutes.choose(listed, facts)
+            .mapNotNull { ch ->
+                described[ch.id]?.copy(via = ch.via, alternates = ch.alternates, zoom = ch.zoom)
             }
-            .sortedBy { it.equivMm }
             .also { lenses ->
                 for (l in lenses) {
                     Log.i(TAG, "lens ${l.id} ${l.label} jpeg=${l.maxJpeg.width}x${l.maxJpeg.height}" +
@@ -124,16 +130,13 @@ object Lenses {
                         " raw=${l.hasRaw} manual=${l.hasManualSensor} minFocus=${l.minFocusLabel}" +
                         " sensorOrientation=${l.sensorOrientation}" +
                         " via=${l.via ?: "-"} alternates=${l.alternates}" +
+                        " zoom=" + (l.zoom?.let { "${it.logicalId}@${"%.2f".format(java.util.Locale.US, it.ratio)}x raw=${it.hasRaw}" } ?: "-") +
                         " caps=${l.capsDebug}")
                 }
             }
     }
 
-    private data class Meta(val id: String, val isLogical: Boolean)
-
-    private fun describe(cm: CameraManager, id: String): Pair<Meta, Lens>? {
-        val c = runCatching { cm.getCameraCharacteristics(id) }.getOrNull() ?: return null
-
+    private fun describe(c: CameraCharacteristics, id: String): Lens? {
         if (c.get(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_BACK) return null
 
         val focal = c.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.firstOrNull() ?: return null
@@ -149,7 +152,6 @@ object Lenses {
         val minFocusCm = if (diopters != null && diopters > 0f) (100f / diopters).roundToInt() else null
 
         val caps = c.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: IntArray(0)
-        val physicals = runCatching { c.physicalCameraIds }.getOrDefault(emptySet())
 
         val maxJpeg = c.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
             ?.getOutputSizes(ImageFormat.JPEG)
@@ -164,7 +166,7 @@ object Lenses {
                 ?.maxByOrNull { it.width.toLong() * it.height }
         }.getOrNull()
 
-        return Meta(id, physicals.isNotEmpty()) to Lens(
+        return Lens(
             id = id,
             focalMm = focal,
             equivMm = equiv,
