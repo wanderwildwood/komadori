@@ -1,5 +1,6 @@
 package com.wanderwildwood.komadori
 
+import android.content.ClipData
 import android.content.Intent
 import android.net.Uri
 
@@ -39,6 +40,21 @@ object Pickers {
         Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
             type = MP4
             putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }, chooserTitle).apply { addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+
+    /**
+     * Hand several of the app's own text files to another app at once. Every file is
+     * named in the clip data as well as in the extra, because the read grant covers
+     * what the clip data names and nothing else.
+     */
+    fun shareText(uris: ArrayList<Uri>, chooserTitle: String): Intent =
+        Intent.createChooser(Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+            type = "text/plain"
+            putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            if (uris.isNotEmpty()) clipData = ClipData.newRawUri("", uris[0]).apply {
+                for (u in uris.drop(1)) addItem(ClipData.Item(u))
+            }
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }, chooserTitle).apply { addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
 }

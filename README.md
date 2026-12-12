@@ -98,13 +98,27 @@ fit-to-screen view of a 12-megapixel frame hides exactly the softness being look
 for. A close mark sits over the picture's top-left corner and the film's rate and length
 over its top-right.
 
-Under the strip there is one transport line (Prev, Play, Next; hold Prev or Next for
-the first or last frame) and a labeled row with the five things done most to a frame,
+Under the strip there is one transport line (Prev, Play, Next, Export; hold Prev or
+Next for the first or last frame) and a labeled row with the five things done most to a frame,
 one tap each: Delete, Move, Reshoot, Insert, More. Everything else that can be done to a
 frame is under More, and Timing is a link at the end of the status line. On a phone on
 its side the two lines share one. The row and the menus are built from one table
 (`ReviewActions.kt`), and a test holds the old eighteen-entry Edit list against it, so a
 rearrangement cannot drop an action.
+
+**Export** is its own page. It says what the film is first: frames, frames with holds,
+rate and length, the frame size (and a warning if two lenses left two sizes or a frame
+cannot be read), whether a sound track is attached, how many frames carry a picture
+adjustment, and whether the green screen is on. Then one button, **Make the video
+(MP4)**, which encodes on the phone to a place you pick, with progress and Cancel, and
+afterwards says where it was saved and offers Share. Under it, for a computer, the
+**ffmpeg recipe**: "Write the recipe files" writes `export.txt` and
+`export-command.txt` beside the frames and names them, and "Share the two files" and
+"Copy the command" get them off the phone. Those two wait for a recipe written while
+the page is open, so a stale one from before an edit is never what gets shared. The
+green screen is keyed by the recipe only; the video made on the phone keeps the green,
+and the page says so. Sharing the files goes through a FileProvider that can name
+files under the films folder and nothing else.
 
 - Delete offers **Undo** on screen for a few seconds, and Undo delete stays under More
   after that; move, reshoot in place, insert mid-film

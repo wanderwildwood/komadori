@@ -31,8 +31,9 @@ class ReviewActionsTest {
         "Flicker report" to ReviewAction.FLICKER,
         "Check for camera movement" to ReviewAction.CHECK_MOVEMENT,
         "Dope sheet" to ReviewAction.DOPE_SHEET,
-        "Export" to ReviewAction.EXPORT_LIST,
-        "Export MP4…" to ReviewAction.EXPORT_MP4,
+        // Two entries, one button: it opens the Export page, which has both.
+        "Export" to ReviewAction.EXPORT,
+        "Export MP4…" to ReviewAction.EXPORT,
         "Title card… / Edit this title card…" to ReviewAction.CARD,
         "Adjust picture…" to ReviewAction.ADJUST,
         "Just the picture (long-press it to come back)" to ReviewAction.PICTURE_ONLY,
@@ -56,7 +57,7 @@ class ReviewActionsTest {
         assertEquals(listOf(ReviewAction.MOVE_EARLIER, ReviewAction.MOVE_LATER, ReviewAction.MOVE_TO),
             ReviewActions.moveMenu)
         val promoted = setOf(ReviewAction.DELETE, ReviewAction.RESHOOT, ReviewAction.INSERT,
-            ReviewAction.MOVE_EARLIER, ReviewAction.MOVE_LATER)
+            ReviewAction.MOVE_EARLIER, ReviewAction.MOVE_LATER, ReviewAction.EXPORT)
         for ((label, action) in former) {
             if (action in promoted) assertFalse("'$label' is listed twice", action in ReviewActions.more)
             else assertTrue("'$label' should be under More", action in ReviewActions.more)
@@ -64,7 +65,7 @@ class ReviewActionsTest {
     }
 
     @Test fun `no action lives in two places and none is left out`() {
-        val placed = ReviewActions.row + ReviewActions.moveMenu + ReviewActions.more
+        val placed = ReviewActions.row + ReviewActions.moveMenu + ReviewActions.more + ReviewActions.transport
         assertEquals("an action is listed twice", placed.size, placed.toSet().size)
         assertEquals(ReviewAction.entries.toSet(), placed.toSet())
     }
@@ -77,7 +78,19 @@ class ReviewActionsTest {
         assertEquals(setOf(ReviewAction.MOVE, ReviewAction.MORE, ReviewAction.MOVE_TO), added)
         assertEquals(2, ReviewActions.taps(ReviewAction.MOVE_TO))
         assertEquals("the old list had eighteen entries", 18, former.size)
-        assertEquals("an old entry is mapped twice", former.size, old.size)
+        // Only the two exports share an action, and they share it on purpose.
+        val shared = former.groupBy({ it.second }, { it.first }).filter { it.value.size > 1 }
+        assertEquals(mapOf(ReviewAction.EXPORT to listOf("Export", "Export MP4…")), shared)
+        assertEquals(former.size - 1, old.size)
+    }
+
+    @Test fun `Export is one tap, on the transport line, and nowhere else`() {
+        assertEquals(listOf(ReviewAction.EXPORT), ReviewActions.transport)
+        assertEquals(1, ReviewActions.taps(ReviewAction.EXPORT))
+        assertFalse(ReviewAction.EXPORT in ReviewActions.more)
+        assertFalse(ReviewAction.EXPORT in ReviewActions.row)
+        // It does not hang off More: taking More away leaves it where it is.
+        assertEquals(1, tapsWithout(ReviewAction.MORE, ReviewAction.EXPORT))
     }
 
     @Test fun `the reachability check can fail`() {

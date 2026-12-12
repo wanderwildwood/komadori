@@ -105,14 +105,13 @@
     <string name="share">Share</string>
 
     <!-- MP4 export on the phone -->
-    <string name="menu_export_mp4">Export MP4…</string>
     <string name="mp4_exporting">Exporting the film</string>
     <string name="mp4_progress">Frame %1$d of %2$d</string>
     <string name="mp4_cancelled">Export cancelled — nothing was saved</string>
     <string name="mp4_failed">⚠ The film could not be exported: %1$s</string>
     <string name="mp4_saved_title">Film saved</string>
-    <string name="mp4_saved">%1$s, %2$s MB.</string>
-    <string name="mp4_saved_sound">%1$s with sound, %2$s MB.</string>
+    <string name="mp4_saved">%1$s, %2$s.</string>
+    <string name="mp4_saved_sound">%1$s with sound, %2$s.</string>
     <string name="mp4_no_frames">No frames to export.</string>
     <string name="mp4_no_size">⚠ No frame could be read, so the film has no size — nothing exported</string>
     <string name="share_film">Share the film</string>
@@ -357,6 +356,49 @@
     <string name="review_drift">Check drift across the film</string>
     <string name="review_movement">Check for camera movement</string>
     <string name="review_picture_only">Picture only (tap it to come back)</string>
-    <string name="review_export_list">Export</string>
     <string name="undo_shot_done">Took back frame %1$d — Undo delete, under More in Review, puts it back</string>
+
+    <!-- Export: its own page, opened from Review -->
+    <string name="review_export">Export</string>
+    <string name="export_title">Export</string>
+    <plurals name="export_frames">
+        <item quantity="one">%d frame</item>
+        <item quantity="other">%d frames</item>
+    </plurals>
+    <string name="export_count_held">%1$s · %2$d with holds · %3$dfps · %4$ss</string>
+    <string name="export_count">%1$s · %2$dfps · %3$ss</string>
+    <string name="export_size_reading">Reading the frame sizes…</string>
+    <string name="export_size">Frame size %1$s</string>
+    <string name="export_size_mixed">⚠ Mixed frame sizes (%1$s): more than one lens. The video is cropped to %2$s, the size every frame has, and the recipe starts with the same crop.</string>
+    <string name="export_unreadable">⚠ %1$d of %2$d frames could not be read. Reshoot or delete them before exporting.</string>
+    <string name="export_sound_on">Sound track: %1$s</string>
+    <string name="export_sound_off">No sound track</string>
+    <plurals name="export_adjusted">
+        <item quantity="one">Picture adjusted on %d frame, in the video and in the recipe</item>
+        <item quantity="other">Picture adjusted on %d frames, in the video and in the recipe</item>
+    </plurals>
+    <string name="export_adjusted_none">No picture adjustments</string>
+    <string name="export_green_on">Green screen is on: the recipe keys the green out. The video made on this phone keeps it.</string>
+    <string name="export_green_off">Green screen is off</string>
+    <string name="export_make">Make the video (MP4)</string>
+    <string name="export_make_about">Made on this phone, at the largest size its encoder takes. You pick where it is saved, and it can be shared from here when it is done.</string>
+    <string name="export_saved_phone">Saved on this phone: %1$s</string>
+    <string name="export_saved_card">Saved on the memory card: %1$s</string>
+    <string name="export_saved_downloads">Saved in Downloads: %1$s</string>
+    <string name="export_saved_other">Saved: %1$s</string>
+    <string name="export_saved_plain">Saved where you chose</string>
+    <string name="export_saved_detail">%1$s · %2$s</string>
+    <string name="export_saved_detail_sound">%1$s · %2$s · with sound</string>
+    <string name="export_share_video">Share the video</string>
+    <string name="export_recipe_head">For a computer: ffmpeg recipe</string>
+    <string name="export_recipe_about">Two small text files written beside the frames. Copy the film\'s folder to a computer and run the command there with ffmpeg: full size, and the green screen keyed out if it is on.</string>
+    <string name="export_recipe_write">Write the recipe files</string>
+    <string name="export_recipe_not_yet">Not written yet for the film as it is now</string>
+    <string name="export_recipe_files">%1$s and %2$s, in %3$s</string>
+    <string name="export_recipe_share">Share the two files</string>
+    <string name="export_recipe_copy">Copy the command</string>
+    <string name="export_recipe_first">Write the recipe files first</string>
+    <string name="export_copied">The command is copied, ready to paste</string>
+    <string name="export_copy_failed">⚠ The command could not be copied</string>
+    <string name="export_share_none">No app on this phone can take the files</string>
 </resources>

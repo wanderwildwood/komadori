@@ -12,7 +12,7 @@ import android.widget.TextView
 
 /**
  * Review's own controls: the close mark and the film's length over the picture, the
- * transport line (Prev, Play, Next), the labelled action row under it, the Timing
+ * transport line (Prev, Play, Next, Export), the labelled action row under it, the Timing
  * link on the label line, and the bar that offers to undo a delete.
  *
  * Views only. What each button does is the capture screen's business, handed in as
@@ -64,8 +64,14 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
         a to pill(host.label(a), quiet, if (a == ReviewAction.DELETE) danger else Color.WHITE) { host.act(a) }
     }
 
+    /** What the transport line carries after Next: Export. */
+    private val extras: List<Pair<ReviewAction, TextView>> = ReviewActions.transport.map { a ->
+        a to pill(host.label(a), quiet, Color.WHITE) { host.act(a) }
+    }
+
     /** Transport first, then the actions: the order ReviewLayout's indices count in. */
-    private val buttons: List<TextView> = listOf(prev, play, next) + actions.map { it.second }
+    private val buttons: List<TextView> =
+        listOf(prev, play, next) + extras.map { it.second } + actions.map { it.second }
 
     /** The button lines. Rebuilt by [fitTo]; empty until the bar has a width. */
     val view = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
@@ -137,7 +143,7 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
     val dimmable: List<View> get() = buttons.filter { it !== play } + listOf(close, summary, timing)
 
     /** The row button for [a], for the harness and for nothing else. */
-    fun button(a: ReviewAction): TextView? = actions.firstOrNull { it.first == a }?.second
+    fun button(a: ReviewAction): TextView? = (actions + extras).firstOrNull { it.first == a }?.second
 
     /** The labels on the lines, in order: what the screen offers at one tap. */
     fun labels(): List<String> = buttons.map { it.text.toString() }
@@ -188,7 +194,8 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
         val transport = listOf(
             ReviewLayout.Button(prev.text.toString()),
             ReviewLayout.Button(playWord, PLAY_EXTRA_DP, PLAY_STRETCH),
-            ReviewLayout.Button(next.text.toString()))
+            ReviewLayout.Button(next.text.toString())) +
+            extras.map { ReviewLayout.Button(it.second.text.toString()) }
         return ReviewLayout.fit(widthDp,
             listOf(transport, actions.map { ReviewLayout.Button(it.second.text.toString()) }), fontScale)
     }

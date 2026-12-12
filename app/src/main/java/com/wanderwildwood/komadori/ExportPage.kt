@@ -1,0 +1,408 @@
+package com.wanderwildwood.komadori
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.DocumentsContract
+import android.provider.OpenableColumns
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.core.content.FileProvider
+import java.io.File
+
+/** The film as it stood when the Export page was opened. */
+class ExportFilm(
+    val dir: File,
+    val frames: List<File>,
+    /** One per frame, each at least one. */
+    val holds: List<Int>,
+    val fps: Int,
+    /** How many frames carry a picture adjustment. */
+    val adjusted: Int,
+    val greenScreen: Boolean,
+    /** The sound track's file name, or null when the film has none. */
+    val sound: String?,
+)
+
+/** What the Export page needs from the capture screen. Every action is today's own code. */
+interface ExportHost {
+    val activity: Activity
+    /** Read on the main thread; null when there is no film or it has no frames. */
+    fun film(): ExportFilm?
+    /** A frame's pixel size from its header. Called off the main thread. */
+    fun frameSize(frame: File): Export.Size?
+    /**
+     * Ask where the video should go and make it there: the picker, the progress
+     * dialog with Cancel, the copy into the chosen document. A film that was saved
+     * comes back through [ExportPage.saved]; anything else through [ExportPage.note].
+     */
+    fun makeVideo()
+    /** Write export.txt and export-command.txt into the film's folder. True when both were written. */
+    fun writeRecipe(): Boolean
+}
+
+/**
+ * Export as its own step: one page that says what the film is, makes the video on the
+ * phone, and writes the ffmpeg recipe for a computer.
+ *
+ * The two exports used to be two entries fifteen rows down the Edit list, "Export" and
+ * "Export MP4…", and nothing said which was which or what either would do to a film
+ * with a green screen or mixed frame sizes. Here the film is described first, the
+ * common case is the one big button, and the recipe is a named second choice with its
+ * files' names and a way to get them off the phone.
+ *
+ * An overlay on the capture screen's own window, like [FilmsPage], so the camera
+ * session is never touched by opening it. It makes nothing itself: both exports are
+ * the capture screen's existing ones, reached through [ExportHost].
+ */
+class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit) {
+
+    private val act = host.activity
+    private val density = act.resources.displayMetrics.density
+    private fun dp(v: Int) = (v * density).toInt()
+
+    private val amber = Color.rgb(255, 200, 80)
+    private val grey = Color.rgb(170, 170, 170)
+
+    private val root = LinearLayout(act)
+    private val scroll = ScrollView(act)
+    private val column = LinearLayout(act)
+    private val filmView = TextView(act)
+    private val countView = line(16f, Color.WHITE)
+    private val sizeView = line(13f, grey)
+    private val soundView = line(13f, grey)
+    private val adjustView = line(13f, grey)
+    private val greenView = line(13f, grey)
+    private val savedView = line(15f, Color.WHITE)
+    private val savedDetail = line(13f, grey)
+    private val result = LinearLayout(act)
+    private val filesView = line(13f, grey)
+    private val messageView = TextView(act)
+
+    /** "Write the recipe files". Public for the harness, which taps it. */
+    val write: TextView = button(R.string.export_recipe_write, primary = false) { writeRecipe() }
+    private val share = button(R.string.export_recipe_share, primary = false) { shareRecipe() }
+    private val copy = button(R.string.export_recipe_copy, primary = false) { copyCommand() }
+    private val make = button(R.string.export_make, primary = true) { host.makeVideo() }
+
+    private var film: ExportFilm? = null
+    private var savedUri: Uri? = null
+    private var closed = false
+    private var backCallback: Any? = null
+
+    /**
+     * Whether the recipe files were written while this page has been open.
+     *
+     * Files left by an earlier export may describe a film that has since been
+     * edited, and a stale command renders the wrong film without a word. So Share
+     * and Copy wait for a write made now, of the film as it is.
+     */
+    var recipeReady = false
+        private set
+
+    /** What the page says about the film's length, for the harness. */
+    val countText: String get() = countView.text.toString()
+
+    /** What the page says about the recipe files, for the harness. */
+    val filesText: String get() = filesView.text.toString()
+
+    private fun line(sp: Float, color: Int) = TextView(act).apply {
+        textSize = sp
+        setTextColor(color)
+        setPadding(dp(16), dp(3), dp(16), dp(3))
+    }
+
+    private fun button(label: Int, primary: Boolean, onClick: () -> Unit) = TextView(act).apply {
+        text = act.getString(label)
+        textSize = 16f
+        gravity = Gravity.CENTER
+        minHeight = dp(if (primary) 56 else 52)
+        setPadding(dp(12), dp(8), dp(12), dp(8))
+        background = GradientDrawable().apply {
+            cornerRadius = dp(8).toFloat()
+            if (primary) setColor(amber) else setStroke(dp(2), amber)
+        }
+        setTextColor(if (primary) Color.BLACK else amber)
+        setOnClickListener { onClick() }
+    }
+
+    private fun wide() = LinearLayout.LayoutParams(-1, -2).apply {
+        leftMargin = dp(16); rightMargin = dp(16); topMargin = dp(10)
+    }
+
+    init {
+        root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(Color.rgb(11, 11, 11))
+        // Swallow touches so nothing reaches Review underneath.
+        root.isClickable = true
+        root.isFocusable = true
+
+        val header = LinearLayout(act).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(4), dp(16), dp(4))
+        }
+        header.addView(TextView(act).apply {
+            text = act.getString(R.string.films_back_glyph)
+            contentDescription = act.getString(R.string.films_back)
+            textSize = 26f
+            setTextColor(Color.WHITE)
+            gravity = Gravity.CENTER
+            setOnClickListener { close() }
+        }, LinearLayout.LayoutParams(dp(Films.BACK_DP), dp(Films.BACK_DP)))
+        header.addView(TextView(act).apply {
+            text = act.getString(R.string.export_title)
+            textSize = 18f
+            setTextColor(Color.WHITE)
+        }, LinearLayout.LayoutParams(-2, -2))
+        filmView.apply {
+            textSize = 12f
+            setTextColor(grey)
+            gravity = Gravity.END
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        header.addView(filmView, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(12) })
+        root.addView(header, LinearLayout.LayoutParams(-1, -2))
+
+        column.orientation = LinearLayout.VERTICAL
+        column.setPadding(0, dp(4), 0, dp(20))
+        for (v in listOf(countView, sizeView, soundView, adjustView, greenView))
+            column.addView(v, LinearLayout.LayoutParams(-1, -2))
+
+        column.addView(make, wide().apply { topMargin = dp(14) })
+        column.addView(line(13f, grey).apply { text = act.getString(R.string.export_make_about) },
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+
+        // What a finished video leaves on the page: where it went, and Share.
+        result.orientation = LinearLayout.VERTICAL
+        result.visibility = View.GONE
+        result.addView(savedView, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        result.addView(savedDetail, LinearLayout.LayoutParams(-1, -2))
+        result.addView(button(R.string.export_share_video, primary = false) { shareVideo() }, wide())
+        column.addView(result, LinearLayout.LayoutParams(-1, -2))
+
+        column.addView(TextView(act).apply {
+            text = act.getString(R.string.export_recipe_head)
+            textSize = 13f
+            setTextColor(amber)
+            setPadding(dp(16), dp(26), dp(16), dp(4))
+        }, LinearLayout.LayoutParams(-1, -2))
+        column.addView(line(13f, grey).apply { text = act.getString(R.string.export_recipe_about) },
+            LinearLayout.LayoutParams(-1, -2))
+        column.addView(write, wide())
+        column.addView(filesView, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+        // One under the other, not side by side: "Share the two files" does not fit
+        // half of a 360dp screen at a readable size, and the page scrolls anyway.
+        column.addView(share, wide())
+        column.addView(copy, wide())
+
+        scroll.addView(column, ViewGroup.LayoutParams(-1, -2))
+        scroll.isVerticalScrollBarEnabled = true
+        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        messageView.apply {
+            textSize = 13f
+            setTextColor(amber)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            setBackgroundColor(Color.rgb(22, 22, 22))
+            visibility = View.GONE
+        }
+        root.addView(messageView, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    val isOpen get() = !closed
+
+    fun show() {
+        act.addContentView(root, ViewGroup.LayoutParams(-1, -1))
+        if (Build.VERSION.SDK_INT >= 33) {
+            val cb = android.window.OnBackInvokedCallback { close() }
+            backCallback = cb
+            act.onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
+        }
+        describe()
+    }
+
+    /** Closes the page. True if it was open (so a back press has been used up). */
+    fun close(): Boolean {
+        if (closed) return false
+        closed = true
+        if (Build.VERSION.SDK_INT >= 33) {
+            (backCallback as? android.window.OnBackInvokedCallback)?.let {
+                act.onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it)
+            }
+        }
+        (root.parent as? ViewGroup)?.removeView(root)
+        onClosed()
+        return true
+    }
+
+    /**
+     * What the capture screen would have put on its status line, which this page
+     * covers: a refusal, a warning about mixed sizes, "Export cancelled".
+     */
+    fun note(msg: String, warn: Boolean = false) {
+        if (closed) return
+        messageView.text = msg
+        messageView.setTextColor(if (warn) Color.rgb(255, 138, 122) else amber)
+        messageView.visibility = View.VISIBLE
+    }
+
+    // ------------------------------------------------------------ the summary
+
+    /**
+     * Say what the film is. The film cannot change while this page is up -- it covers
+     * every control that edits one -- so it is read once.
+     */
+    private fun describe() {
+        val f = host.film()
+        film = f
+        if (f == null) {
+            countView.text = act.getString(R.string.mp4_no_frames)
+            for (v in listOf(sizeView, soundView, adjustView, greenView)) v.visibility = View.GONE
+            return
+        }
+        filmView.text = f.dir.name
+        val c = ExportFacts.count(f.holds, f.fps)
+        val frames = act.resources.getQuantityString(R.plurals.export_frames, c.frames, c.frames)
+        countView.text =
+            if (c.held) act.getString(R.string.export_count_held, frames, c.total, c.fps, c.seconds)
+            else act.getString(R.string.export_count, frames, c.fps, c.seconds)
+        soundView.text =
+            if (f.sound != null) act.getString(R.string.export_sound_on, f.sound)
+            else act.getString(R.string.export_sound_off)
+        adjustView.text =
+            if (f.adjusted > 0) act.resources.getQuantityString(R.plurals.export_adjusted, f.adjusted, f.adjusted)
+            else act.getString(R.string.export_adjusted_none)
+        greenView.text = act.getString(
+            if (f.greenScreen) R.string.export_green_on else R.string.export_green_off)
+        if (f.greenScreen) greenView.setTextColor(amber)
+        filesView.text = act.getString(R.string.export_recipe_not_yet)
+        setReady(false)
+
+        // Every frame's header is read for the sizes, which on a long film is long
+        // enough to notice: off the main thread, with the line saying so meanwhile.
+        sizeView.text = act.getString(R.string.export_size_reading)
+        Thread {
+            val sized = f.frames.map { runCatching { host.frameSize(it) }.getOrNull() }
+            act.runOnUiThread { if (!closed) showSizes(ExportFacts.sizes(sized), f.frames.size) }
+        }.start()
+    }
+
+    private fun showSizes(s: ExportFacts.Sizes, frames: Int) {
+        val common = s.common
+        when {
+            s.unreadable > 0 -> {
+                sizeView.text = act.getString(R.string.export_unreadable, s.unreadable, frames)
+                sizeView.setTextColor(Color.rgb(255, 138, 122))
+            }
+            s.mixed && common != null -> {
+                sizeView.text = act.getString(R.string.export_size_mixed, s.summary, common.toString())
+                sizeView.setTextColor(amber)
+            }
+            common != null -> sizeView.text = act.getString(R.string.export_size, common.toString())
+            else -> sizeView.text = act.getString(R.string.mp4_no_size)
+        }
+    }
+
+    // ------------------------------------------------------------ the video
+
+    /** The video was made and saved to [target]: say where, and offer to share it. */
+    fun saved(target: Uri, r: Mp4Encoder.Result.Done) {
+        if (closed) return
+        savedUri = target
+        val name = runCatching {
+            act.contentResolver.query(target, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
+        }.getOrNull()
+        val id = runCatching { DocumentsContract.getDocumentId(target) }.getOrNull()
+        val place = ExportFacts.savedWhere(target.authority, id, name)
+        savedView.text = when {
+            place.path.isEmpty() -> act.getString(R.string.export_saved_plain)
+            place.kind == ExportFacts.Kind.PHONE -> act.getString(R.string.export_saved_phone, place.path)
+            place.kind == ExportFacts.Kind.CARD -> act.getString(R.string.export_saved_card, place.path)
+            place.kind == ExportFacts.Kind.DOWNLOADS -> act.getString(R.string.export_saved_downloads, place.path)
+            else -> act.getString(R.string.export_saved_other, place.path)
+        }
+        savedDetail.text = act.getString(
+            if (r.withSound) R.string.export_saved_detail_sound else R.string.export_saved_detail,
+            r.size.toString(), ExportFacts.bytes(r.bytes))
+        result.visibility = View.VISIBLE
+        messageView.visibility = View.GONE
+        scroll.post { scroll.smoothScrollTo(0, maxOf(0, make.top - dp(8))) }
+    }
+
+    private fun shareVideo() {
+        val uri = savedUri ?: return
+        runCatching { act.startActivity(Pickers.share(uri, act.getString(R.string.share_film))) }
+            .onFailure { note(act.getString(R.string.share_none), true) }
+    }
+
+    // ------------------------------------------------------------ the recipe
+
+    private fun setReady(on: Boolean) {
+        recipeReady = on
+        // Dimmed, not disabled: a tap on a dimmed one says what has to happen first.
+        share.alpha = if (on) 1f else 0.4f
+        copy.alpha = if (on) 1f else 0.4f
+    }
+
+    private fun recipeFiles(): List<File>? =
+        film?.let { f -> RECIPE.map { File(f.dir, it) } }?.takeIf { fs -> fs.all { it.isFile && it.length() > 0 } }
+
+    private fun writeRecipe() {
+        val f = film ?: return
+        messageView.visibility = View.GONE
+        // The capture screen says how it went through note(); this only has to know
+        // whether both files are there to be shared.
+        val ok = host.writeRecipe() && recipeFiles() != null
+        setReady(ok)
+        filesView.text =
+            if (ok) act.getString(R.string.export_recipe_files, RECIPE[0], RECIPE[1],
+                ExportFacts.shortPath(f.dir.absolutePath,
+                    runCatching { Environment.getExternalStorageDirectory().absolutePath }.getOrNull()))
+            else act.getString(R.string.export_recipe_not_yet)
+    }
+
+    private fun shareRecipe() {
+        val files = if (recipeReady) recipeFiles() else null
+        if (files == null) { note(act.getString(R.string.export_recipe_first)); return }
+        runCatching {
+            val authority = act.packageName + AUTHORITY_SUFFIX
+            val uris = ArrayList(files.map { FileProvider.getUriForFile(act, authority, it) })
+            act.startActivity(Pickers.shareText(uris, act.getString(R.string.export_recipe_share)))
+        }.onFailure {
+            android.util.Log.e("komadori", "sharing the recipe files failed: $it")
+            note(act.getString(R.string.export_share_none), true)
+        }
+    }
+
+    private fun copyCommand() {
+        val text = (if (recipeReady) recipeFiles() else null)
+            ?.let { runCatching { it[1].readText() }.getOrNull() }
+        if (text.isNullOrBlank()) { note(act.getString(R.string.export_recipe_first)); return }
+        runCatching {
+            val clipboard = act.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            clipboard.setPrimaryClip(ClipData.newPlainText(RECIPE[1], text))
+        }.onSuccess { note(act.getString(R.string.export_copied)) }
+            .onFailure { note(act.getString(R.string.export_copy_failed), true) }
+    }
+
+    companion object {
+        /** The concat list and the command that reads it, as writeExportList names them. */
+        val RECIPE = listOf("export.txt", "export-command.txt")
+
+        /** After the package name: the FileProvider in the manifest, which serves the films folder only. */
+        const val AUTHORITY_SUFFIX = ".export"
+    }
+}

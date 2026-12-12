@@ -2357,7 +2357,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 181
+        val EXPECTED_CHECKS = 187
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -2707,12 +2707,14 @@ class CaptureActivity : Activity() {
             check("row: every row action has a button", row.size == 5 && row.all { it != null },
                 "${row.count { it != null }} of ${row.size}")
             val shown = reviewUi.labels()
-            val wanted = listOf("Prev", "Play", "Next") + ReviewActions.row.map { reviewAct(it).first }
+            val wanted = listOf("Prev", "Play", "Next") +
+                (ReviewActions.transport + ReviewActions.row).map { reviewAct(it).first }
             check("row: the transport and the actions are all labelled", shown == wanted,
                 "$shown vs $wanted")
             // Whole and on the screen: a button the bar's edge cuts is a button that
             // cannot be read, and on a narrow screen that is the failure to expect.
-            val clipped = (row.filterNotNull() + playButton).filter { b ->
+            val clipped = (row.filterNotNull() + playButton +
+                listOfNotNull(reviewUi.button(ReviewAction.EXPORT))).filter { b ->
                 val r = android.graphics.Rect()
                 val visible = b.getGlobalVisibleRect(r)
                 !b.isShown || !visible || b.width <= 0 || r.width() < b.width || r.height() < b.height
@@ -2765,6 +2767,35 @@ class CaptureActivity : Activity() {
             check("chrome: nothing of Review is left over the viewfinder",
                 reviewUi.close.visibility == View.GONE && reviewUi.summary.visibility == View.GONE &&
                     !reviewUi.undoShowing)
+        })
+
+        // ---- Export, as its own page ----
+        steps.add("open the Export page from the transport line" to {
+            openReview()
+            reviewUi.button(ReviewAction.EXPORT)?.performClick()
+        })
+        steps.add("check the Export page describes the film and writes the recipe" to {
+            val page = exportPage
+            check("export: the button on the transport line opens the page", page?.isOpen == true)
+            val n = frames().size
+            check("export: it says how long the film is",
+                page?.countText?.let { it.contains("$n frame") && it.contains("${baseFps}fps") } == true,
+                "${page?.countText}")
+            check("export: sharing and copying wait for a recipe written now", page?.recipeReady == false)
+            page?.write?.performClick()
+            val dir = projectDir
+            val written = ExportPage.RECIPE.map { File(dir, it) }
+            check("export: Write the recipe files writes both of them",
+                page?.recipeReady == true && written.all { it.isFile && it.length() > 0 },
+                written.joinToString { "${it.name}:${it.length()}" })
+            check("export: and the page names them",
+                ExportPage.RECIPE.all { page?.filesText?.contains(it) == true }, "${page?.filesText}")
+            onBackPressed()
+            check("export: Back closes the page and leaves Review open under it",
+                exportPage == null && page?.isOpen == false && reviewBar.visibility == View.VISIBLE)
+            // The recipe is two files in the film's folder; the film itself is as it was.
+            for (f in written) f.delete()
+            closeReview()
         })
 
         // ---- a frame dragged along the strip ----
@@ -6485,6 +6516,7 @@ class CaptureActivity : Activity() {
      * megabytes each.
      */
     private fun writeExportList() {
+        exportWritten = false
         val dir = projectDir ?: return
         // Reads every frame's header, so it must not run while a worker is rewriting
         // one: a frame caught mid-rewrite reads as unreadable and skews the answer.
@@ -6601,6 +6633,7 @@ class CaptureActivity : Activity() {
         }
 
         val total = Export.totalFrames(fs.map { it.name }, holds)
+        exportWritten = !commandWriteFailed
         if (commandWriteFailed) {
             commandWriteFailed = false
             say("⚠ wrote export.txt but NOT the command file — is the card full?", warn = true)
@@ -6623,10 +6656,22 @@ class CaptureActivity : Activity() {
         }
     }
 
+    /**
+     * Whether the last writeExportList wrote both of its files. The Export page
+     * offers to share them and must not offer a list without its command, or a
+     * command cut short by a full card; every refusal and failure above returns, or
+     * arrives here, with this still false.
+     */
+    private var exportWritten = false
+
     // ------------------------------------------------------- MP4 on the phone
 
     private val mp4Flow by lazy {
-        Mp4ExportFlow(this, ::show, { m, w -> say(m, w) }, { busy = it })
+        Mp4ExportFlow(this, ::show, { m, w -> say(m, w) }, { busy = it }).apply {
+            // With the Export page up, the page says where the film went and offers
+            // Share; without it, the flow's own dialog does.
+            onSaved = { uri, r -> exportPage?.let { it.saved(uri, r); true } ?: false }
+        }
     }
 
     /** Ask where the film should go; the export itself starts when the picker answers. */
@@ -8421,8 +8466,7 @@ class CaptureActivity : Activity() {
             else R.string.menu_card) { openCardDialog() }
         ReviewAction.ADJUST -> named(R.string.menu_adjust) { openAdjustDialog() }
         ReviewAction.PICTURE_ONLY -> named(R.string.review_picture_only) { setBare(true) }
-        ReviewAction.EXPORT_LIST -> named(R.string.review_export_list) { writeExportList() }
-        ReviewAction.EXPORT_MP4 -> named(R.string.menu_export_mp4) { startMp4Export() }
+        ReviewAction.EXPORT -> named(R.string.review_export) { openExport() }
     }
 
     private fun named(label: Int, run: () -> Unit): Pair<String, () -> Unit> = getString(label) to run
@@ -9342,7 +9386,39 @@ class CaptureActivity : Activity() {
         page.show()
     }
 
+    private var exportPage: ExportPage? = null
+
+    /**
+     * Export, as a page over Review. Both exports are the ones there always were --
+     * startMp4Export and writeExportList -- and the page is where they are reached
+     * from and where they report.
+     */
+    private fun openExport() {
+        haltPlayback()
+        if (exportPage?.isOpen == true) return
+        if (projectDir == null || frames().isEmpty()) { say(getString(R.string.mp4_no_frames)); return }
+        val page = ExportPage(object : ExportHost {
+            override val activity: Activity get() = this@CaptureActivity
+            override fun film(): ExportFilm? {
+                val dir = projectDir ?: return null
+                val fs = frames()
+                if (fs.isEmpty()) return null
+                return ExportFilm(dir, fs, fs.indices.map { holdAt(it) }, baseFps,
+                    fs.indices.count { metaAt(it).adjust != Adjust.NONE }, chromaKey,
+                    Soundtrack.find(dir)?.name)
+            }
+            override fun frameSize(frame: File) = this@CaptureActivity.frameSize(frame)
+            override fun makeVideo() = startMp4Export()
+            override fun writeRecipe(): Boolean { writeExportList(); return exportWritten }
+        }) { exportPage = null }
+        exportPage = page
+        page.show()
+    }
+
     override fun onBackPressed() {
+        // The page on top closes first. Export and the dope sheet both open over
+        // Review and never over each other; Films opens over Settings.
+        if (exportPage?.close() == true) return
         if (dopePage?.close() == true) return
         if (filmsPage?.close() == true) return
         if (settingsPage?.close() == true) return
@@ -10063,6 +10139,7 @@ class CaptureActivity : Activity() {
     private fun say(msg: String, warn: Boolean = false) {
         filmsPage?.note(msg)
         settingsPage?.note(msg)
+        exportPage?.note(msg, warn)
         // Told, not sniffed. Deciding this by whether the string happened to begin
         // with a warning sign protected exactly one of the three warnings it was
         // written for: the brightness-drift line wrote status.text directly and never
@@ -10897,8 +10974,9 @@ class CaptureActivity : Activity() {
             ui.postDelayed({
                 // timing and range are in-bar panels now, and the bar only exists on
                 // the review screen -- so open that first or they have nowhere to go.
-                if (panel in setOf("timing", "range", "more", "move")) openReview()
+                if (panel in setOf("timing", "range", "more", "move", "export")) openReview()
                 when (panel) {
+                    "export" -> openExport()
                     "more" -> openFrameMenu()
                     "move" -> openMoveMenu()
                     "timing" -> openTimingPanel()

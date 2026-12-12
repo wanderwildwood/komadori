@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the Export page's FileProvider may name: the films folder and nothing else.
+     Not the clipboard, not the deleted films, not the app's private files. -->
+<paths>
+    <external-files-path name="films" path="projects/" />
+</paths>

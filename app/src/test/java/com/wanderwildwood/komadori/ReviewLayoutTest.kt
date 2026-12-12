@@ -9,7 +9,8 @@ class ReviewLayoutTest {
     private val transport = listOf(
         ReviewLayout.Button("Prev"),
         ReviewLayout.Button("Pause", ReviewControls.PLAY_EXTRA_DP, ReviewControls.PLAY_STRETCH),
-        ReviewLayout.Button("Next"))
+        ReviewLayout.Button("Next"),
+        ReviewLayout.Button("Export"))
     private val actions = listOf("Delete", "Move", "Reshoot", "Insert", "More").map { ReviewLayout.Button(it) }
     private val groups = listOf(transport, actions)
     private val labels = groups.flatten()
@@ -40,8 +41,8 @@ class ReviewLayoutTest {
     @Test fun `upright on 360x600 the transport and the actions take a line each, unclipped`() {
         val f = fit(360f)
         assertEquals(2, f.rows.size)
-        assertEquals(listOf(0, 1, 2), f.rows[0].map { it.index })
-        assertEquals(listOf(3, 4, 5, 6, 7), f.rows[1].map { it.index })
+        assertEquals(listOf(0, 1, 2, 3), f.rows[0].map { it.index })
+        assertEquals(listOf(4, 5, 6, 7, 8), f.rows[1].map { it.index })
         assertEquals(ReviewLayout.BASE_SP, f.textSp, 0f)
         assertEquals(emptyList<String>(), problems(f, inner(360f), 1f))
     }
@@ -50,6 +51,10 @@ class ReviewLayoutTest {
         val f = fit(600f)
         assertEquals(1, f.rows.size)
         assertEquals(labels.indices.toList(), f.rows[0].map { it.index })
+        // Nine buttons in 580dp: the text gives up half a point before a second
+        // line takes the picture's height, and no further than the one-line floor.
+        assertTrue("${f.textSp}", f.textSp >= ReviewLayout.ONE_LINE_SP)
+        assertTrue(f.rows[0].all { it.widthDp >= 47f })
         assertEquals(emptyList<String>(), problems(f, inner(600f), 1f))
     }
 
@@ -102,7 +107,7 @@ class ReviewLayoutTest {
         val wide = fit(600f)
         assertTrue(problems(wide, inner(360f), 1f).isNotEmpty())
         // And a label given less than it needs is caught on its own.
-        val starved = ReviewLayout.Fit(listOf(listOf(ReviewLayout.Cell(5, 20f))), ReviewLayout.BASE_SP)
+        val starved = ReviewLayout.Fit(listOf(listOf(ReviewLayout.Cell(6, 20f))), ReviewLayout.BASE_SP)
         assertTrue(problems(starved, 340f, 1f).any { it.contains("Reshoot") })
     }
 

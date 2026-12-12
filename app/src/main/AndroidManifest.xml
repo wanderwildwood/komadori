@@ -42,6 +42,20 @@
             android:exported="false"
             android:screenOrientation="fullUser"
             android:configChanges="orientation|screenSize|keyboardHidden" />
+
+        <!-- Lets the Export page hand the two ffmpeg recipe files to another app
+             (Share the two files). It can name only files under the films folder
+             (res/xml/export_paths.xml), it is not exported, and a receiver can read
+             just the files of the one share it was handed. -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.export"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/export_paths" />
+        </provider>
     </application>
 
 </manifest>

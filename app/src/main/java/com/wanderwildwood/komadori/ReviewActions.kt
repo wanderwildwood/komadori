@@ -5,8 +5,9 @@ package com.wanderwildwood.komadori
  *
  * One table, because the screen is built from it and a test reads it. Review used to
  * keep its eighteen actions in one list behind an Edit button; five of them are now a
- * labelled row under the strip, and the rest sit under More. Moving things between
- * two places by hand is how one of them gets dropped without anybody noticing, so the
+ * labelled row under the strip, the two exports are one Export button on the transport
+ * line (it opens the Export page, which has both), and the rest sit under More. Moving
+ * things between places by hand is how one of them gets dropped without anybody noticing, so the
  * row and the menus are built from [ReviewActions] and nothing else, the activity
  * maps every entry to its code in one exhaustive `when` (an entry without a handler
  * does not compile), and ReviewActionsTest holds the list as it was against where
@@ -40,10 +41,13 @@ enum class ReviewAction(val place: Place) {
     CARD(Place.MORE),
     ADJUST(Place.MORE),
     PICTURE_ONLY(Place.MORE),
-    EXPORT_LIST(Place.MORE),
-    EXPORT_MP4(Place.MORE);
 
-    enum class Place { ROW, MOVE, MORE }
+    // On the transport line, after Next: one tap. Export is done to the film, not to
+    // a frame, so it sits with playing the film rather than in the frame's row. It
+    // opens the Export page, which holds both of the old list's exports.
+    EXPORT(Place.TRANSPORT);
+
+    enum class Place { ROW, MOVE, MORE, TRANSPORT }
 }
 
 object ReviewActions {
@@ -57,6 +61,9 @@ object ReviewActions {
     /** What More opens. */
     val more: List<ReviewAction> = ReviewAction.entries.filter { it.place == ReviewAction.Place.MORE }
 
+    /** What the transport line carries after Prev, Play and Next. */
+    val transport: List<ReviewAction> = ReviewAction.entries.filter { it.place == ReviewAction.Place.TRANSPORT }
+
     /**
      * How many taps from the review screen to [a]: one for the row, two for anything
      * a row button opens, or null when nothing on the screen leads to it.
@@ -65,7 +72,7 @@ object ReviewActions {
      *   what would be lost without one of them
      */
     fun taps(a: ReviewAction, onRow: List<ReviewAction> = row): Int? = when {
-        a in onRow -> 1
+        a in onRow || a in transport -> 1
         a in moveMenu && ReviewAction.MOVE in onRow -> 2
         a in more && ReviewAction.MORE in onRow -> 2
         else -> null

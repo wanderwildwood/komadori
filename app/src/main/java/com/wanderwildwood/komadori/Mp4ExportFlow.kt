@@ -28,6 +28,13 @@ class Mp4ExportFlow(
     private val setBusy: (Boolean) -> Unit,
 ) {
 
+    /**
+     * Called with a film that was made and saved. True when something else has said
+     * so -- the Export page shows where it went and offers Share on the page -- and
+     * the dialog here is then not shown as well.
+     */
+    var onSaved: ((Uri, Mp4Encoder.Result.Done) -> Boolean)? = null
+
     fun start(job: (File) -> Mp4Encoder.Job, target: Uri) {
         val scratch = File(activity.externalCacheDir ?: activity.cacheDir, "export.mp4")
         val encoder = Mp4Encoder(job(scratch))
@@ -82,7 +89,7 @@ class Mp4ExportFlow(
                 setBusy(false)
                 runCatching { dialog.dismiss() }
                 when (r) {
-                    is Mp4Encoder.Result.Done -> offerShare(target, r)
+                    is Mp4Encoder.Result.Done -> if (onSaved?.invoke(target, r) != true) offerShare(target, r)
                     is Mp4Encoder.Result.Cancelled ->
                         say(activity.getString(R.string.mp4_cancelled), false)
                     is Mp4Encoder.Result.Failed ->
@@ -93,12 +100,12 @@ class Mp4ExportFlow(
     }
 
     private fun offerShare(target: Uri, r: Mp4Encoder.Result.Done) {
-        val mb = r.bytes / (1024.0 * 1024.0)
         show(AlertDialog.Builder(activity)
             .setTitle(R.string.mp4_saved_title)
             .setMessage(activity.getString(
                 if (r.withSound) R.string.mp4_saved_sound else R.string.mp4_saved, r.size.toString(),
-                String.format(java.util.Locale.US, "%.1f", mb)))
+                // Kilobytes under a megabyte: a short film used to read "0.0 MB".
+                ExportFacts.bytes(r.bytes)))
             .setPositiveButton(R.string.share) { _, _ ->
                 runCatching {
                     activity.startActivity(
