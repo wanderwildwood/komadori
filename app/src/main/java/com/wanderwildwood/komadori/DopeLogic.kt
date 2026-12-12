@@ -297,15 +297,15 @@ data class DopeArrange(
     val landscape: Boolean,
     val pictureWDp: Int,
     val pictureHDp: Int,
-    /** True when the controls sit in the picture's strip rather than under it. */
-    val controlsBeside: Boolean,
+    /** True when the controls ride in the header beside the title rather than in a row of their own. */
+    val controlsInHeader: Boolean,
     val labelRows: Int,
 ) {
     /** The height everything but the timeline asks for, and the least the timeline gets. */
     fun neededHeightDp(): Int {
         val header = HEADER_DP
         val top = pictureHDp + 8
-        val controls = if (controlsBeside) 0 else CONTROLS_DP
+        val controls = if (controlsInHeader) 0 else CONTROLS_DP
         val labels = labelRows * LABEL_ROW_DP
         return header + top + controls + labels + TIMELINE_MIN_DP
     }
@@ -315,6 +315,19 @@ data class DopeArrange(
         const val CONTROLS_DP = 46
         const val LABEL_ROW_DP = 46
         const val TIMELINE_MIN_DP = 134
+        const val BUTTON_PAD_DP = 10
+        const val BUTTON_MIN_DP = 36
+        const val BUTTON_MARGIN_DP = 6
+        /** Room the header's back arrow and title take before the controls start. */
+        const val HEADER_FIXED_DP = 52 + 110 + 16
+
+        /** What the controls row asks for, estimating text at 8dp a character (a little generous). */
+        fun controlsWidthDp(labels: List<String>): Int =
+            labels.sumOf { maxOf(BUTTON_MIN_DP, it.length * 8 + 2 * BUTTON_PAD_DP) + BUTTON_MARGIN_DP }
+
+        /** The width the controls get: the header's remainder in landscape, the whole row otherwise. */
+        fun controlsAvailableDp(a: DopeArrange, widthDp: Int): Int =
+            if (a.controlsInHeader) widthDp - HEADER_FIXED_DP else widthDp - 16
 
         fun of(widthDp: Int, heightDp: Int): DopeArrange =
             if (widthDp > heightDp) DopeArrange(true, 64, 48, true, 1)

@@ -230,14 +230,27 @@ class DopeLogicTest {
         val landscape = listOf(600 to 360, 891 to 411)
         for ((w, h) in portrait) {
             val a = DopeArrange.of(w, h)
-            assertFalse(a.landscape); assertFalse(a.controlsBeside); assertEquals(2, a.labelRows)
+            assertFalse(a.landscape); assertFalse(a.controlsInHeader); assertEquals(2, a.labelRows)
             assertTrue("$w x $h needs ${a.neededHeightDp()}", a.neededHeightDp() <= h)
         }
         for ((w, h) in landscape) {
             val a = DopeArrange.of(w, h)
-            assertTrue(a.landscape); assertTrue(a.controlsBeside); assertEquals(1, a.labelRows)
+            assertTrue(a.landscape); assertTrue(a.controlsInHeader); assertEquals(1, a.labelRows)
             assertTrue(a.pictureHDp < DopeArrange.of(h, w).pictureHDp)
             assertTrue("$w x $h needs ${a.neededHeightDp()}", a.neededHeightDp() <= h)
+        }
+    }
+
+    @Test
+    fun `the control buttons fit the window at every size, the narrow landscapes included`() {
+        // The words on the buttons, as strings.xml has them: Stop replaces Play while it plays.
+        val labels = listOf("‹", "›", "Play", "Play frame", "−", "+")
+        for ((w, h) in listOf(360 to 600, 411 to 891, 600 to 360, 891 to 411, 533 to 320, 640 to 360)) {
+            val a = DopeArrange.of(w, h)
+            val need = DopeArrange.controlsWidthDp(labels)
+            val have = DopeArrange.controlsAvailableDp(a, w)
+            assertTrue("$w x $h: controls need $need dp, have $have", need <= have)
+            assertTrue("$w x $h tall enough", a.neededHeightDp() <= h)
         }
     }
 

@@ -80,6 +80,7 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
     private val statusLine = TextView(act)
     private val labelButtons = mutableListOf<Pair<String, TextView>>()
     private val infoCol = LinearLayout(act)
+    private val header = LinearLayout(act)
     private val topRow = LinearLayout(act)
     private val controls = LinearLayout(act).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -121,8 +122,8 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
         textSize = 14f
         gravity = Gravity.CENTER
         setTextColor(Color.WHITE)
-        setPadding(dp(12), dp(8), dp(12), dp(8))
-        minWidth = dp(44)
+        setPadding(dp(DopeArrange.BUTTON_PAD_DP), dp(8), dp(DopeArrange.BUTTON_PAD_DP), dp(8))
+        minWidth = dp(DopeArrange.BUTTON_MIN_DP)
         background = GradientDrawable().apply { setStroke(dp(1), grey); cornerRadius = dp(6).toFloat() }
         isClickable = true
         setOnClickListener { onClick() }
@@ -143,7 +144,7 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
         root.isClickable = true
         root.isFocusable = true
 
-        val header = LinearLayout(act).apply {
+        header.apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(4), dp(4), dp(16), dp(4))
         }
@@ -194,7 +195,7 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
             textSize = 14f
             gravity = Gravity.CENTER
             setTextColor(amber)
-            setPadding(dp(14), dp(8), dp(14), dp(8))
+            setPadding(dp(DopeArrange.BUTTON_PAD_DP), dp(8), dp(DopeArrange.BUTTON_PAD_DP), dp(8))
             background = GradientDrawable().apply { setStroke(dp(2), amber); cornerRadius = dp(6).toFloat() }
             isClickable = true
             setOnClickListener { if (player != null) stopAudio() else startAudio(timeline.playheadUs, null) }
@@ -246,15 +247,17 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
         for (v in markViews) (v.parent as? ViewGroup)?.removeView(v)
         marksColumn.removeAllViews()
         topRow.removeAllViews()
+        if (controlsScroll.parent === header) header.removeView(controlsScroll)
         body.removeAllViews()
         topRow.orientation = LinearLayout.HORIZONTAL
         topRow.gravity = Gravity.CENTER_VERTICAL
         topRow.setPadding(dp(8), dp(3), dp(8), dp(3))
         topRow.addView(picture, LinearLayout.LayoutParams(dp(a.pictureWDp), dp(a.pictureHDp)))
         topRow.addView(infoCol, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(10) })
-        if (a.controlsBeside) topRow.addView(controlsScroll, LinearLayout.LayoutParams(0, -2, 1.4f))
+        // In landscape the controls ride in the header beside the title, where they fit.
+        if (a.controlsInHeader) header.addView(controlsScroll, LinearLayout.LayoutParams(-2, -2))
         body.addView(topRow, LinearLayout.LayoutParams(-1, -2))
-        if (!a.controlsBeside) body.addView(controlsScroll, LinearLayout.LayoutParams(-1, -2))
+        if (!a.controlsInHeader) body.addView(controlsScroll, LinearLayout.LayoutParams(-1, -2))
         body.addView(timeline, LinearLayout.LayoutParams(-1, 0, 1f))
         val per = (markViews.size + a.labelRows - 1) / a.labelRows
         for (chunk in markViews.chunked(per)) {

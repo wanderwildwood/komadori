@@ -299,7 +299,7 @@
     <string name="dope_unreadable">The sound could not be read</string>
     <string name="dope_play">Play</string>
     <string name="dope_stop">Stop</string>
-    <string name="dope_slice">Play this frame</string>
+    <string name="dope_slice">Play frame</string>
     <string name="dope_info">frame %1$d · %2$ss</string>
     <string name="dope_not_shot">not shot yet</string>
     <string name="dope_busy">Still working on the last frame — try again in a moment</string>
