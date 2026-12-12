@@ -5446,7 +5446,12 @@ class CaptureActivity : Activity() {
                 val fromLog = if (originalsKept) null else runCatching {
                     Flicker.lumasFromLog(File(dir, "applied.log").readLines(), fs.size)
                 }.getOrNull()
-                val lumas: List<Double?> = fromLog ?: fs.map { Luma.of(it, sample = 16) }
+                val measured: List<Double?> = fromLog ?: fs.map { Luma.of(it, sample = 16) }
+                // As the export will show them: a frame already corrected or adjusted is
+                // judged by what it will look like, not by the photograph.
+                val lumas = measured.mapIndexed { i, v ->
+                    v?.let { Flicker.effective(it, metaAt(i).adjust) }
+                }
                 report = Flicker.analyse(lumas)
             } catch (t: Throwable) {
                 android.util.Log.e("komadori", "flicker scan failed", t)
@@ -5465,7 +5470,11 @@ class CaptureActivity : Activity() {
         }.start()
     }
 
+    /** What "Match flagged" replaced, so it can be put back: frame index to the adjustment it had. */
+    private var flickerUndo: Pair<Int, Map<Int, Adjust>>? = null
+
     private fun showFlickerReport(dir: File, fs: List<File>, r: Flicker.Report) {
+        val generation = mutationGeneration
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(8), dp(16), dp(4))
@@ -5478,18 +5487,45 @@ class CaptureActivity : Activity() {
             else getString(R.string.flicker_some, r.flags.size, fs.size, r.threshold,
                 r.flags.joinToString(", ") { (it.index + 1).toString() })
         })
+        if (r.flags.isNotEmpty()) body.addView(TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.rgb(170, 170, 170))
+            setPadding(0, dp(6), 0, 0)
+            text = getString(R.string.flicker_note)
+        })
         val b = AlertDialog.Builder(this)
             .setTitle(getString(R.string.flicker_title))
             .setView(body)
             .setNegativeButton(getString(R.string.flicker_close), null)
         if (r.flags.isNotEmpty()) b.setPositiveButton(getString(R.string.flicker_match)) { _, _ ->
-            if (dir != projectDir) return@setPositiveButton
-            val now = Flicker.valid(Flicker.read(dir)) { n -> File(dir, n).takeIf { it.exists() }?.length() }
-            val add = r.flags.mapNotNull { f ->
-                fs.getOrNull(f.index)?.let { Flicker.Correction(it.name, f.gain, it.length()) }
+            // The same guards as the adjust dialog, and the sequence must still be the one
+            // that was measured: the indices below mean nothing in a renumbered film.
+            if (blockedByWork("match them")) return@setPositiveButton
+            if (dir != projectDir || generation != mutationGeneration) {
+                say(getString(R.string.flicker_changed)); return@setPositiveButton
             }
-            if (Flicker.write(dir, Flicker.merge(now, add))) say(getString(R.string.flicker_stored, add.size))
-            else say(getString(R.string.flicker_store_failed), warn = true)
+            FrameData.fit(frameMeta, holds.size)
+            val before = HashMap<Int, Adjust>()
+            for (f in r.flags) if (f.index in frameMeta.indices) {
+                before[f.index] = frameMeta[f.index].adjust
+                frameMeta[f.index] = frameMeta[f.index].copy(
+                    adjust = Flicker.withGain(frameMeta[f.index].adjust, f.gain))
+            }
+            saveTimings()
+            flickerUndo = generation to before
+            say(getString(R.string.flicker_stored, before.size))
+        }
+        val undo = flickerUndo
+        if (undo != null && undo.first == generation) b.setNeutralButton(getString(R.string.flicker_undo)) { _, _ ->
+            if (blockedByWork("undo it")) return@setNeutralButton
+            if (dir != projectDir || generation != mutationGeneration) {
+                say(getString(R.string.flicker_changed)); return@setNeutralButton
+            }
+            FrameData.fit(frameMeta, holds.size)
+            for ((i, a) in undo.second) if (i in frameMeta.indices) frameMeta[i] = frameMeta[i].copy(adjust = a)
+            saveTimings()
+            flickerUndo = null
+            say(getString(R.string.flicker_undone, undo.second.size))
         }
         show(b)
     }

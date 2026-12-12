@@ -1,7 +1,5 @@
 package com.wanderwildwood.komadori
 
-import java.io.File
-
 /**
  * Finding the frames that flickered, after the shoot, from numbers alone.
  *
@@ -155,43 +153,26 @@ object Flicker {
     // ------------------------------------------------------------ corrections
 
     /**
-     * Stored brightness corrections, one per frame, in `exposure-corrections.txt`.
+     * [a] followed by a brightness gain of [g] on luma, as one [Adjust].
      *
-     * The captures themselves are not touched. A line is `name gain length`, and the
-     * length is the check that the file is still the one the gain was worked out for:
-     * a renumbering moves a name onto a different photograph, whose size will almost
-     * never match, and a stale gain is dropped rather than applied to the wrong frame.
-     * Whoever applies it (the export) multiplies linear brightness by `gain`.
+     * In eq's terms luma goes Y' = c*Y + 255*(1/2*(1-c) + b). Gain g after that is
+     * c' = g*c and b' = g*b + (g-1)/2, which for an untouched frame is contrast g and
+     * brightness (g-1)/2 and reduces to Y' = g*Y exactly (the offset cancels), so a
+     * mid-tone is scaled by g and so is every other tone. Saturation is left alone.
+     * Held inside the ranges the controls offer, so a frame already at the edge of
+     * them gets as much of the gain as fits.
      */
-    const val CORRECTIONS_FILE = "exposure-corrections.txt"
+    fun withGain(a: Adjust, g: Double): Adjust = Adjust(
+        (g * a.brightness + (g - 1.0) / 2.0).toFloat(),
+        (g * a.contrast).toFloat(),
+        a.saturation,
+    ).clamped()
 
-    data class Correction(val name: String, val gain: Double, val length: Long)
-
-    fun encode(c: List<Correction>): String =
-        c.joinToString("") { "%s %.4f %d\n".format(java.util.Locale.US, it.name, it.gain, it.length) }
-
-    fun decode(text: String): List<Correction> = text.lines().mapNotNull { line ->
-        val p = line.trim().split(' ')
-        if (p.size != 3) return@mapNotNull null
-        val g = p[1].toDoubleOrNull() ?: return@mapNotNull null
-        val len = p[2].toLongOrNull() ?: return@mapNotNull null
-        if (!(g in MIN_GAIN..MAX_GAIN)) return@mapNotNull null
-        Correction(p[0], g, len)
-    }
-
-    /** Corrections whose file still has the recorded length. */
-    fun valid(c: List<Correction>, lengthOf: (String) -> Long?): List<Correction> =
-        c.filter { lengthOf(it.name) == it.length }
-
-    /** Replace the stored gains for the named frames, keeping the others. */
-    fun merge(old: List<Correction>, new: List<Correction>): List<Correction> {
-        val names = new.map { it.name }.toSet()
-        return (old.filter { it.name !in names } + new).sortedBy { it.name }
-    }
-
-    /** Written beside the frames in one rename, so a reader sees the old list or the new. */
-    fun write(dir: File, c: List<Correction>): Boolean = Atomic.write(File(dir, CORRECTIONS_FILE), encode(c))
-
-    fun read(dir: File): List<Correction> =
-        runCatching { decode(File(dir, CORRECTIONS_FILE).readText()) }.getOrDefault(emptyList())
+    /**
+     * A measured mean as the export will show it, once the frame's own adjustment is
+     * applied. Lets the report reflect corrections already made, so a frame that has
+     * been matched stops being flagged and matching twice does not apply the gain twice.
+     */
+    fun effective(luma: Double, a: Adjust): Double =
+        (a.contrast * luma + 255.0 * (0.5 * (1.0 - a.contrast) + a.brightness)).coerceIn(0.0, 255.0)
 }

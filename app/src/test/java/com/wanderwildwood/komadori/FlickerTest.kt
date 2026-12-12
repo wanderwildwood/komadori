@@ -96,32 +96,48 @@ class FlickerTest {
         assertNull(Flicker.lumasFromLog(emptyList(), 0))
     }
 
-    @Test fun `corrections round trip and reject nonsense`() {
-        val c = listOf(Flicker.Correction("frame_0007.jpg", 1.0526, 123456L))
-        assertEquals(c, Flicker.decode(Flicker.encode(c)))
-        assertTrue(Flicker.decode("frame_0001.jpg 9.0 5\nfrog\nframe_2.jpg x 3\n").isEmpty())
+    private fun gray(m: FloatArray, y: Float) = ColorAdjust.apply(m, y, y, y)
+
+    @Test fun `a gain on an untouched frame scales a mid-tone by g`() {
+        for (g in listOf(0.8, 0.9, 1.05, 1.25)) {
+            val out = gray(ColorAdjust.matrix(Flicker.withGain(Adjust.NONE, g)), 127.5f)
+            assertEquals(127.5 * g, out[0].toDouble(), 0.01)
+        }
     }
 
-    @Test fun `a correction for a file whose size changed is dropped`() {
-        val c = listOf(Flicker.Correction("a.jpg", 1.1, 10), Flicker.Correction("b.jpg", 1.1, 10))
-        val v = Flicker.valid(c) { if (it == "a.jpg") 10L else 11L }
-        assertEquals(listOf("a.jpg"), v.map { it.name })
-        assertTrue(Flicker.valid(c) { null }.isEmpty())
+    @Test fun `the gain is a pure scale of luma at every tone`() {
+        val m = ColorAdjust.matrix(Flicker.withGain(Adjust.NONE, 1.2))
+        for (y in listOf(10f, 50f, 100f, 200f)) assertEquals(1.2 * y, gray(m, y)[1].toDouble(), 0.01)
     }
 
-    @Test fun `merge replaces the same frame and keeps the rest`() {
-        val old = listOf(Flicker.Correction("a.jpg", 1.1, 1), Flicker.Correction("b.jpg", 1.2, 2))
-        val m = Flicker.merge(old, listOf(Flicker.Correction("b.jpg", 1.3, 2)))
-        assertEquals(listOf(1.1, 1.3), m.map { it.gain })
+    @Test fun `contrast and brightness follow the stated formula`() {
+        val a = Flicker.withGain(Adjust.NONE, 1.2)
+        assertEquals(1.2f, a.contrast, 1e-6f)
+        assertEquals(0.1f, a.brightness, 1e-6f)
+        assertEquals(1f, a.saturation, 0f)
     }
 
-    @Test fun `write goes through a rename and leaves no staging file`() {
-        val d = File.createTempFile("flk", "").let { it.delete(); it.mkdirs(); it }
-        try {
-            assertTrue(Flicker.write(d, listOf(Flicker.Correction("a.jpg", 1.1, 1))))
-            assertEquals(1, Flicker.read(d).size)
-            assertEquals(listOf(Flicker.CORRECTIONS_FILE), d.list()!!.toList())
-            assertTrue(Flicker.read(File(d, "missing")).isEmpty())
-        } finally { d.deleteRecursively() }
+    @Test fun `a gain combines with an adjustment the frame already has`() {
+        val before = Adjust(0.05f, 1.3f, 0.8f)
+        val combined = Flicker.withGain(before, 1.1)
+        for (y in listOf(30f, 100f, 180f)) {
+            val first = gray(ColorAdjust.matrix(before), y)[0]
+            val expect = 1.1f * first
+            assertEquals(expect.toDouble(), gray(ColorAdjust.matrix(combined), y)[0].toDouble(), 0.05)
+        }
+        assertEquals(0.8f, combined.saturation, 0f)
+    }
+
+    @Test fun `a gain that does not fit is held inside the control ranges`() {
+        val a = Flicker.withGain(Adjust(0f, 2.9f, 1f), 2.0)
+        assertEquals(3f, a.contrast, 0f)
+    }
+
+    @Test fun `the effective mean reflects the frame's adjustment, so a matched frame is no longer flagged`() {
+        val l = steady(30).toMutableList(); l[12] = 90.0
+        val g = Flicker.analyse(l).flags[0].gain
+        val fixed = l.mapIndexed { i, v -> if (i == 12) Flicker.effective(v!!, Flicker.withGain(Adjust.NONE, g)) else v }
+        assertTrue(Flicker.analyse(fixed).flags.isEmpty())
+        assertEquals(100.0, Flicker.effective(100.0, Adjust.NONE), 1e-9)
     }
 }

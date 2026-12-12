@@ -171,8 +171,10 @@
     <string name="flicker_some">%1$d of %2$d frames sit more than %3$.1f%% off their neighbours: %4$s.</string>
     <string name="flicker_match">Match flagged</string>
     <string name="flicker_close">Close</string>
-    <string name="flicker_stored">Stored a correction for %1$d frames. The captures are unchanged.</string>
-    <string name="flicker_store_failed">Could not store the corrections.</string>
+    <string name="flicker_stored">Corrected %1$d frames. The photos are not changed; the correction is applied at export.</string>
+    <string name="flicker_undo">Undo match</string>
+    <string name="flicker_undone">Put back the adjustments of %1$d frames.</string>
+    <string name="flicker_note">Matching does not change the photos. It stores a brightness correction on each flagged frame (see Adjust), applied when you export.</string>
     <string name="resume_unfinished">Frame %1$s was saved without its raw before the app stopped. Reshoot it from Review if you need the raw.</string>
     <string name="forecast_warn">⚠ This run will stop in about %1$s when the %2$s runs out.</string>
     <string name="forecast_battery">battery</string>
