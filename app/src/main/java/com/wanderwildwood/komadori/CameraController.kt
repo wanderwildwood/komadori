@@ -641,9 +641,20 @@ class CameraController(private val cm: CameraManager) {
     private var openSeq = 0
     private var openTimeout: Runnable? = null
 
+    /**
+     * Bumped on the camera thread by every open() and close() the caller asks for.
+     *
+     * A failed route posts the next one, and anything the caller queued in the
+     * meantime lands in front of it. Without this, an open(other lens) queued while
+     * a route was failing was torn down by the retry, which then opened the old lens
+     * under the new one's label; and a close() from onPause in that window was
+     * followed by the retry opening the camera again behind a paused screen.
+     */
+    private var openRequest = 0
+
     @SuppressLint("MissingPermission")
     fun open(lens: Lens, preview: Surface, onReadyRaw: (Boolean, String) -> Unit) {
-        handler.post { openNow(lens, preview, onReadyRaw) }
+        handler.post { openRequest++; openNow(lens, preview, onReadyRaw) }
     }
 
     @SuppressLint("MissingPermission")
@@ -676,7 +687,15 @@ class CameraController(private val cm: CameraManager) {
                     // This way in failed before the camera ever worked: try the next.
                     // Posted, so whatever teardown the failing path does first has run.
                     Log.w(Lenses.TAG, "lens ${lens.label}: $route failed ($msg), trying ${routes[next]}")
-                    handler.post { if (!released) openNow(lens, preview, onReadyRaw, next) }
+                    val request = openRequest
+                    handler.post {
+                        if (released) return@post
+                        if (request != openRequest) {
+                            Log.i(Lenses.TAG, "lens ${lens.label}: retry dropped, a newer open or close came first")
+                            return@post
+                        }
+                        openNow(lens, preview, onReadyRaw, next)
+                    }
                 } else {
                     if (ok && route.fused) {
                         Log.w(Lenses.TAG, "lens ${lens.label} opened FUSED: $route")
@@ -1488,7 +1507,7 @@ class CameraController(private val cm: CameraManager) {
      * an acquired Image out of it, and free the buffer under a native read.
      */
     fun close() {
-        handler.post { closeNow() }
+        handler.post { openRequest++; closeNow() }
     }
 
     private fun closeNow() {
