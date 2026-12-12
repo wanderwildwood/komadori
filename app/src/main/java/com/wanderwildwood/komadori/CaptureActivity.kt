@@ -3332,6 +3332,13 @@ class CaptureActivity : Activity() {
             // positions, which is true of a delete and not of a paste.
             finishInterruptedRange(latest)?.let { pendingNotice = it }
             frameCount = frameCountIn(latest)
+            val nums = latest.listFiles { f: File -> f.name.startsWith("frame_") && f.name.endsWith(".jpg") }
+                ?.map { Projects.frameIndex(it.name) }?.sorted() ?: emptyList()
+            val res = Bookmark.resume(Bookmark.read(latest), nums) { n ->
+                File(latest, "frame_%04d.dng".format(n)).let { it.isFile && it.length() > 0L }
+            }
+            if (res.kind == Bookmark.Kind.UNFINISHED) pendingNotice =
+                getString(R.string.resume_unfinished, res.unfinished.joinToString(", "))
             // The ghost of the last frame is most of why the sequence is resumed at
             // all; without this the app came back to a resumed film with no onion skin
             // until something else happened to refresh it.
@@ -5672,24 +5679,24 @@ class CaptureActivity : Activity() {
      * Frames remaining, estimated from what a frame has actually been costing here
      * rather than from a guess. Falls back to a nominal size before any exist.
      */
+    /** Bytes the next frame will take, measured from the last five of this sequence. */
+    private fun measuredPerFrame(): Long {
+        val sample = (if (projectDir != null) frames() else emptyList()).takeLast(5)
+        val raws = sample.map { File(it.parentFile, it.name.replace(".jpg", ".dng")) }.filter { it.exists() }
+        val anyRaw = if (raws.isEmpty() && controller.dngEnabled)
+            projectDir?.listFiles { f: File -> f.name.endsWith(".dng") }?.firstOrNull()?.length() else null
+        return Headroom.perFrameBytes(sample.map { it.length() }, raws.map { it.length() },
+            controller.dngEnabled, anyRaw)
+    }
+
     private fun updateHeadroom() {
         val dir = projectDir
         val root = getExternalFilesDir(null) ?: return
         val freeBytes = root.usableSpace
 
-        val fs = dir?.let { frames() } ?: emptyList()
-        val perFrame = if (fs.isNotEmpty()) {
-            val sample = fs.takeLast(5)
-            var total = 0L
-            for (f in sample) {
-                total += f.length()
-                val raw = File(f.parentFile, f.name.replace(".jpg", ".dng"))
-                if (raw.exists()) total += raw.length()
-            }
-            (total / sample.size).coerceAtLeast(1L)
-        } else if (controller.dngEnabled) 29_000_000L else 4_000_000L
+        val perFrame = measuredPerFrame()
 
-        val storageFrames = freeBytes / perFrame
+        val storageFrames = Headroom.storageFrames(freeBytes, perFrame)
         val batt = runCatching {
             val bm = getSystemService(android.os.BatteryManager::class.java)
             bm.getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
@@ -9212,6 +9219,10 @@ class CaptureActivity : Activity() {
             intervalNextAt = SystemClock.uptimeMillis() + intervalMs
             ui.postAtTime(intervalTick, intervalNextAt)
             ui.post(countdownTick)
+            forecastBattStart = battNow()
+            forecastStartedAt = SystemClock.uptimeMillis()
+            forecastSpokeAt = null
+            ui.post(forecastTick)
             status.text = "Interval: every ${intervalLabel(intervalMs)} — Stop to end"
         } else {
             status.text = "Interval off"
@@ -9275,7 +9286,39 @@ class CaptureActivity : Activity() {
         }
     }
 
+    private var forecastSpokeAt: Long? = null
+    private var forecastBattStart = -1
+    private var forecastStartedAt = 0L
+
+    private fun battNow(): Int = runCatching {
+        getSystemService(android.os.BatteryManager::class.java)
+            .getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY)
+    }.getOrNull() ?: -1
+
+    /** Checked when a run starts and every minute of it; speaks at most every ten minutes. */
+    private val forecastTick = object : Runnable {
+        override fun run() {
+            if (!intervalRunning || intervalMs <= 0L) return
+            val root = getExternalFilesDir(null)
+            val now = SystemClock.uptimeMillis()
+            if (root != null) {
+                val bm = getSystemService(android.os.BatteryManager::class.java)
+                val r = Forecast.assess(root.usableSpace, measuredPerFrame(), intervalMs,
+                    battNow(), forecastBattStart, now - forecastStartedAt,
+                    runCatching { bm.isCharging }.getOrDefault(false))
+                if (r.warn && Forecast.shouldSpeak(forecastSpokeAt, now)) {
+                    forecastSpokeAt = now
+                    say(getString(R.string.forecast_warn, Forecast.span(r.ms),
+                        getString(if (r.limit == Forecast.Limit.BATTERY) R.string.forecast_battery
+                                  else R.string.forecast_card)), warn = true)
+                }
+            }
+            ui.postDelayed(this, 60_000L)
+        }
+    }
+
     private fun stopInterval() {
+        ui.removeCallbacks(forecastTick)
         intervalRunning = false
         ui.removeCallbacks(intervalTick)
         ui.removeCallbacks(countdownTick)
@@ -9960,6 +10003,12 @@ class CaptureActivity : Activity() {
                     "%04d %s luma=%s\n".format(
                         index, controller.appliedSummary(),
                         luma?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "?"))
+            }
+            // Last, once the photograph, its raw and its log line are all in place. A raw
+            // that failed leaves the mark where it was, so a resume says this frame is
+            // unfinished.
+            if (rawOk) {
+                Bookmark.write(dir, Bookmark.Mark(index, frameCount, controller.dngEnabled))
             }
             flashShutter(true)
             // Only an appended frame is part of a pull; a reshoot re-takes a frame

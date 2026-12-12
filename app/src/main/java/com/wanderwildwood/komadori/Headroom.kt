@@ -48,4 +48,28 @@ object Headroom {
      */
     fun rebase(framesAtStart: Int, oldCount: Int, newCount: Int): Int =
         framesAtStart + (newCount - oldCount)
+    /** What a frame cost when nothing has been shot to measure. */
+    const val NOMINAL_JPEG = 4_000_000L
+    const val NOMINAL_RAW = 25_000_000L
+
+    /**
+     * Bytes the next frame will take, from what recent frames actually cost.
+     *
+     * The raw is counted only when raw is on now: frames shot earlier with raw on say
+     * nothing about the next one if it has since been turned off. When it is on but no
+     * recent frame has one, the raw size comes from [anyRaw] (any raw the sequence
+     * holds) and only then from a nominal figure.
+     */
+    fun perFrameBytes(jpegs: List<Long>, raws: List<Long>, dngOn: Boolean, anyRaw: Long? = null): Long {
+        val j = if (jpegs.isEmpty()) NOMINAL_JPEG else jpegs.sum() / jpegs.size
+        val r = when {
+            !dngOn -> 0L
+            raws.isNotEmpty() -> raws.sum() / raws.size
+            anyRaw != null -> anyRaw
+            else -> NOMINAL_RAW
+        }
+        return (j + r).coerceAtLeast(1L)
+    }
+
+    fun storageFrames(freeBytes: Long, perFrame: Long): Long = freeBytes / perFrame.coerceAtLeast(1L)
 }
