@@ -609,6 +609,30 @@ class CameraController(private val cm: CameraManager) {
     @Volatile
     private var released = false
 
+    /**
+     * One way to reach a lens: the camera to open, and (for a lens only reachable
+     * through its logical camera) the physical id every stream is pinned to.
+     */
+    private data class Route(val openId: String, val physical: String? = null) {
+        /** Whose characteristics describe the streams: the sensor they come from. */
+        val charsId: String get() = physical ?: openId
+    }
+
+    /**
+     * Every way to try, in order. Opening the lens on its own comes first: one
+     * sensor and nothing fused behind it is what keeps a lock locked. Phones that
+     * refuse that for an unlisted physical id get it through its logical camera,
+     * and a logical camera that is the same lens comes last.
+     */
+    private fun routesFor(lens: Lens): List<Route> = buildList {
+        add(Route(lens.id))
+        lens.via?.let { add(Route(it, lens.id)) }
+        lens.alternates.forEach { add(Route(it)) }
+    }
+
+    /** How the open lens was reached; read by capture for the DNG's metadata. */
+    private var openRoute: Route? = null
+
     /** Which open attempt is current, so a stale callback cannot answer for a new one. */
     private var openSeq = 0
     private var openTimeout: Runnable? = null
@@ -619,12 +643,18 @@ class CameraController(private val cm: CameraManager) {
     }
 
     @SuppressLint("MissingPermission")
-    private fun openNow(lens: Lens, preview: Surface, onReadyRaw: (Boolean, String) -> Unit) {
+    private fun openNow(lens: Lens, preview: Surface, onReadyRaw: (Boolean, String) -> Unit, attempt: Int = 0) {
         // closeNow, not close(): already on the camera thread, and posting from here
         // would run the teardown AFTER the open it is meant to precede.
         closeNow()
         val seq = ++openSeq
         var answered = false
+        val routes = routesFor(lens)
+        val route = routes[attempt]
+        // A timeout is not retried by another route: it says another app holds the
+        // camera, and its own close() is posted behind it, so a retry started now
+        // would be torn down by it.
+        var retryable = true
 
         // openCamera can simply never call back -- another app holding the camera, or
         // a wedged HAL -- and there was nothing to say so: the screen sat on
@@ -636,13 +666,19 @@ class CameraController(private val cm: CameraManager) {
                 answered = true
                 openTimeout?.let { handler.removeCallbacks(it) }
                 openTimeout = null
-                onReadyRaw(ok, msg)
+                if (!ok && retryable && attempt + 1 < routes.size) {
+                    // This way in failed before the camera ever worked: try the next.
+                    // Posted, so whatever teardown the failing path does first has run.
+                    Log.w("komadori", "lens ${lens.label} via $route failed ($msg), trying ${routes[attempt + 1]}")
+                    handler.post { if (!released) openNow(lens, preview, onReadyRaw, attempt + 1) }
+                } else onReadyRaw(ok, msg)
             }
         }
 
         val timeout = Runnable {
             if (seq != openSeq || answered) return@Runnable
             Log.w("komadori", "camera open timed out")
+            retryable = false
             onReady(false, "camera did not open — is another app using it?")
             close()
         }
@@ -650,10 +686,11 @@ class CameraController(private val cm: CameraManager) {
         handler.postDelayed(timeout, 10_000)
 
         previewSurface = preview
-        val chars = runCatching { cm.getCameraCharacteristics(lens.id) }.getOrElse {
+        val chars = runCatching { cm.getCameraCharacteristics(route.charsId) }.getOrElse {
             onReady(false, "cannot read ${lens.label}: ${it.javaClass.simpleName}")
             return
         }
+        openRoute = route
         discoverPinnableModes(chars)
         minFocusDioptres = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
         activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
@@ -693,7 +730,7 @@ class CameraController(private val cm: CameraManager) {
         } else null
 
         try {
-            cm.openCamera(lens.id, object : CameraDevice.StateCallback() {
+            cm.openCamera(route.openId, object : CameraDevice.StateCallback() {
                 override fun onOpened(d: CameraDevice) {
                     if (released) { runCatching { d.close() }; return }
                     if (seq != openSeq) {
@@ -755,10 +792,14 @@ class CameraController(private val cm: CameraManager) {
         onReady: (Boolean, String) -> Unit,
     ) {
         try {
+            // Through a logical camera, every stream is pinned to the one sensor,
+            // so the lens never hands off to another mid-film.
+            val physical = openRoute?.physical
+            fun out(s: Surface) = OutputConfiguration(s).apply { physical?.let { setPhysicalCameraId(it) } }
             val outputs = buildList {
-                add(OutputConfiguration(preview))
-                add(OutputConfiguration(reader.surface))
-                rawReader?.let { add(OutputConfiguration(it.surface)) }
+                add(out(preview))
+                add(out(reader.surface))
+                rawReader?.let { add(out(it.surface)) }
             }
             d.createCaptureSession(SessionConfiguration(
                 SessionConfiguration.SESSION_REGULAR, outputs, executor,
@@ -1122,7 +1163,8 @@ class CameraController(private val cm: CameraManager) {
         val s = session ?: run { capturing = false; return onFrame(null, null) }
         val reader = stillReader ?: run { capturing = false; return onFrame(null, null) }
         val raw = rawReader
-        val chars = openLens?.let { runCatching { cm.getCameraCharacteristics(it.id) }.getOrNull() }
+        val route = openRoute
+        val chars = (route?.charsId ?: openLens?.id)?.let { runCatching { cm.getCameraCharacteristics(it) }.getOrNull() }
 
         val seq = ++captureSeq
         abortCapture = null
@@ -1167,7 +1209,9 @@ class CameraController(private val cm: CameraManager) {
             var dngBytes: ByteArray? = null
             val img = rawImage
             rawImage = null
-            val res = result
+            // Through a logical camera the sensor's own result describes the raw
+            // frame; the logical one may not match the characteristics given.
+            val res = result?.let { r -> route?.physical?.let { r.physicalCameraTotalResults[it] } ?: r }
             if (raw != null && img != null && res != null && chars != null) {
                 dngBytes = runCatching {
                     val out = ByteArrayOutputStream()

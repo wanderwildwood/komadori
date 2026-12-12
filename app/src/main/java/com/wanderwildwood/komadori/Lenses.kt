@@ -42,6 +42,18 @@ data class Lens(
     val capsDebug: String = "",
     /** Degrees the sensor readout is rotated from the device's natural orientation. */
     val sensorOrientation: Int = 0,
+    /**
+     * The logical camera this lens belongs to, when [id] is one of its physical
+     * sensors and not on the advertised list. Many phones (Pixels among them) refuse
+     * openCamera for such an id, and give the lens only as a stream of its logical
+     * camera, by OutputConfiguration.setPhysicalCameraId. Null when [id] is listed.
+     */
+    val via: String? = null,
+    /**
+     * Other advertised ids that are this same lens (a logical camera reporting the
+     * same focal length), tried last when neither [id] nor [via] will open.
+     */
+    val alternates: List<String> = emptyList(),
 ) {
     /** What the picker shows. Focal length, never an opaque camera id. */
     val label: String get() = "${equivMm}mm"
@@ -70,11 +82,16 @@ object Lenses {
         val listed = runCatching { cm.cameraIdList.toList() }.getOrDefault(emptyList())
         candidates += listed
 
-        // Physical sub-cameras of any logical camera.
+        // Physical sub-cameras of any logical camera, and which logical camera each
+        // can be streamed through when it will not open on its own.
+        val viaFor = HashMap<String, String>()
         for (id in listed) {
-            runCatching { cm.getCameraCharacteristics(id).physicalCameraIds }
-                .getOrDefault(emptySet())
-                .let { candidates += it }
+            val c = runCatching { cm.getCameraCharacteristics(id) }.getOrNull() ?: continue
+            val physicals = runCatching { c.physicalCameraIds }.getOrDefault(emptySet())
+            candidates += physicals
+            if (c.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK) {
+                for (p in physicals) viaFor.putIfAbsent(p, id)
+            }
         }
 
         // And ids the platform simply does not advertise. Cheap to probe, and on
@@ -90,9 +107,14 @@ object Lenses {
             .groupBy { it.second.equivMm }
             .values
             .mapNotNull { group ->
-                group.sortedWith(
+                val sorted = group.sortedWith(
                     compareBy({ it.first.isLogical }, { it.first.id.toIntOrNull() ?: 99 })
-                ).firstOrNull()?.second
+                )
+                val best = sorted.firstOrNull() ?: return@mapNotNull null
+                best.second.copy(
+                    via = if (best.first.id in listed) null else viaFor[best.first.id],
+                    alternates = sorted.drop(1).map { it.first.id }.filter { it in listed },
+                )
             }
             .sortedBy { it.equivMm }
             .also { lenses ->
@@ -101,6 +123,7 @@ object Lenses {
                         " hires=" + (l.maxJpegHiRes?.let { "${it.width}x${it.height}" } ?: "none") +
                         " raw=${l.hasRaw} manual=${l.hasManualSensor} minFocus=${l.minFocusLabel}" +
                         " sensorOrientation=${l.sensorOrientation}" +
+                        " via=${l.via ?: "-"} alternates=${l.alternates}" +
                         " caps=${l.capsDebug}")
                 }
             }
