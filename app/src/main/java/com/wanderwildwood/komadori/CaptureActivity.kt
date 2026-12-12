@@ -2037,7 +2037,7 @@ class CaptureActivity : Activity() {
             // way the UI refuses while busy -- except for the contention step, whose
             // whole point is to arrive while the write is still running.
             val racing = next.first.startsWith("start a match")
-            if (!racing && (busy || controller.isCapturing)) {
+            if (!racing && (busy || controller.isCapturing || landing.get() > 0)) {
                 ui.postDelayed({ steps.addFirst(next); pump() }, 400); return
             }
             android.util.Log.i(tag, "-- ${next.first}")
@@ -3027,7 +3027,7 @@ class CaptureActivity : Activity() {
         fun pump() {
             if (selfTestCancelled) return
             val next = steps.removeFirstOrNull() ?: return
-            if (busy || controller.isCapturing) { ui.postDelayed({ steps.addFirst(next); pump() }, 300); return }
+            if (busy || controller.isCapturing || landing.get() > 0) { ui.postDelayed({ steps.addFirst(next); pump() }, 300); return }
             android.util.Log.i(tag, "-- ${next.first}")
             runCatching { next.second() }
                 .onFailure { failures++; android.util.Log.e(tag, "FAIL  ${next.first} threw $it") }
@@ -4810,7 +4810,7 @@ class CaptureActivity : Activity() {
      * pixels of the frame that was deleted. The generation check only narrows that
      * window. Refusing from the UI side is what closes it.
      */
-    private fun blockedByWork(what: String): Boolean {
+    private fun blockedByWork(what: String, evenWhileLanding: Boolean = true): Boolean {
         if (busy) {
             say("Still working on the last frame — $what again in a moment")
             return true
@@ -4822,8 +4822,24 @@ class CaptureActivity : Activity() {
             say("A frame is still landing — $what again in a moment")
             return true
         }
+        // isCapturing goes false the moment the camera hands the picture over, but the
+        // frame is not on disk until it has been turned upright on its worker and
+        // filed on this thread, a few hundred milliseconds later. A delete, a switch
+        // or an insert in that gap acted on a film the frame had not reached yet: a
+        // "take back" pressed straight after the shutter trashed the frame BEFORE the
+        // one just shot, and a switch filed the new frame in the other sequence.
+        //
+        // Not for a plain shutter press: appends are filed in order on this thread,
+        // so the next one can follow without waiting, and the interval relies on it.
+        if (evenWhileLanding && landing.get() > 0) {
+            say("A frame is still landing — $what again in a moment")
+            return true
+        }
         return false
     }
+
+    /** Frames handed over by the camera and not yet filed by onFrameCaptured. */
+    private val landing = java.util.concurrent.atomic.AtomicInteger(0)
 
     private fun clearMarks() {
         if (markIn == null && markOut == null) return
@@ -5996,7 +6012,7 @@ class CaptureActivity : Activity() {
         // it. Opening Review onto the listing as it stands builds the strip and the
         // displayed frame from numbers the insert is about to move, and every edit
         // offered afterwards acts on the wrong photograph.
-        if (controller.isCapturing) {
+        if (controller.isCapturing || landing.get() > 0) {
             say("A frame is still landing — Review again in a moment"); return
         }
         val intervalWasRunning = intervalRunning
@@ -9142,7 +9158,7 @@ class CaptureActivity : Activity() {
         // counted at all, so an unattended run could drop frames while still saying
         // "0 missed" -- the one piece of accounting the animator has for a run they
         // did not watch.
-        if (blockedByWork("shoot")) return false
+        if (blockedByWork("shoot", evenWhileLanding = aim != Aim.APPEND)) return false
         // Snapshot the aim HERE, at the press, not where the frame lands.
         //
         // onFrameCaptured runs on the UI thread after the JPEG has been encoded and
@@ -9154,11 +9170,13 @@ class CaptureActivity : Activity() {
         val tookAim = aim
         val tookIndex = aimIndex
         controller.capture { shot, dng ->
+            // Counted from here until it is filed; see blockedByWork.
+            landing.incrementAndGet()
             // Turned upright first, on a worker of its own, so a re-encode neither
             // holds the camera thread nor the screen. One thread, so frames still land
             // in the order they were shot. See [Upright] for why this happens here and
             // not wherever a frame is decoded.
-            uprightWorker.execute {
+            val queued = runCatching { uprightWorker.execute {
                 val bytes = shot?.let { b ->
                     runCatching { Upright.jpeg(b) }
                         .onFailure { android.util.Log.e("komadori", "could not turn the frame upright", it) }
@@ -9172,14 +9190,21 @@ class CaptureActivity : Activity() {
                 // thread mutating a sequence, and wrap it so a throw here cannot kill the
                 // process from a camera callback mid-shoot.
                 runOnUiThread {
-                    runCatching { onFrameCaptured(lens, bytes, dng, tookAim, tookIndex) }
-                        .onFailure {
-                            android.util.Log.e("komadori", "capture handling failed", it)
-                            status.text = "Could not save that frame: ${it.javaClass.simpleName}"
-                            flashShutter(false)
-                        }
+                    try {
+                        runCatching { onFrameCaptured(lens, bytes, dng, tookAim, tookIndex) }
+                            .onFailure {
+                                android.util.Log.e("komadori", "capture handling failed", it)
+                                status.text = "Could not save that frame: ${it.javaClass.simpleName}"
+                                flashShutter(false)
+                            }
+                    } finally {
+                        landing.decrementAndGet()
+                    }
                 }
-            }
+            } }
+            // Refused only once the activity is gone; nothing will file it, so it
+            // must not hold every later edit closed.
+            if (queued.isFailure) landing.decrementAndGet()
         }
         return true
     }
@@ -9227,7 +9252,7 @@ class CaptureActivity : Activity() {
             }
             // A reshoot or an insert rewrites the sequence, and a background exposure
             // match resolved its target path before this shutter press. Do not race it.
-            if (useAim != Aim.APPEND && blockedByWork("shoot")) {
+            if (useAim != Aim.APPEND && blockedByWork("shoot", evenWhileLanding = false)) {
                 flashShutter(false)
                 return
             }
