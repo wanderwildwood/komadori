@@ -63,6 +63,7 @@
     <string name="bar_mm">mm</string>
     <string name="bar_onion">Onion</string>
     <string name="status_not_locked">Not locked · exposure may drift</string>
+    <string name="status_fused">%1$s: the phone may switch sensors, so a lock may drift</string>
     <string name="empty_title">New film · 0 frames</string>
     <string name="empty_1">1. Set the scene and tap the shutter.</string>
     <string name="empty_2">2. Move the puppet a little. Tap again. The ghost of the last frame shows through.</string>

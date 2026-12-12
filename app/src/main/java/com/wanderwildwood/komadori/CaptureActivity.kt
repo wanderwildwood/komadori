@@ -8920,7 +8920,16 @@ class CaptureActivity : Activity() {
         paintShutter()
         paintOnionBadge()
         val seq = projectDir?.name ?: "new sequence"
-        val raw = if (controller.dngEnabled) " · DNG" else ""
+        // DNG on but refused for this lens must not read as DNG: the film would be thought to
+        // have raws it does not have. The refusal carries its own reason.
+        val raw = when {
+            !controller.dngEnabled -> ""
+            controller.dngRefused != null -> " · ⚠ ${controller.dngRefused}"
+            else -> " · DNG"
+        }
+        // A fused lens (reached by zoom ratio on a logical camera) is the one case where a
+        // lock is not a guarantee, so it is said for as long as that lens is open.
+        val fused = controller.fusedNote?.let { " · ⚠ " + getString(R.string.status_fused, it) } ?: ""
         // The flag existed and nothing read it, which is a guard that fails silently.
         // This is the 104-frame squash caught at the shutter instead of at the export.
         // Louder than the size warning, because this one means the film's timing is
@@ -8947,7 +8956,7 @@ class CaptureActivity : Activity() {
             Aim.INSERT_AFTER -> " · inserting after ${aimIndex + 1}"
             Aim.APPEND -> ""
         }
-        return "${lens.label} · $lockPart$raw$test$focus$pull$aimed$wrongSize$timingLost"
+        return "${lens.label} · $lockPart$raw$fused$test$focus$pull$aimed$wrongSize$timingLost"
     }
 
     /**
