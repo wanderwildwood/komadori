@@ -4009,54 +4009,160 @@ class CaptureActivity : Activity() {
         openInBar(title, menuGrid(items) { closeInBar() })
     }
 
-    private fun showMenu(title: String, items: List<MenuItem>, back: (() -> Unit)? = null) {
-        // Two columns, and rows tighter than a stock list.
-        //
-        // setItems uses Material's list height, which is sized for a portrait phone:
-        // on this screen five entries filled it and the other two thirds of the width
-        // went unused. The rig is landscape and always will be, so the menu is laid
-        // out for landscape.
-        val dialog = arrayOfNulls<AlertDialog>(1)
-        val grid = menuGrid(items) { dialog[0]?.dismiss() }
+    // ------------------------------------------------------- Settings page
 
-        val b = AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(ScrollView(this).apply { addView(grid) })
-            .setNegativeButton("Close", null)
-        // The way back out sits where a thumb already is, not behind the system gesture.
-        if (back != null) b.setNeutralButton("Back") { _, _ -> back() }
-        dialog[0] = show(b)
+    private var settingsPage: SettingsPage? = null
+
+    private val versionName: String by lazy {
+        runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
     }
 
-    private fun openMenu() {
-        val version = runCatching {
-            packageManager.getPackageInfo(packageName, 0).versionName
-        }.getOrNull() ?: "?"
-        showMenu("Settings  ·  v$version  ·  ${projectDir?.name ?: "new sequence"}", shootMenu())
+    /**
+     * Opens the Settings page over the viewfinder (the camera is not touched). [section]
+     * scrolls to a group; the debug harness's old sub-menu names map onto it.
+     */
+    private fun openMenu(section: SettingSection? = null) {
+        val open = settingsPage
+        if (open?.isOpen == true) { section?.let { open.scrollTo(it) }; return }
+        val page = SettingsPage(object : SettingsHost {
+            override val activity: Activity get() = this@CaptureActivity
+            override fun filmName() = projectDir?.let {
+                Films.title(it.name).first.ifEmpty { getString(R.string.films_untitled) }
+            } ?: getString(R.string.set_new_film)
+            override fun rows() = SettingId.values().map { settingRow(it) }
+            override fun run(id: SettingId) = runSetting(id)
+        }) { settingsPage = null }
+        settingsPage = page
+        page.show()
+        section?.let { page.scrollTo(it) }
     }
 
-    private fun shootMenu(): List<MenuItem> = listOf(
+    private fun runSetting(id: SettingId) {
+        val before = status.text
+        settingAction(id)
+        // Only fall back to the default line when the action said nothing; overwriting
+        // unconditionally hid every message a setting produced.
+        if (status.text == before) repaintStatus()
+        else settingsPage?.note(status.text.toString())
+    }
 
-            MenuItem("Note for this sequence…") { editSequenceNote() },
+    private fun onOff(on: Boolean) = getString(if (on) R.string.set_on else R.string.set_off)
 
-            MenuItem("Gestures") { showGestures() },
+    /** The state of one row. Exhaustive, so a new [SettingId] cannot be left without one. */
+    private fun settingRow(id: SettingId): SettingRow {
+        val noFilm = projectDir == null
+        return when (id) {
+            SettingId.ONION_COUNT -> SettingRow(id, value = SettingsFormat.countOrOff(
+                onionCount, getString(R.string.set_off)) {
+                    if (it == 1) getString(R.string.set_onion_frame) else getString(R.string.set_onion_frames, it) })
+            SettingId.ONION_MODE -> SettingRow(id, value = getString(
+                if (onion.mode == OnionView.Mode.DIFFERENCE) R.string.set_mode_difference
+                else R.string.set_mode_fade))
+            SettingId.SELF_TIMER -> SettingRow(id, value = SettingsFormat.countOrOff(
+                selfTimerSeconds, getString(R.string.set_off)) { getString(R.string.set_seconds, it) })
+            SettingId.INTERVAL -> SettingRow(id, value =
+                if (intervalMs == 0L) getString(R.string.set_off) else intervalLabel(intervalMs))
+            SettingId.TEST_SHOTS -> SettingRow(id, on = testMode)
+            SettingId.MANUAL_CONTROLS -> SettingRow(id, on = manualPanel.visibility == View.VISIBLE)
+            SettingId.PLAY_CHIP -> SettingRow(id, value =
+                getString(R.string.set_play_value, aids.quickLabel(), aids.styleLabel()))
+            SettingId.REST_SCREEN -> SettingRow(id, on = restEnabled)
 
-            MenuItem("Rest the screen when idle: ${if (restEnabled) "on" else "off"}") {
-                restEnabled = !restEnabled
-                remember("restEnabled", if (restEnabled) 1 else 0)
-                touchRest()
-                say(if (restEnabled) "The screen will rest after three minutes untouched"
-                    else "The screen will stay lit — tap the battery line to rest it")
-            },
+            SettingId.PEAKING -> SettingRow(id, on = peaking)
+            SettingId.FOCUS_LOCK -> SettingRow(id, value = getString(
+                if (focusLockedAt == null) R.string.set_focus_free else R.string.set_focus_locked))
+            SettingId.RESTORE_LOCK -> {
+                val l = controller.lastLocked
+                when {
+                    l == null -> SettingRow(id, enabled = false, reason = getString(R.string.set_why_no_lock_yet))
+                    controller.locked != null ->
+                        SettingRow(id, enabled = false, reason = getString(R.string.set_why_locked_now))
+                    else -> SettingRow(id, value = getString(R.string.set_restore_value, l.shutterLabel, l.iso))
+                }
+            }
+            SettingId.FOCUS_PULL -> SettingRow(id, value =
+                if (pullActive) getString(R.string.set_pull_running,
+                    SettingsFormat.progress(pullStep + 1, pullFrames))
+                else getString(R.string.set_off))
 
-            MenuItem("Onion skin: ${if (onionCount == 0) "off" else "$onionCount frame(s)"}") {
+            SettingId.GUIDES -> SettingRow(id, value = guides.mode.name.lowercase())
+            SettingId.ASPECT -> SettingRow(id, value = ASPECTS[aspectIndex].first)
+            SettingId.LEVEL -> SettingRow(id, on = levelOn)
+            SettingId.CALIBRATE_LEVEL ->
+                if (levelOn) SettingRow(id)
+                else SettingRow(id, enabled = false, reason = getString(R.string.set_why_level_off))
+            SettingId.CLEAR_CALIBRATION ->
+                if (levelRollOffset != 0f || levelTiltOffset != 0f) SettingRow(id)
+                else SettingRow(id, enabled = false, reason = getString(R.string.set_why_not_calibrated))
+            SettingId.ROTATE_PREVIEW -> SettingRow(id, value = SettingsFormat.degrees(rotationNudge))
+            SettingId.REFERENCE -> SettingRow(id, value = getString(
+                if (projectDir?.let { ReferenceStill.has(it) } == true) R.string.set_ref_has
+                else R.string.set_none))
+            SettingId.DRAW_MARKS -> SettingRow(id, on = marks.drawing)
+            SettingId.PATH_INCREMENTS -> SettingRow(id, value =
+                if (marks.incrementCount <= 1) getString(R.string.set_incr_off)
+                else getString(R.string.set_incr_value, marks.incrementCount, marks.incrementEase.label))
+            SettingId.UNDO_MARK, SettingId.CLEAR_MARKS ->
+                if (!marks.isEmpty()) SettingRow(id)
+                else SettingRow(id, enabled = false, reason = getString(R.string.set_why_no_marks))
+
+            SettingId.RESOLUTION -> SettingRow(id, value = sizeLabel(controller.captureSize))
+            SettingId.DNG -> {
+                val lens = current
+                if (lens != null && !lens.hasRaw)
+                    SettingRow(id, enabled = false, reason = getString(R.string.set_why_no_raw, lens.label))
+                else SettingRow(id, on = controller.dngEnabled)
+            }
+            SettingId.HISTOGRAM -> SettingRow(id, on = histogramOn)
+            SettingId.SHUTTER_SOUND -> SettingRow(id, on = soundOn)
+            SettingId.RIG_WARNING -> SettingRow(id, on = rigWarnOn)
+
+            SettingId.GREEN_EXPORT -> SettingRow(id, on = chromaKey)
+            SettingId.LIVE_MATTE -> SettingRow(id, on = keyPreview)
+            SettingId.TUNE_GREEN -> SettingRow(id)
+
+            SettingId.FILMS -> SettingRow(id)
+            SettingId.FILM_NAME ->
+                if (noFilm) SettingRow(id, enabled = false, reason = getString(R.string.set_why_no_film))
+                else SettingRow(id, value = Films.title(projectDir!!.name).first
+                    .ifEmpty { getString(R.string.films_untitled) })
+            SettingId.FILM_NOTE ->
+                if (noFilm) SettingRow(id, enabled = false, reason = getString(R.string.set_why_no_film))
+                else SettingRow(id, value = SettingsFormat.noteSummary(sequenceNote, getString(R.string.set_none)))
+            SettingId.IMPORT_IMAGES -> SettingRow(id)
+            SettingId.SOUND_TRACK -> SettingRow(id, value =
+                projectDir?.let { Soundtrack.find(it) }?.name ?: getString(R.string.set_sound_none))
+
+            SettingId.GESTURES -> SettingRow(id)
+            SettingId.ABOUT -> SettingRow(id, value = versionName)
+        }
+    }
+
+    /** What a row does when tapped: the code the old menus ran, moved here unchanged. */
+    private fun settingAction(id: SettingId) {
+        when (id) {
+            SettingId.ONION_COUNT -> {
                 onionCount = when (onionCount) { 1 -> 2; 2 -> 3; 3 -> 0; else -> 1 }
                 remember("onionCount", onionCount); refreshOnion(); paintOnionBadge()
-            },
-
-            MenuItem(aids.menuLabel()) { aids.cycleCount() },
-
-            MenuItem("Manual controls") {
+            }
+            SettingId.ONION_MODE -> {
+                onion.mode = if (onion.mode == OnionView.Mode.FADE) OnionView.Mode.DIFFERENCE else OnionView.Mode.FADE
+                remember("onionMode", if (onion.mode == OnionView.Mode.DIFFERENCE) 1 else 0)
+            }
+            SettingId.SELF_TIMER -> {
+                selfTimerSeconds = when (selfTimerSeconds) { 0 -> 3; 3 -> 5; 5 -> 10; else -> 0 }
+                remember("selfTimer", selfTimerSeconds)
+                // A countdown already running was started under the old setting.
+                cancelSelfTimer(null)
+                say(if (selfTimerSeconds == 0) getString(R.string.set_timer_msg_off)
+                    else getString(R.string.set_timer_msg, selfTimerSeconds))
+            }
+            SettingId.INTERVAL -> openIntervalPanel()
+            SettingId.TEST_SHOTS -> {
+                testMode = !testMode
+                status.text = getString(if (testMode) R.string.set_test_msg_on else R.string.set_test_msg_off)
+            }
+            SettingId.MANUAL_CONTROLS -> {
                 // Openable whether or not exposure is locked. Focus is a real control
                 // in its own right and does not depend on the lock; only shutter,
                 // warmth and ISO adjust what the lock harvested, and only those are
@@ -4064,55 +4170,25 @@ class CaptureActivity : Activity() {
                 manualPanel.visibility =
                     if (manualPanel.visibility == View.GONE) View.VISIBLE else View.GONE
                 if (manualPanel.visibility == View.VISIBLE) updateManualGating()
-            },
+                say(getString(if (manualPanel.visibility == View.VISIBLE) R.string.set_manual_msg_on
+                    else R.string.set_manual_msg_off))
+            }
+            SettingId.PLAY_CHIP -> aids.cycleCount()
+            SettingId.REST_SCREEN -> {
+                restEnabled = !restEnabled
+                remember("restEnabled", if (restEnabled) 1 else 0)
+                touchRest()
+                say(getString(if (restEnabled) R.string.set_rest_msg_on else R.string.set_rest_msg_off))
+            }
 
-            MenuItem("Interval: ${if (intervalMs == 0L) "off" else intervalLabel(intervalMs)}") { openIntervalPanel() },
-
-            MenuItem("Self-timer: ${if (selfTimerSeconds == 0) "off" else "${selfTimerSeconds}s"}") {
-                selfTimerSeconds = when (selfTimerSeconds) { 0 -> 3; 3 -> 5; 5 -> 10; else -> 0 }
-                remember("selfTimer", selfTimerSeconds)
-                // A countdown already running was started under the old setting.
-                cancelSelfTimer(null)
-                say(if (selfTimerSeconds == 0) "Self-timer off"
-                    else "Self-timer: ${selfTimerSeconds}s after each press, before the frame")
-            },
-
-            MenuItem("Test shots: ${if (testMode) "ON — not saved to the film" else "off"}") {
-                testMode = !testMode
-                status.text = if (testMode)
-                    "Test mode — shots go to .tests and stay out of the sequence"
-                else "Test mode off — shots join the film again"
-            },
-
-            MenuItem("Import images") { pickImages() },
-
-            MenuItem(soundMenuLabel()) { openSoundMenu() },
-
-            MenuItem("Films") { openSequenceCatalog() },
-        MenuItem("Focus…") { showMenu("Focus", focusMenu(), ::openMenu) },
-        MenuItem("Marks…") { showMenu("Marks", marksMenu(), ::openMenu) },
-        MenuItem("Framing…") { showMenu("Framing", framingMenu(), ::openMenu) },
-        MenuItem("Picture…") { showMenu("Picture", pictureMenu(), ::openMenu) },
-        MenuItem("Green screen…") { showMenu("Green screen", greenMenu(), ::openMenu) },
-        MenuItem(getString(R.string.menu_about)) {
-            startActivity(android.content.Intent(this, AboutActivity::class.java))
-        },
-    )
-
-    private fun focusMenu(): List<MenuItem> = listOf(
-
-            MenuItem("Focus peaking: ${if (peaking) "on" else "off"}") {
+            SettingId.PEAKING -> {
                 peaking = !peaking
                 if (peaking) keyPreview = false
                 if (!applyPreviewEffect()) {
-                    peaking = false; status.text = "Focus peaking needs Android 13 or newer"
-                } else status.text = if (peaking)
-                    "Peaking on — sharp edges are marked; set focus, then turn it off to compose"
-                else "Peaking off"
-            },
-
-            MenuItem(if (focusLockedAt == null) "Focus: free — hold on the picture to lock"
-                 else "Focus: locked — release it") {
+                    peaking = false; status.text = getString(R.string.set_peaking_old)
+                } else status.text = getString(if (peaking) R.string.set_peaking_on else R.string.set_peaking_off)
+            }
+            SettingId.FOCUS_LOCK -> {
                 if (focusLockedAt != null) {
                     focusLockedAt = null
                     stopTracking()
@@ -4120,20 +4196,16 @@ class CaptureActivity : Activity() {
                     // that a pin survives a reopen it would have stayed for the rest
                     // of the session with nothing on screen saying so.
                     controller.releaseFocus()
-                    say("Focus released — tap to focus, hold to lock again")
+                    say(getString(R.string.set_focus_released_msg))
                 } else {
-                    say("Press and hold on the picture where you want focus")
+                    say(getString(R.string.set_focus_hold_msg))
                 }
-            },
-
-            MenuItem(controller.lastLocked?.let { l ->
-                if (controller.locked != null) null
-                else "Restore the previous lock — ${l.shutterLabel} · ISO ${l.iso}"
-            } ?: "Restore the previous lock — none yet") {
+            }
+            SettingId.RESTORE_LOCK -> {
                 val l = controller.lastLocked
                 when {
-                    l == null -> say("Nothing locked yet on this lens")
-                    controller.locked != null -> say("Already locked — unlock first")
+                    l == null -> say(getString(R.string.set_why_no_lock_yet))
+                    controller.locked != null -> say(getString(R.string.set_why_locked_now))
                     else -> {
                         // Re-locking re-harvests, and the scene settles a little
                         // differently every time: on a real shoot letting go and
@@ -4145,46 +4217,17 @@ class CaptureActivity : Activity() {
                                 tintStatus(); refreshToggles(); updateManualGating()
                                 if (applied) {
                                     buzz()
-                                    say("Back on the earlier lock — ${l.shutterLabel} · ISO ${l.iso}")
-                                } else say("Could not restore the lock — the camera is not ready")
+                                    say(getString(R.string.set_relock_done_msg, l.shutterLabel, l.iso))
+                                } else say(getString(R.string.set_relock_failed_msg))
                             }
                         }
                     }
                 }
-            },
+            }
+            SettingId.FOCUS_PULL ->
+                if (pullActive) endPull(getString(R.string.set_pull_stopped_msg)) else openFocusPull()
 
-            MenuItem(if (pullActive) "Focus pull: ${pullStep + 1} of $pullFrames — stop it"
-                 else "Focus pull…") {
-                if (pullActive) endPull("Focus pull stopped") else openFocusPull()
-            },
-    )
-
-    private fun marksMenu(): List<MenuItem> = listOf(
-
-            MenuItem(if (marks.drawing) "Stop drawing marks" else "Draw marks on the frame") {
-                marks.drawing = !marks.drawing
-                status.text = if (marks.drawing)
-                    "Drawing — tap for a position mark, drag for an arc. Tap-to-focus is off."
-                else "Marks kept. They stay with this sequence."
-                saveMarks()
-            },
-
-            MenuItem(if (marks.incrementCount <= 1) "Path increments: off"
-                 else "Path increments: ${marks.incrementCount} frames · ${marks.incrementEase.label}") {
-                openIncrements()
-            },
-
-            MenuItem("Undo last mark") {
-                marks.undoStroke(); saveMarks()
-                if (!marks.hasArc()) clearIncrements()
-            },
-
-            MenuItem("Clear all marks") { marks.clear(); clearIncrements(); saveMarks() },
-    )
-
-    private fun framingMenu(): List<MenuItem> = listOf(
-
-            MenuItem("Guides: ${guides.mode.name.lowercase()}") {
+            SettingId.GUIDES -> {
                 guides.mode = when (guides.mode) {
                     GuideView.Mode.NONE -> GuideView.Mode.THIRDS
                     GuideView.Mode.THIRDS -> GuideView.Mode.GRID
@@ -4192,23 +4235,20 @@ class CaptureActivity : Activity() {
                     GuideView.Mode.CROSS -> GuideView.Mode.NONE
                 }
                 remember("guides", guides.mode.ordinal)
-            },
-
-            MenuItem("Delivery aspect: ${ASPECTS[aspectIndex].first}") {
+            }
+            SettingId.ASPECT -> {
                 aspectIndex = (aspectIndex + 1) % ASPECTS.size
                 applyAspect(); remember("aspect", aspectIndex); saveTimings()
-            },
-
-            MenuItem("Level: ${if (levelOn) "on" else "off"}") {
+            }
+            SettingId.LEVEL -> {
                 setLevel(!levelOn)
-                say(if (levelOn) "Level on — calibrate it once the rig is set" else "Level off")
-            },
-
-            MenuItem("Calibrate level — call this flat") {
+                say(getString(if (levelOn) R.string.set_level_msg_on else R.string.set_level_msg_off))
+            }
+            SettingId.CALIBRATE_LEVEL -> {
                 val g = gravity
                 val a = g?.let { Level.from(it[0], it[1], it[2], displayRotationDegrees()) }
                 if (a == null) {
-                    say(if (levelOn) "No reading yet — give it a moment" else "Turn the level on first")
+                    say(getString(if (levelOn) R.string.set_no_reading_msg else R.string.set_why_level_off))
                 } else {
                     // The rig itself is usually not level and the animator does not
                     // care; what they want is "the same as when I set it up".
@@ -4217,79 +4257,81 @@ class CaptureActivity : Activity() {
                     remember("levelRollOffset", (a.rollDeg * 100).toInt())
                     remember("levelTiltOffset", (a.tiltFromDownDeg * 100).toInt())
                     buzz()
-                    say("Level calibrated — this position now reads flat")
+                    say(getString(R.string.set_calibrated_msg))
                 }
-            },
-
-            MenuItem("Clear level calibration") {
+            }
+            SettingId.CLEAR_CALIBRATION -> {
                 levelRollOffset = 0f; levelTiltOffset = 0f
                 remember("levelRollOffset", 0); remember("levelTiltOffset", 0)
-                say("Level calibration cleared — back to true")
-            },
-
-            MenuItem(getString(R.string.ref_menu)) { aids.openReferenceDialog() },
-
-            MenuItem("Rotate preview (+90)") {
+                say(getString(R.string.set_calibration_cleared_msg))
+            }
+            SettingId.ROTATE_PREVIEW -> {
                 rotationNudge = (rotationNudge + 90) % 360
                 remember("rotationNudge", rotationNudge)
                 current?.let { lens ->
                     fitPreview(controller.previewSizeFor(lens))
                     controller.jpegOrientation = jpegOrientationDegrees()
                 }
-            },
-    )
+            }
+            SettingId.REFERENCE -> aids.openReferenceDialog()
+            SettingId.DRAW_MARKS -> {
+                marks.drawing = !marks.drawing
+                status.text = getString(if (marks.drawing) R.string.set_draw_on else R.string.set_draw_off)
+                saveMarks()
+            }
+            SettingId.PATH_INCREMENTS -> openIncrements()
+            SettingId.UNDO_MARK -> {
+                marks.undoStroke(); saveMarks()
+                if (!marks.hasArc()) clearIncrements()
+                say(getString(R.string.set_marks_undone))
+            }
+            SettingId.CLEAR_MARKS -> {
+                marks.clear(); clearIncrements(); saveMarks()
+                say(getString(R.string.set_marks_cleared))
+            }
 
-    private fun pictureMenu(): List<MenuItem> = listOf(
-
-            MenuItem("Onion mode: ${if (onion.mode == OnionView.Mode.DIFFERENCE) "difference" else "fade"}") {
-                onion.mode = if (onion.mode == OnionView.Mode.FADE) OnionView.Mode.DIFFERENCE else OnionView.Mode.FADE
-                remember("onionMode", if (onion.mode == OnionView.Mode.DIFFERENCE) 1 else 0)
-            },
-
-            MenuItem("Resolution: ${sizeLabel(controller.captureSize)}") { openResolutionPanel() },
-
-            MenuItem("DNG raw: ${if (controller.dngEnabled) "on" else "off"}") {
+            SettingId.RESOLUTION -> openResolutionPanel()
+            SettingId.DNG -> {
                 val lens = current
-                if (lens != null && !lens.hasRaw) { status.text = "${lens.label} has no raw"; return@MenuItem }
+                if (lens != null && !lens.hasRaw) {
+                    status.text = getString(R.string.set_why_no_raw, lens.label); return
+                }
                 controller.dngEnabled = !controller.dngEnabled
                 saveTimings(); lens?.let { select(it) }
-            },
-
-            MenuItem("Shutter sound: ${if (soundOn) "on" else "off"}") {
-                soundOn = !soundOn; remember("sound", if (soundOn) 1 else 0)
-            },
-
-            MenuItem("Histogram: ${if (histogramOn) "on" else "off"}") {
+            }
+            SettingId.HISTOGRAM -> {
                 setHistogram(!histogramOn)
-                status.text = if (histogramOn)
-                    "Histogram on — red means blown highlights, and a locked sequence blows every frame"
-                else "Histogram off"
-            },
-
-            MenuItem("Warn if the camera moves: ${if (rigWarnOn) "on" else "off"}") {
+                status.text = getString(if (histogramOn) R.string.set_hist_on else R.string.set_hist_off)
+            }
+            SettingId.SHUTTER_SOUND -> {
+                soundOn = !soundOn; remember("sound", if (soundOn) 1 else 0)
+            }
+            SettingId.RIG_WARNING -> {
                 rigWarnOn = !rigWarnOn
                 remember("rigWarn", if (rigWarnOn) 1 else 0)
-                say(if (rigWarnOn) "Will warn when the whole picture shifts between frames"
-                    else "Camera-movement warning off — right for a deliberate camera move")
-            },
-    )
+                say(getString(if (rigWarnOn) R.string.set_rig_msg_on else R.string.set_rig_msg_off))
+            }
 
-    private fun greenMenu(): List<MenuItem> = listOf(
-
-            MenuItem("Green screen on export: ${if (chromaKey) "on" else "off"}") {
-                chromaKey = !chromaKey; saveTimings()
-            },
-
-            MenuItem("Live matte: ${if (keyPreview) "on" else "off"}") {
+            SettingId.GREEN_EXPORT -> { chromaKey = !chromaKey; saveTimings() }
+            SettingId.LIVE_MATTE -> {
                 keyPreview = !keyPreview
                 if (keyPreview) peaking = false
                 if (!applyPreviewEffect()) {
-                    keyPreview = false; status.text = "Live matte needs Android 13 or newer"
+                    keyPreview = false; status.text = getString(R.string.set_matte_old)
                 }
-            },
+            }
+            SettingId.TUNE_GREEN -> openKeyTuning()
 
-            MenuItem("Tune green screen…") { openKeyTuning() },
-    )
+            SettingId.FILMS -> openSequenceCatalog()
+            SettingId.FILM_NAME -> renameSequence()
+            SettingId.FILM_NOTE -> editSequenceNote()
+            SettingId.IMPORT_IMAGES -> pickImages()
+            SettingId.SOUND_TRACK -> openSoundMenu()
+
+            SettingId.GESTURES -> showGestures()
+            SettingId.ABOUT -> startActivity(android.content.Intent(this, AboutActivity::class.java))
+        }
+    }
 
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -4635,7 +4677,7 @@ class CaptureActivity : Activity() {
             remember("defaultSizeW", s?.width ?: 0)
             remember("defaultSizeH", s?.height ?: 0)
             if (started) {
-                say("${sizeLabel(s)} — for the NEXT sequence. This one keeps " +
+                say("${sizeLabel(s)} — for the NEXT film. This one keeps " +
                     "${sizeLabel(controller.captureSize)}; its frames are already that size.")
                 return
             }
@@ -4663,7 +4705,7 @@ class CaptureActivity : Activity() {
                 })
             }
             body.addView(chipRow(
-                if (started) "For new sequences" else "Shoot at", chips))
+                if (started) "For new films" else "Shoot at", chips))
 
             body.addView(TextView(this@CaptureActivity).apply {
                 textSize = 11f
@@ -4671,10 +4713,10 @@ class CaptureActivity : Activity() {
                 setPadding(0, dp(12), 0, dp(4))
                 text = buildString {
                     if (started) {
-                        append("This sequence already has ${frames().size} frames at ")
+                        append("This film already has ${frames().size} frames at ")
                         append("${sizeLabel(controller.captureSize)} and cannot change: a film ")
                         append("of two sizes exports distorted with no warning. Start a new ")
-                        append("sequence to shoot at a different size.\n\n")
+                        append("film to shoot at a different size.\n\n")
                     }
                     append("Every size here is one all three lenses shoot, so the lens can ")
                     append("be changed mid-film safely. At Maximum the tele shoots 4080 ")
@@ -5790,13 +5832,13 @@ class CaptureActivity : Activity() {
     private var sequenceNote = ""
 
     private fun editSequenceNote() {
-        if (projectDir == null) { say("No sequence yet — take a frame first"); return }
+        if (projectDir == null) { say("No film yet — take a frame first"); return }
         val input = android.widget.EditText(this).apply {
             setText(sequenceNote)
             hint = "light, set, what happened"
         }
         show(AlertDialog.Builder(this)
-            .setTitle("Note for this sequence")
+            .setTitle("Note for this film")
             .setView(input)
             .setPositiveButton("Keep") { _, _ ->
                 sequenceNote = input.text.toString()
@@ -8838,13 +8880,14 @@ class CaptureActivity : Activity() {
             override fun rename(dir: File) = renameSequence(dir)
             override fun duplicate(dir: File) { stopInterval(); intervalMs = 0; duplicateSequence(dir) }
             override fun delete(dir: File) = confirmDeleteSequence(dir)
-        }) { filmsPage = null }
+        }) { filmsPage = null; settingsPage?.refresh() }
         filmsPage = page
         page.show()
     }
 
     override fun onBackPressed() {
         if (filmsPage?.close() == true) return
+        if (settingsPage?.close() == true) return
         super.onBackPressed()
     }
 
@@ -9035,7 +9078,7 @@ class CaptureActivity : Activity() {
      * @return true only if the directory actually moved.
      */
     private fun applyRename(raw: String, from: File? = projectDir): Boolean {
-        val dir = from ?: run { say("No sequence yet — take a frame first"); return false }
+        val dir = from ?: run { say("No film yet — take a frame first"); return false }
         // Strip anything that would make a troublesome directory or, later, a
         // troublesome filename in an ffmpeg command.
         val clean = raw.trim()
@@ -9561,6 +9604,7 @@ class CaptureActivity : Activity() {
 
     private fun say(msg: String, warn: Boolean = false) {
         filmsPage?.note(msg)
+        settingsPage?.note(msg)
         // Told, not sniffed. Deciding this by whether the string happened to begin
         // with a warning sign protected exactly one of the three warnings it was
         // written for: the brightness-drift line wrote status.text directly and never
@@ -9609,7 +9653,7 @@ class CaptureActivity : Activity() {
         // and changes without passing through here, so the routine refresh carries it.
         paintShutter()
         paintOnionBadge()
-        val seq = projectDir?.name ?: "new sequence"
+        val seq = projectDir?.name ?: "new film"
         // DNG on but refused for this lens must not read as DNG: the film would be thought to
         // have raws it does not have. The refusal carries its own reason.
         val raw = when {
@@ -10418,13 +10462,7 @@ class CaptureActivity : Activity() {
         if (sub != null) {
             intent.removeExtra("submenu")
             ui.postDelayed({
-                when (sub) {
-                    "focus" -> showMenu("Focus", focusMenu(), ::openMenu)
-                    "marks" -> showMenu("Marks", marksMenu(), ::openMenu)
-                    "framing" -> showMenu("Framing", framingMenu(), ::openMenu)
-                    "picture" -> showMenu("Picture", pictureMenu(), ::openMenu)
-                    "green" -> showMenu("Green screen", greenMenu(), ::openMenu)
-                }
+                openMenu(SettingsLayout.sectionForPanel(sub))
             }, 2500)
         }
         // --ez lock true locks the exposure shortly after launch, so the lock's
