@@ -154,6 +154,13 @@ class FrameOrderTest {
         assertEquals(listOf("frame_10000.jpg", "frame_10001.jpg"),
             Projects.staleThumbs(long, 10000))
     }
+}
+
+/** Which film reopens, and which numbers new frames take. */
+class SequenceStateTest {
+
+    @get:Rule
+    val tmp = TemporaryFolder()
 
     // ------------------------------------------------------------ resume target
 
