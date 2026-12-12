@@ -211,6 +211,9 @@ class CaptureActivity : Activity() {
 
     private lateinit var focusRing: View
 
+    /** The Play chip's player (ViewfinderAids.kt). */
+    private lateinit var aids: ViewfinderAids
+
     /**
      * Where focus was locked, in frame coordinates, or null while focus is free.
      *
@@ -631,6 +634,10 @@ class CaptureActivity : Activity() {
             topMargin = top.toInt()
         }
         onion.requestLayout()
+        // The reference still and quick play are fitted exactly as the onion skin is.
+        if (::aids.isInitialized) {
+            aids.fit(onion.layoutParams as FrameLayout.LayoutParams)
+        }
 
         // Guides belong to the frame, not the screen, or they mislead about framing.
         guides.setFrame(dw.toInt(), dh.toInt(), ((vw - dw) / 2f - left).toInt())
@@ -3361,6 +3368,19 @@ class CaptureActivity : Activity() {
         val root = FrameLayout(this)
         root.setBackgroundColor(Color.BLACK)
 
+        aids = ViewfinderAids(this, object : ViewfinderAids.Host {
+            override fun frames() = this@CaptureActivity.frames()
+            override fun holdAt(i: Int) = this@CaptureActivity.holdAt(i)
+            override fun baseFps() = this@CaptureActivity.baseFps
+            override fun backAndForth() = playMode == PlayMode.PINGPONG
+            override fun projectDir() = this@CaptureActivity.projectDir
+            override fun requireProjectDir() = this@CaptureActivity.requireProjectDir()
+            override fun say(msg: String) = this@CaptureActivity.say(msg)
+            override fun show(b: AlertDialog.Builder) = this@CaptureActivity.show(b)
+            override fun remember(key: String, value: Int) = this@CaptureActivity.remember(key, value)
+        })
+        aids.quickCount = QuickPlay.sanitize(getPreferences(MODE_PRIVATE).getInt("quickPlayCount", QuickPlay.DEFAULT_COUNT))
+
         preview = TextureView(this)
         // Re-fit whenever the view's own size changes, rather than when the
         // configuration does. On a rotation the config callback arrives before the
@@ -3442,6 +3462,7 @@ class CaptureActivity : Activity() {
             visibility = View.GONE
         }
         root.addView(flipView, FrameLayout.LayoutParams(-1, -1))
+        root.addView(aids.playView, FrameLayout.LayoutParams(-1, -1))
 
         levelView = LevelView(this).apply { visibility = View.GONE }
         root.addView(levelView, FrameLayout.LayoutParams(-1, -1))
@@ -3522,7 +3543,8 @@ class CaptureActivity : Activity() {
             }
         }
         bar = ViewfinderBar(this, shutter, { openReview() }, { openMenu() },
-            button(getString(R.string.bar_undo)) { undoLastShot() }, compareButton as Button)
+            button(getString(R.string.bar_undo)) { undoLastShot() }, compareButton as Button,
+            aids.playChip)
         strip = bar
         counter = bar.counter
         // Hard against the edge: a margin here left a black gutter down the side of
@@ -4008,6 +4030,8 @@ class CaptureActivity : Activity() {
                 onionCount = when (onionCount) { 1 -> 2; 2 -> 3; 3 -> 0; else -> 1 }
                 remember("onionCount", onionCount); refreshOnion(); paintOnionBadge()
             },
+
+            MenuItem(aids.menuLabel()) { aids.cycleCount() },
 
             MenuItem("Manual controls") {
                 // Openable whether or not exposure is locked. Focus is a real control
@@ -5669,6 +5693,7 @@ class CaptureActivity : Activity() {
                 "    jump to the first or last frame\n\n" +
                 "Preview · press and hold\n" +
                 "    lock focus where you held it\n\n" +
+                getString(R.string.gestures_play) + "\n\n" +
                 "Battery line · tap\n" +
                 "    rest the screen now; touch anywhere to bring it back")
             .setNegativeButton("Close", null))
@@ -6489,6 +6514,8 @@ class CaptureActivity : Activity() {
         loadTimings()
         val fs = frames()
         if (fs.isEmpty()) { status.text = "No frames yet."; return }
+        // Review owns the screen: quick play is over.
+        aids.stopPlay()
         reviewIndex = fs.lastIndex
         reviewImage.visibility = View.VISIBLE
         bare = false
@@ -6986,6 +7013,7 @@ class CaptureActivity : Activity() {
             }
             return
         }
+        aids.stopPlay()
         val last = frames().lastOrNull()
         if (last == null) { say("No frames yet — nothing to compare with"); return }
         val bmp = small(last)
@@ -9176,6 +9204,7 @@ class CaptureActivity : Activity() {
         // Focus distance belongs to the lens it was measured on. Carrying a lock from
         // the 23mm to the 75mm would claim a focus that was never set there.
         if (current?.id != lens.id) {
+            aids.stopPlay()
             focusLockedAt = null
             stopTracking()
             remember("lensId", lens.id.toIntOrNull() ?: -1)
@@ -9518,6 +9547,10 @@ class CaptureActivity : Activity() {
      * way back from having started one by mistake.
      */
     private fun shutterPressed() {
+        // A press during quick play stops the playback and takes NO frame: the animator
+        // is watching a move, not aiming, and a frame taken the instant they reach for
+        // the shutter to stop the clip would be the wrong one. Press again to shoot.
+        if (aids.isPlaying) { aids.stopPlay(); return }
         if (selfTimerAt != 0L) { cancelSelfTimer("Timer cancelled"); return }
         if (selfTimerSeconds <= 0) { shoot(); return }
         // A remote can send a shutter before the views are built -- the key handler
@@ -9935,6 +9968,7 @@ class CaptureActivity : Activity() {
         // The debug harnesses post their own chains and would otherwise go on firing
         // the shutter, and mutating a sequence, after the app is no longer in front.
         selfTestCancelled = true
+        aids.stopPlay()
         // Cleared with it. Cancelling the runnable without releasing the hold left the
         // line frozen on a warning for the rest of the session, since the only thing
         // that would have released it had just been removed.

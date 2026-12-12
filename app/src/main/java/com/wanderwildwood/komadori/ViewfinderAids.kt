@@ -1,0 +1,89 @@
+package com.wanderwildwood.komadori
+
+import android.app.AlertDialog
+import android.content.Context
+import android.graphics.Color
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.TextView
+import java.io.File
+
+/**
+ * The viewfinder's aids, kept out of CaptureActivity: the Play chip (quick play of the
+ * last few frames).
+ *
+ * What the activity gives it is [Host]; what it gives back is a [playChip] for the bar
+ * and a [playView] to lay over the live view.
+ */
+class ViewfinderAids(private val ctx: Context, private val host: Host) {
+
+    interface Host {
+        fun frames(): List<File>
+        fun holdAt(i: Int): Int
+        fun baseFps(): Int
+        fun backAndForth(): Boolean
+        fun projectDir(): File?
+        fun requireProjectDir(): File
+        fun say(msg: String)
+        fun show(b: AlertDialog.Builder): AlertDialog
+        fun remember(key: String, value: Int)
+    }
+
+    // ---------------------------------------------------------- quick play
+
+    /** Frames the Play chip covers: 6, 12, 24, or 0 for all. */
+    var quickCount: Int = QuickPlay.DEFAULT_COUNT
+
+    val playView = ImageView(ctx).apply {
+        scaleType = ImageView.ScaleType.FIT_XY
+        setBackgroundColor(Color.BLACK)
+        visibility = View.GONE
+    }
+
+    private val player = QuickPlayer(playView)
+
+    val playChip = TextView(ctx).apply {
+        text = ctx.getString(R.string.bar_play)
+        setOnClickListener { togglePlay() }
+    }
+
+    val isPlaying: Boolean get() = player.isPlaying
+
+    fun quickLabel(): String =
+        if (quickCount == 0) ctx.getString(R.string.quickplay_all)
+        else ctx.getString(R.string.quickplay_last, quickCount)
+
+    fun styleLabel(): String =
+        ctx.getString(if (host.backAndForth()) R.string.quickplay_back_forth else R.string.quickplay_loop)
+
+    fun menuLabel(): String = ctx.getString(R.string.quickplay_menu, quickLabel(), styleLabel())
+
+    fun cycleCount() {
+        quickCount = QuickPlay.nextCount(quickCount)
+        host.remember("quickPlayCount", quickCount)
+    }
+
+    fun stopPlay() { if (player.isPlaying) player.stop() }
+
+    private fun togglePlay() {
+        if (player.isPlaying) { player.stop(); return }
+        val fs = host.frames()
+        when (QuickPlay.refusal(fs.size)) {
+            QuickPlay.Refusal.NO_FRAMES -> { host.say(ctx.getString(R.string.quickplay_none)); return }
+            QuickPlay.Refusal.ONE_FRAME -> { host.say(ctx.getString(R.string.quickplay_one)); return }
+            null -> {}
+        }
+        val plan = QuickPlay.plan(fs.size, quickCount, host.backAndForth(), host.baseFps()) { host.holdAt(it) }
+        playChip.text = ctx.getString(R.string.bar_play_stop)
+        host.say(ctx.getString(R.string.quickplay_hint, quickLabel()))
+        player.start(fs, plan) { playChip.text = ctx.getString(R.string.bar_play) }
+    }
+
+    /** Give quick play the frame's rectangle, as the onion skin has it. */
+    fun fit(frame: FrameLayout.LayoutParams) {
+        playView.layoutParams = FrameLayout.LayoutParams(frame)
+    }
+
+    private fun dp(v: Float) = (v * ctx.resources.displayMetrics.density + 0.5f).toInt()
+}

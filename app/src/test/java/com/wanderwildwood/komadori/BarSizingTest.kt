@@ -56,4 +56,21 @@ class BarSizingTest {
         assertTrue(!BarSizing.isLandscape(1080, 2400))
         assertTrue(!BarSizing.isLandscape(1000, 1000))
     }
+
+    @Test fun `the landscape column is sized for three chips`() {
+        assertEquals(BarSizing.LANDSCAPE_BASE_HEIGHT_DP + 3 * BarSizing.CHIP_PITCH_DP,
+            BarSizing.wantedDp(true).second, 0f)
+        assertEquals(3, BarSizing.CHIPS)
+    }
+
+    @Test fun `the portrait chip row of three fits the bar's width`() {
+        // 16dp of bar padding either side of the row at scale 1.
+        assertTrue(BarSizing.portraitChipRowDp() <= BarSizing.wantedDp(false).first - 16f)
+    }
+
+    @Test fun `a 360dp-tall landscape screen shows the three-chip column at full size`() {
+        assertEquals(1f, BarSizing.scale(true, 760f, 360f), 0f)
+        assertTrue(fits(true, 760f, 360f))
+        assertTrue(fits(true, 760f, 320f))
+    }
 }

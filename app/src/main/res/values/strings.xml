@@ -60,6 +60,17 @@
     <string name="bar_settings">Settings</string>
     <string name="bar_undo">Undo shot</string>
     <string name="bar_compare">Compare (hold)</string>
+    <string name="bar_play">Play</string>
+    <string name="bar_play_stop">Stop</string>
+    <string name="quickplay_none">No frames yet — nothing to play</string>
+    <string name="quickplay_one">Only one frame so far — Play needs two to show a move</string>
+    <string name="quickplay_menu">Play chip: %1$s, %2$s</string>
+    <string name="quickplay_last">last %1$d</string>
+    <string name="quickplay_all">all frames</string>
+    <string name="quickplay_loop">loop</string>
+    <string name="quickplay_back_forth">back and forth</string>
+    <string name="quickplay_hint">Playing the %1$s — tap Play or the shutter to stop</string>
+    <string name="gestures_play">Play chip\n    plays the last few frames over the live view; tap it again or press the shutter to stop</string>
     <string name="bar_lock">Lock</string>
     <string name="bar_mm">mm</string>
     <string name="bar_onion">Onion</string>

@@ -32,7 +32,24 @@ object BarSizing {
 
     /** The bar's size at scale 1, in dp: width, height. */
     fun wantedDp(landscape: Boolean): Pair<Float, Float> =
-        if (landscape) 116f to 316f else 300f to 140f
+        if (landscape) 116f to (LANDSCAPE_BASE_HEIGHT_DP + CHIPS * CHIP_PITCH_DP) else 300f to 140f
+
+    /** Chips under the shutter row: Undo shot, Compare, Play. */
+    const val CHIPS = 3
+
+    /** Each chip is 32dp high with a 4dp gap above it (landscape stacks them). */
+    const val CHIP_PITCH_DP = 36f
+
+    /** Everything in the landscape column except the chips. */
+    const val LANDSCAPE_BASE_HEIGHT_DP = 244f
+
+    /**
+     * Widths at scale 1 of the portrait chip row's three chips, in dp, estimated from
+     * their labels at 12sp (about 6.5dp a letter) plus padding and margins. The row
+     * must fit inside the bar's width less its padding.
+     */
+    fun portraitChipRowDp(): Float = listOf("Undo shot", "Compare (hold)", "Play")
+        .sumOf { (it.length * 6.5 + 16 + 8).toDouble() }.toFloat()
 
     fun isLandscape(widthPx: Int, heightPx: Int) = widthPx > heightPx
 
@@ -50,7 +67,7 @@ object BarSizing {
 
 /**
  * The capture screen's control bar: last-frame thumbnail with its count and the word
- * Review, the shutter, Settings, and two chips (Undo shot, Compare). Bottom of the
+ * Review, the shutter, Settings, and three chips (Undo shot, Compare, Play). Bottom of the
  * screen in portrait, down the right-hand edge in landscape; [layoutFor] switches it.
  */
 class ViewfinderBar(
@@ -60,6 +77,7 @@ class ViewfinderBar(
     private val onSettings: () -> Unit,
     private val undo: TextView,
     private val compare: TextView,
+    private val play: TextView,
 ) : LinearLayout(ctx) {
 
     private val main = LinearLayout(ctx)
@@ -129,7 +147,7 @@ class ViewfinderBar(
             gravity = Gravity.CENTER
             setOnClickListener { onSettings() }
         }
-        for (c in listOf(settings, undo, compare)) styleChip(c, filled = c === settings)
+        for (c in listOf(settings, undo, compare, play)) styleChip(c, filled = c === settings)
 
         cells[0].addView(thumbColumn, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         cells[1].addView(shutter, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
@@ -137,6 +155,7 @@ class ViewfinderBar(
         for (c in cells) main.addView(c)
         chips.addView(undo)
         chips.addView(compare)
+        chips.addView(play)
         addView(main)
         addView(chips)
         layoutFor(false, 1f)
@@ -227,7 +246,7 @@ class ViewfinderBar(
         settings.textSize = 14f * f
         settings.layoutParams = FrameLayout.LayoutParams(px(84f), px(44f), Gravity.CENTER)
 
-        for (t in listOf(undo, compare)) {
+        for (t in listOf(undo, compare, play)) {
             t.textSize = (if (landscape) 11f else 12f) * f
             t.layoutParams = LinearLayout.LayoutParams(if (landscape) -1 else -2, px(32f)).apply {
                 if (landscape) topMargin = px(4f) else leftMargin = px(4f) ; rightMargin = if (landscape) 0 else px(4f)
