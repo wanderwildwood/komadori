@@ -4611,14 +4611,13 @@ class CaptureActivity : Activity() {
         // ⚠ Say so when the file did not describe the film it sits beside.
         //
         // Padding and truncating is the right repair and it always happens, but doing
-        // it in silence hides a case that matters: an INSERT puts its hold in the
-        // MIDDLE and saves timing.txt before the frame is placed, so a process killed
-        // in that window leaves one hold too many -- and dropping the LAST one shifts
-        // every hold from the insert point onward. The film is then quietly re-timed,
-        // which on a stop-motion film is the film. The window is microseconds and not
-        // worth reordering the shutter path for, but it is worth not being silent
-        // about, because the animator is the only one who can tell whether the timing
-        // that came back is the timing they set.
+        // it in silence hides a case that matters: a hand-edited or damaged file with
+        // one hold too many in the MIDDLE, where dropping the LAST one shifts every
+        // hold after it. (An insert used to produce exactly that by saving its hold
+        // before its frame was placed; it now saves only once the frame is in.) The
+        // film is then quietly re-timed, which on a stop-motion film is the film, and
+        // the animator is the only one who can tell whether the timing that came back
+        // is the timing they set.
         //
         // Only when timing.txt actually existed and disagreed. A sequence without one
         // -- a new film, or an imported Stop Motion Studio film -- is padded from
@@ -4873,6 +4872,21 @@ class CaptureActivity : Activity() {
                 if (src.exists()) src.renameTo(File(dir, "$target.$ext"))
             }
             moveDerived(dir, stem, target)
+        }
+    }
+
+    /**
+     * Undo a shiftUp whose slot was never filled: every frame above [slot] (1-based)
+     * comes down one, with its raw, thumbnail and exposure backup.
+     */
+    private fun closeGap(dir: File, slot: Int) {
+        val names = dir.list()?.filter { it.startsWith("frame_") && it.endsWith(".jpg") } ?: return
+        for ((from, to) in Projects.closeGapPlan(names, slot)) {
+            for (ext in SIDECARS) {
+                val src = File(dir, "$from.$ext")
+                if (src.exists()) src.renameTo(File(dir, "$to.$ext"))
+            }
+            moveDerived(dir, from, to)
         }
     }
 
@@ -9192,22 +9206,20 @@ class CaptureActivity : Activity() {
             // Read before clearAim() takes it away: only an appended frame advances a
             // focus pull, and the check happens further down.
             val aimTaken = useAim
+            // ⚠ The count and the holds change only once the picture is in place.
+            //
+            // They used to be advanced and saved first, so a frame that could not be
+            // placed left timing.txt one hold long for a frame that does not exist --
+            // and on an insert, a gap the later appends stepped around. Now a failed
+            // placement leaves the film exactly as it was: the insert's slot is closed
+            // again and nothing was counted.
             val index: Int = when (useAim) {
-                Aim.APPEND -> {
-                    // Past the last name on disk as well as past the count, so a gap
-                    // left by an interrupted insert cannot put this frame over the
-                    // film's last one.
-                    val number = Projects.appendNumber(frames().map { it.name }, frameCount)
-                    frameCount++
-                    holds.add(1)
-                    number
-                }
-                Aim.REPLACE -> {
-                    // The frame's own files are about to change underneath anything
-                    // holding its path.
-                    mutationGeneration++
-                    useIndex + 1                     // overwrite in place; hold survives
-                }
+                // Past the last name on disk as well as past the count, so a gap left
+                // by an interrupted insert cannot put this frame over the film's last.
+                Aim.APPEND -> Projects.appendNumber(frames().map { it.name }, frameCount)
+                // The frame's own files are about to change underneath anything
+                // holding its path.
+                Aim.REPLACE -> { mutationGeneration++; useIndex + 1 }   // hold survives
                 Aim.INSERT_AFTER -> {
                     mutationGeneration++
                     noteRenumbered()
@@ -9216,14 +9228,11 @@ class CaptureActivity : Activity() {
                     // range hold then retimes the wrong stretch of the film.
                     clearMarks()
                     shiftUp(dir, useIndex + 1)
-                    holds.add((useIndex + 1).coerceIn(0, holds.size), 1)
-                    frameCount++
                     // Same as undoDelete: shiftUp has already carried each thumbnail
                     // to its new number, and the inserted frame's own slot is empty.
                     useIndex + 2
                 }
             }
-            saveTimings()
             val file = File(dir, "frame_%04d.jpg".format(index))
             // ⚠ Never clear the slot before the replacement is in it.
             //
@@ -9240,7 +9249,19 @@ class CaptureActivity : Activity() {
             // the old one still is. copyTo(overwrite = true) remains the fallback for
             // a filesystem that refuses the rename, and is now guarded -- a failure
             // reaches the caller's handler, which says so and darkens the shutter.
-            if (!placeStaged(staged, file)) error("could not place ${file.name}")
+            if (!placeStaged(staged, file)) {
+                if (useAim == Aim.INSERT_AFTER) closeGap(dir, index)
+                error("could not place ${file.name}")
+            }
+            when (useAim) {
+                Aim.APPEND -> { frameCount++; holds.add(1) }
+                Aim.REPLACE -> {}
+                Aim.INSERT_AFTER -> {
+                    holds.add((useIndex + 1).coerceIn(0, holds.size), 1)
+                    frameCount++
+                }
+            }
+            saveTimings()
             File(dir, ".thumbs/${file.name}").delete()   // stale if this slot was reused
             // A reshoot replaces the photograph, so the exposure backup kept for the
             // old one is no longer the original of anything. Left in place it still

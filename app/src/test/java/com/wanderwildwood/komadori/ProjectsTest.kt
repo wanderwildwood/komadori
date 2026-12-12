@@ -314,4 +314,38 @@ class SequenceStateTest {
         assertEquals(null, Projects.swapHome("frame_0004.jpg", frames(1, 2)))
         assertEquals(null, Projects.swapHome("swap_.dng", frames(1, 2)))
     }
+
+    // ---------------------------------------------------- an insert that failed
+
+    /**
+     * An insert opens slot 4 by moving 4-6 up to 5-7. When its picture cannot be
+     * placed, the slot is closed again and the film is as it was.
+     */
+    @Test
+    fun `an unfilled insert slot is closed lowest first`() {
+        val names = listOf(1, 2, 3, 5, 6, 7).map { "frame_%04d.jpg".format(it) }
+        assertEquals(
+            listOf("frame_0005" to "frame_0004", "frame_0006" to "frame_0005",
+                "frame_0007" to "frame_0006"),
+            Projects.closeGapPlan(names, 4))
+    }
+
+    @Test
+    fun `closing a slot that is not empty does nothing`() {
+        val names = (1..5).map { "frame_%04d.jpg".format(it) }
+        assertEquals(emptyList<Pair<String, String>>(), Projects.closeGapPlan(names, 3))
+    }
+
+    @Test
+    fun `an insert at the end leaves nothing to close`() {
+        val names = (1..5).map { "frame_%04d.jpg".format(it) }
+        assertEquals(emptyList<Pair<String, String>>(), Projects.closeGapPlan(names, 6))
+    }
+
+    @Test
+    fun `frames past a second gap are not moved`() {
+        val names = listOf(1, 2, 4, 5, 8, 9).map { "frame_%04d.jpg".format(it) }
+        assertEquals(listOf("frame_0004" to "frame_0003", "frame_0005" to "frame_0004"),
+            Projects.closeGapPlan(names, 3))
+    }
 }

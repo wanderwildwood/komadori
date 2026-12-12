@@ -140,6 +140,24 @@ object Projects {
 
     fun isSwapName(name: String) = name.startsWith("swap_")
 
+    /**
+     * The renames that close an empty slot: every frame above [slot] (1-based) down
+     * one, lowest first so each lands on a name the one before it has just left.
+     * Stems, without extension. Stops at the first number missing above the slot, so
+     * frames past some other gap are left where they are rather than shifted.
+     */
+    fun closeGapPlan(names: List<String>, slot: Int): List<Pair<String, String>> {
+        val numbers = names.map { frameIndex(it) }.toSet()
+        if (slot in numbers) return emptyList()
+        val out = mutableListOf<Pair<String, String>>()
+        var n = slot + 1
+        while (n in numbers) {
+            out.add("frame_%04d".format(n) to "frame_%04d".format(n - 1))
+            n++
+        }
+        return out
+    }
+
     fun freeDir(root: File, stamp: String): File {
         var d = File(root, stamp)
         var n = 2
