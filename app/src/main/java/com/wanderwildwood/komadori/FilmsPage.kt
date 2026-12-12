@@ -228,8 +228,8 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
 
     private fun card(info: Info): View {
         val here = info.dir == host.current()
-        val (named, stamp) = Films.title(info.dir.name)
-        val title = named.ifEmpty { act.getString(R.string.films_untitled) }
+        val (_, stamp) = Films.title(info.dir.name)
+        val title = Films.displayName(info.dir.name, act.getString(R.string.films_untitled))
         val card = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
@@ -323,7 +323,7 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
             act.getString(R.string.films_delete),
         )
         AlertDialog.Builder(act)
-            .setTitle(Films.title(info.dir.name).first.ifEmpty { act.getString(R.string.films_untitled) })
+            .setTitle(Films.displayName(info.dir.name, act.getString(R.string.films_untitled)))
             .setItems(labels) { _, which ->
                 when (which) {
                     0 -> host.rename(info.dir)

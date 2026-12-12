@@ -14,11 +14,11 @@ class FilmsTest {
     @Test fun `total says film or films and adds size when known`() {
         assertEquals("5 films · 1.2 GB", Films.total(5, (1.2 * (1L shl 30)).toLong()))
         assertEquals("1 film", Films.total(1, null))
-        assertEquals("0 films · 0 KB", Films.total(0, 0L))
+        assertEquals("0 films · 0 kB", Films.total(0, 0L))
     }
 
     @Test fun `size units`() {
-        assertEquals("2 KB", Films.size(2048))
+        assertEquals("2 kB", Films.size(2048))
         assertEquals("340 MB", Films.size(340L shl 20))
         assertEquals("2.0 GB", Films.size(2L shl 30))
     }

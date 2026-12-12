@@ -249,13 +249,24 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
 
     /**
      * What the capture screen would have put on its status line, which this page
-     * covers: a refusal, a warning about mixed sizes, "Export cancelled".
+     * covers: a refusal, a warning about mixed sizes, "Export canceled".
      */
     fun note(msg: String, warn: Boolean = false) {
         if (closed) return
         messageView.text = msg
         messageView.setTextColor(if (warn) Color.rgb(255, 138, 122) else amber)
         messageView.visibility = View.VISIBLE
+        // The line sits under the scroll area and takes room from it, so the last
+        // button would be left half hidden. Scroll once the new size is laid out.
+        val toEnd = Runnable { scroll.smoothScrollTo(0, maxOf(0, column.height - scroll.height)) }
+        messageView.addOnLayoutChangeListener(object : View.OnLayoutChangeListener {
+            override fun onLayoutChange(v: View?, l: Int, t: Int, r: Int, b: Int,
+                                        ol: Int, ot: Int, or: Int, ob: Int) {
+                messageView.removeOnLayoutChangeListener(this)
+                scroll.post(toEnd)
+            }
+        })
+        scroll.post(toEnd)
     }
 
     // ------------------------------------------------------------ the summary
@@ -272,7 +283,7 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
             for (v in listOf(sizeView, soundView, adjustView, greenView)) v.visibility = View.GONE
             return
         }
-        filmView.text = f.dir.name
+        filmView.text = Films.displayName(f.dir.name, act.getString(R.string.films_untitled))
         val c = ExportFacts.count(f.holds, f.fps)
         val frames = act.resources.getQuantityString(R.plurals.export_frames, c.frames, c.frames)
         countView.text =

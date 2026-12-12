@@ -25,7 +25,7 @@ object Films {
     fun size(bytes: Long): String = when {
         bytes >= 1L shl 30 -> String.format(Locale.US, "%.1f GB", bytes.toDouble() / (1L shl 30))
         bytes >= 1L shl 20 -> String.format(Locale.US, "%.0f MB", bytes.toDouble() / (1L shl 20))
-        else -> String.format(Locale.US, "%d KB", bytes / 1024)
+        else -> String.format(Locale.US, "%d kB", bytes / 1024)
     }
 
     /**
@@ -48,6 +48,10 @@ object Films {
      */
     fun title(dirName: String): Pair<String, String> =
         dirName.drop(13).trim() to dirName.take(13)
+
+    /** What a film is called on screen: its own name, or [untitled] when it was never named. */
+    fun displayName(dirName: String, untitled: String): String =
+        title(dirName).first.ifEmpty { untitled }
 
     /** "Dec 12, 11:41" from a "yyyyMMdd-HHmm" stamp; the raw stamp if it does not parse. */
     fun dateLine(stamp: String, locale: Locale = Locale.getDefault()): String = try {
