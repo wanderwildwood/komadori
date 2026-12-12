@@ -10869,6 +10869,8 @@ class CaptureActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        getSystemService(android.hardware.display.DisplayManager::class.java)
+            ?.unregisterDisplayListener(displayTurns)
         // Nothing may keep running once the app is not in front: an unattended timer
         // would shoot into a sequence nobody is watching, and holding the camera open
         // stops any other app using it. But say so on the way back, rather than
@@ -11256,8 +11258,36 @@ class CaptureActivity : Activity() {
         maybeSelfTest(intent)
     }
 
+    /**
+     * A half turn -- one landscape side to the other, or portrait to upside down --
+     * changes no size, so neither the configuration callback nor the layout listener
+     * that re-fits the preview ever fires. The preview stayed upside down after a
+     * flip, and the photo orientation, refreshed at the same moment, stayed stale with
+     * it. The display itself reports the turn, so the re-fit is driven from here too.
+     */
+    private var lastDisplayRotation = -1
+    private val displayTurns = object : android.hardware.display.DisplayManager.DisplayListener {
+        override fun onDisplayAdded(id: Int) {}
+        override fun onDisplayRemoved(id: Int) {}
+        override fun onDisplayChanged(id: Int) {
+            val d = display ?: return
+            if (id != d.displayId || d.rotation == lastDisplayRotation) return
+            lastDisplayRotation = d.rotation
+            if (!::preview.isInitialized) return
+            bufferSize?.let { size ->
+                preview.post {
+                    fitPreview(size)
+                    controller.jpegOrientation = jpegOrientationDegrees()
+                }
+            }
+        }
+    }
+
     override fun onResume() {
         super.onResume()
+        lastDisplayRotation = display?.rotation ?: -1
+        getSystemService(android.hardware.display.DisplayManager::class.java)
+            ?.registerDisplayListener(displayTurns, ui)
         // Reopen whatever lens was in use; the camera was released on pause.
         if (::preview.isInitialized && preview.isAvailable) current?.let { select(it) }
         if (histogramOn) ui.post(histogramTick)
