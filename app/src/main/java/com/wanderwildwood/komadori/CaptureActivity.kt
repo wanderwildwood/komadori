@@ -7146,8 +7146,39 @@ class CaptureActivity : Activity() {
         val newHolds = Clip.holdsAfter(order, holds.toList(), clip.holds)
         if (!applyOrder(dir, order, newHolds)) return
         reviewIndex = at
+        val adopted = if (fs.isEmpty()) adoptFirstFrameSize(reopen = true) else null
         say("Pasted ${clip.holds.size} frame${if (clip.holds.size == 1) "" else "s"} " +
-            "after frame $at")
+            "after frame $at" + (adopted?.let { " · this film now shoots at $it" } ?: ""))
+    }
+
+    /**
+     * A film that was empty takes the size of the first frames put into it.
+     *
+     * Its recorded shooting size was whatever the app was set to when it began, and
+     * a paste or an import does not go through the camera -- so a film that began
+     * as 1920x1080 frames from somewhere else went on shooting 4096x3072 into itself,
+     * and the export cropped or squashed. If no lens offers the size, the camera
+     * falls back to its largest and the status line says so at the shutter, as for
+     * any size it refuses.
+     *
+     * @param reopen whether to rebuild the session now. An import lands before
+     *   onResume, which reopens the camera anyway; opening it here as well would
+     *   race that open.
+     * @return the size adopted, or null when nothing changed
+     */
+    private fun adoptFirstFrameSize(reopen: Boolean): Export.Size? {
+        val first = frames().firstOrNull()?.let { frameSize(it) }
+        val now = controller.captureSize?.let { Export.Size(it.width, it.height) }
+        val want = Projects.sizeToAdopt(wasEmpty = true, current = now, first = first) ?: return null
+        controller.captureSize = Size(want.w, want.h)
+        lastFrameSize = frames().lastOrNull()?.let { frameSize(it) }
+        saveTimings()
+        if (reopen) {
+            relockAfterOpen = controller.locked
+            relockAfterLens = current?.id
+            current?.let { select(it) }
+        }
+        return want
     }
 
     /** Lift the marked run out and drop it after the frame being looked at. */
@@ -7821,6 +7852,7 @@ class CaptureActivity : Activity() {
         // loop, a batch imported into an EMPTY sequence had no target at all, so every
         // image kept its own dimensions -- and ffmpeg refuses a sequence that changes
         // size part way, which is discovered at export rather than at import.
+        val wasEmpty = frames().isEmpty()
         var target = frames().firstOrNull()?.let { first ->
             BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 .also { BitmapFactory.decodeFile(first.absolutePath, it) }
@@ -7862,6 +7894,7 @@ class CaptureActivity : Activity() {
             }
         }
         saveTimings()
+        val adopted = if (wasEmpty && added > 0) adoptFirstFrameSize(reopen = false) else null
         refreshOnion()
         status.text = when {
             added == 0 -> "Nothing could be imported"
@@ -7870,6 +7903,7 @@ class CaptureActivity : Activity() {
                 if (added != 1) append("s")
                 if (normalised > 0) append(" · $normalised turned or resized to match")
                 if (failed > 0) append(" · $failed could not be read")
+                if (adopted != null) append(" · this film now shoots at $adopted")
             }
         }
     }

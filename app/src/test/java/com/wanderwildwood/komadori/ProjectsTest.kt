@@ -348,4 +348,30 @@ class SequenceStateTest {
         assertEquals(listOf("frame_0004" to "frame_0003", "frame_0005" to "frame_0004"),
             Projects.closeGapPlan(names, 3))
     }
+
+    // ------------------------------------------------- the size of a filled film
+
+    private val hd = Export.Size(1920, 1080)
+    private val full = Export.Size(4096, 3072)
+
+    /**
+     * The bug: 1920x1080 frames imported into an empty film, whose recorded size was
+     * the app default, and the next shutter press shot 4096x3072 into it.
+     */
+    @Test
+    fun `an empty film takes the size of the frames put into it`() {
+        assertEquals(hd, Projects.sizeToAdopt(wasEmpty = true, current = full, first = hd))
+        assertEquals(hd, Projects.sizeToAdopt(wasEmpty = true, current = null, first = hd))
+    }
+
+    @Test
+    fun `a film that already had frames keeps its size`() {
+        assertEquals(null, Projects.sizeToAdopt(wasEmpty = false, current = full, first = hd))
+    }
+
+    @Test
+    fun `nothing changes when the size already matches or cannot be read`() {
+        assertEquals(null, Projects.sizeToAdopt(wasEmpty = true, current = hd, first = hd))
+        assertEquals(null, Projects.sizeToAdopt(wasEmpty = true, current = full, first = null))
+    }
 }

@@ -158,6 +158,20 @@ object Projects {
         return out
     }
 
+    /**
+     * The shooting size a film should take on after frames were put into it other
+     * than by the camera, or null to leave it as it is.
+     *
+     * Only a film that was EMPTY takes one on: its first frames are what every later
+     * frame has to match. A film that already had frames keeps the size it was shot
+     * at -- a paste refuses a different size and an import is fitted to it.
+     *
+     * @param current the recorded size; null is "the largest each lens offers"
+     * @param first the size of the film's first frame now, null if unreadable
+     */
+    fun sizeToAdopt(wasEmpty: Boolean, current: Export.Size?, first: Export.Size?): Export.Size? =
+        if (!wasEmpty || first == null || first == current) null else first
+
     fun freeDir(root: File, stamp: String): File {
         var d = File(root, stamp)
         var n = 2
