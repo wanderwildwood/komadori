@@ -79,8 +79,8 @@ frame from nonsense.
 
 ## Sequence delete and duplicate
 
-Both live behind **Sequences → Manage…**, one step further in than the list you pick
-a take from, because deleting a whole film is the most destructive thing this app
+Both live in each film's ⋯ menu on the **Films** page, one step further in than picking
+a take, because deleting a whole film is the most destructive thing this app
 can do and is not something to land on by mis-tapping a list.
 
 **Delete is a rename, not an erase.** The directory moves to `deleted-sequences/`,

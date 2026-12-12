@@ -3915,7 +3915,7 @@ class CaptureActivity : Activity() {
 
             MenuItem("Import images") { pickImages() },
 
-            MenuItem("Sequences") { openSequenceCatalog() },
+            MenuItem("Films") { openSequenceCatalog() },
         MenuItem("Focus…") { showMenu("Focus", focusMenu(), ::openMenu) },
         MenuItem("Marks…") { showMenu("Marks", marksMenu(), ::openMenu) },
         MenuItem("Framing…") { showMenu("Framing", framingMenu(), ::openMenu) },
@@ -8103,140 +8103,39 @@ class CaptureActivity : Activity() {
      * or more, which is the same mistake the filmstrip made when it rebuilt every
      * thumbnail inside a delete handler.
      */
+    private var filmsPage: FilmsPage? = null
+
     private fun openSequenceCatalog() {
         playing = false
-        val startedAt = SystemClock.uptimeMillis()
-        val projects = allProjects()
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(4), dp(8), dp(4))
-        }
-        val dialog = arrayOfNulls<AlertDialog>(1)
-
-        // A grid of first frames rather than a list of rows.
-        //
-        // Stop Motion Studio shows its films as posters three across and says only the
-        // name and the date. Thirty-one films is what makes that the right shape: a
-        // list of rows is read by its text, and the one thing that actually tells two
-        // takes of one set apart is the picture. But the numbers stay -- frames,
-        // running time, rate -- because those are what a list is for and SMS having
-        // dropped them is not a reason to. Bigger picture AND the numbers.
-        val cells = mutableListOf<View>()
-
-        cells.add(TextView(this).apply {
-            text = "+\nNew sequence"
-            textSize = 15f
-            gravity = Gravity.CENTER
-            setTextColor(Color.rgb(255, 200, 80))
-            setBackgroundColor(Color.rgb(40, 40, 40))
-            isClickable = true
-            // The same height as a poster and its caption, so it is a tile in the grid
-            // rather than a short block with a hole under it. SMS makes its "+" the
-            // first cell of the same grid for the same reason.
-            minHeight = dp(96) + dp(58)
-            isClickable = true
-            setOnClickListener {
-                dialog[0]?.dismiss()
-                stopInterval(); intervalMs = 0
-                startNewSequence()
-            }
-        })
-
-        // Held so a decode that finishes after the dialog is gone has somewhere
-        // harmless to land, and so each picture reaches the row it belongs to
-        // rather than whichever row happens to be at that index later.
-        val slots = mutableListOf<ImageView>()
-        for (d in projects) {
-            val here = d == projectDir
-            // One listing per sequence. This ran twice -- once here and once inside
-            // summarise -- which over thirty-one films is sixty-two directory
-            // listings across nearly seven thousand files, on the UI thread, before
-            // the list can be shown at all.
-            val n = frameCountIn(d)
-            val (fps, seconds) = summarise(d, n)
-            val thumb = ImageView(this).apply {
-                setBackgroundColor(Color.rgb(40, 40, 40))
-                scaleType = ImageView.ScaleType.CENTER_CROP
-            }
-            slots.add(thumb)
-            val text = TextView(this).apply {
-                // The stamp is how a sequence sorts; the name is how it is known.
-                // Splitting them lets the name carry the weight without losing the
-                // date, which is the only thing that separates two takes of one set.
-                val stamp = d.name.take(13)
-                val rest = d.name.drop(13).trim()
-                setTextColor(if (here) Color.BLACK else Color.WHITE)
-                textSize = 14f
-                text = (if (rest.isEmpty()) stamp else rest) +
-                    "\n$n frame${if (n == 1) "" else "s"}  ·  " +
-                    "%.1fs at ${fps}fps".format(seconds) +
-                    (if (rest.isEmpty()) "" else "  ·  $stamp") +
-                    (if (here) "  ·  open" else "")
-                gravity = Gravity.CENTER_HORIZONTAL
-                setPadding(dp(4), dp(5), dp(4), dp(7))
-            }
-            cells.add(LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                setBackgroundColor(if (here) Color.rgb(255, 200, 80) else Color.TRANSPARENT)
-                isClickable = true
-                addView(thumb, LinearLayout.LayoutParams(-1, dp(96)))
-                addView(text, LinearLayout.LayoutParams(-1, -2))
-                setOnClickListener {
-                    dialog[0]?.dismiss()
-                    if (!here) {
-                        // Here, where a sequence really does change under a timer.
-                        stopInterval(); intervalMs = 0
-                        switchTo(d)
-                    }
+        if (filmsPage?.isOpen == true) return
+        val page = FilmsPage(object : FilmsHost {
+            override val activity: Activity get() = this@CaptureActivity
+            override fun films() = allProjects()
+            override fun current() = projectDir
+            override fun frameCount(dir: File) = frameCountIn(dir)
+            override fun summary(dir: File, frames: Int) = summarise(dir, frames)
+            override fun poster(dir: File) = catalogThumb(dir)
+            override fun bytes(dir: File) = sizeOnDisk(dir)
+            override fun open(dir: File) {
+                if (dir != projectDir) {
+                    // Here, where a film really does change under a timer.
+                    stopInterval(); intervalMs = 0
+                    switchTo(dir)
                 }
-            })
-        }
-
-        // Three across, which is what SMS uses and what this screen has room for in
-        // landscape. An incomplete last row is padded so its cells keep their width
-        // rather than stretching to fill it.
-        val across = 3
-        for (rowStart in cells.indices step across) {
-            body.addView(LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                for (k in 0 until across) {
-                    val c = cells.getOrNull(rowStart + k)
-                    addView(c ?: View(this@CaptureActivity),
-                        LinearLayout.LayoutParams(0, -2, 1f).apply {
-                            leftMargin = dp(3); rightMargin = dp(3)
-                        })
-                }
-            }, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
-        }
-
-        dialog[0] = show(AlertDialog.Builder(this)
-            .setTitle("Sequences  ·  ${projects.size}")
-            .setView(ScrollView(this).apply { addView(body) })
-            .setNeutralButton("Rename current") { _, _ -> renameSequence() }
-            .setPositiveButton("Manage…") { _, _ -> manageSequences() }
-            .setNegativeButton("Close", null))
-        // Widened deliberately, and only here. A stock dialog takes about a third of a
-        // 2608px landscape screen, which is fine for a menu and wrong for a wall of
-        // thirty-one pictures -- the posters came out barely bigger than the thumbnails
-        // they replaced. Everything else in the app keeps the default width.
-        dialog[0]?.window?.setLayout(
-            (resources.displayMetrics.widthPixels * 0.92f).toInt(),
-            android.view.WindowManager.LayoutParams.WRAP_CONTENT)
-
-        // The rows are built on the UI thread and the pictures are not; this is the
-        // half that can freeze, so it is measured rather than assumed to be cheap.
-        android.util.Log.i("komadori.catalog",
-            "${projects.size} sequences laid out in ${SystemClock.uptimeMillis() - startedAt}ms")
-        Thread {
-            for ((i, d) in projects.withIndex()) {
-                val bm = catalogThumb(d) ?: continue
-                runOnUiThread { slots.getOrNull(i)?.setImageBitmap(bm) }
             }
-            android.util.Log.i("komadori.catalog",
-                "pictures in after ${SystemClock.uptimeMillis() - startedAt}ms")
-        }.start()
+            override fun create() { stopInterval(); intervalMs = 0; startNewSequence() }
+            override fun rename(dir: File) = renameSequence(dir)
+            override fun duplicate(dir: File) { stopInterval(); intervalMs = 0; duplicateSequence(dir) }
+            override fun delete(dir: File) = confirmDeleteSequence(dir)
+        }) { filmsPage = null }
+        filmsPage = page
+        page.show()
     }
 
+    override fun onBackPressed() {
+        if (filmsPage?.close() == true) return
+        super.onBackPressed()
+    }
 
     /**
      * Where a deleted sequence goes.
@@ -8260,33 +8159,14 @@ class CaptureActivity : Activity() {
     }
 
     /**
-     * The two destructive sequence operations, kept off the switching list.
-     *
-     * Deliberately one step further in than picking a sequence to work on. Deleting a
-     * whole film is the most destructive thing this app can do, and every serious bug
-     * it has ever had has been in file mutation -- so it is not something to land on
-     * by mis-tapping a list of takes.
-     */
-    private fun manageSequences() {
-        // Both of these move or copy whole directories; a timer writing frames into
-        // one of them at the same time is the thing to prevent.
-        stopInterval()
-        intervalMs = 0
-        showMenu("Manage sequences", listOf(
-            MenuItem("Duplicate current") { duplicateSequence() },
-            MenuItem("Delete a sequence") { chooseSequenceToDelete() },
-        ), ::openSequenceCatalog)
-    }
-
-    /**
      * Copy the current sequence, and work on the copy.
      *
      * The point is to be able to try something -- an exposure match across a run, a
      * different set of holds -- without it being the only version that exists.
      */
-    private fun duplicateSequence() {
+    private fun duplicateSequence(from: File? = projectDir) {
         if (blockedByWork("duplicate it")) return
-        val src = projectDir ?: run { say("No sequence to duplicate."); return }
+        val src = from ?: run { say("No film to duplicate."); return }
         val n = frameCountIn(src)
         if (n == 0) { say("Nothing to duplicate yet."); return }
         val bytes = sizeOnDisk(src)
@@ -8299,9 +8179,9 @@ class CaptureActivity : Activity() {
             return
         }
         AlertDialog.Builder(this)
-            .setTitle("Duplicate this sequence?")
+            .setTitle("Duplicate this film?")
             .setMessage("${src.name}\n$n frame${if (n == 1) "" else "s"}, ${human(bytes)}.\n\n" +
-                "The copy becomes the current sequence. The original is left alone.")
+                "The copy becomes the current film. The original is left alone.")
             .setPositiveButton("Duplicate") { _, _ -> doDuplicate(src) }
             .setNegativeButton("Cancel", null)
             .let { show(it) }
@@ -8309,6 +8189,8 @@ class CaptureActivity : Activity() {
 
     private fun doDuplicate(src: File) {
         if (blockedByWork("duplicate it")) return
+        // Back to the viewfinder, where "copying..." is said.
+        filmsPage?.close()
         val target = Projects.freeDir(projectsRoot(), "${src.name} copy")
         // Copied into a dotted staging directory and renamed into place at the end.
         // Written straight to its final name, a copy interrupted by the process being
@@ -8357,21 +8239,6 @@ class CaptureActivity : Activity() {
         }.start()
     }
 
-    private fun chooseSequenceToDelete() {
-        val projects = allProjects()
-        if (projects.isEmpty()) { say("No sequences."); return }
-        val labels = projects.map { d ->
-            val n = frameCountIn(d)
-            "${d.name}   $n frame${if (n == 1) "" else "s"}" +
-                if (d == projectDir) "  ← current" else ""
-        }
-        AlertDialog.Builder(this)
-            .setTitle("Delete which sequence?")
-            .setItems(labels.toTypedArray()) { _, which -> confirmDeleteSequence(projects[which]) }
-            .setNegativeButton("Cancel", null)
-            .let { show(it) }
-    }
-
     /**
      * The confirmation names the frame count, because that is the number that makes
      * the decision. "Delete 20260830-2020?" is a name; "104 frames" is an afternoon.
@@ -8414,6 +8281,7 @@ class CaptureActivity : Activity() {
             if (next != null) switchTo(next) else startNewSequence()
         }
         say("Deleted ${dir.name} — $n frame${if (n == 1) "" else "s"} moved to deleted-sequences/")
+        filmsPage?.reload()
     }
 
     /**
@@ -8423,8 +8291,8 @@ class CaptureActivity : Activity() {
      * prefix so sequences still sort chronologically and two shoots on the same
      * subject cannot collide.
      */
-    private fun renameSequence() {
-        val dir = projectDir ?: run { status.text = "No sequence yet — take a frame first"; return }
+    private fun renameSequence(target: File? = projectDir) {
+        val dir = target ?: run { status.text = "No film yet — take a frame first"; return }
         // ⚠ Every other operation that moves a film's files asks this first -- move,
         // restore, delete, cut, copy, paste, export -- and renaming moves ALL of them
         // at once. A background match resolves its paths on this thread before it
@@ -8437,9 +8305,9 @@ class CaptureActivity : Activity() {
             hint = "name"
         }
         AlertDialog.Builder(this)
-            .setTitle("Name this sequence")
+            .setTitle("Name this film")
             .setView(input)
-            .setPositiveButton("Rename") { _, _ -> applyRename(input.text.toString()) }
+            .setPositiveButton("Rename") { _, _ -> applyRename(input.text.toString(), dir) }
             .setNegativeButton("Cancel", null)
             .let { show(it) }
     }
@@ -8455,8 +8323,8 @@ class CaptureActivity : Activity() {
      *
      * @return true only if the directory actually moved.
      */
-    private fun applyRename(raw: String): Boolean {
-        val dir = projectDir ?: run { say("No sequence yet — take a frame first"); return false }
+    private fun applyRename(raw: String, from: File? = projectDir): Boolean {
+        val dir = from ?: run { say("No sequence yet — take a frame first"); return false }
         // Strip anything that would make a troublesome directory or, later, a
         // troublesome filename in an ffmpeg command.
         val clean = raw.trim()
@@ -8469,17 +8337,18 @@ class CaptureActivity : Activity() {
         // Refused rather than merged. renameTo onto an existing DIRECTORY does not
         // replace it the way it replaces a file, and a film quietly absorbed into
         // another film is not something an animator could unpick afterwards.
-        if (target.exists()) { say("A sequence with that name exists"); return false }
+        if (target.exists()) { say("A film with that name exists"); return false }
         if (!dir.renameTo(target)) {
             // ⚠ Said, and left on the line. This used to be written to status.text and
             // then overwritten by describe() on the very next statement, so a rename
             // that failed has never once been visible.
-            say("⚠ could not rename the sequence", warn = true)
+            say("⚠ could not rename the film", warn = true)
             return false
         }
-        projectDir = target
+        if (dir == projectDir) projectDir = target
         current?.let { status.text = describe(it) }
         say("Renamed to ${target.name}")
+        filmsPage?.reload()
         return true
     }
 
@@ -8936,6 +8805,7 @@ class CaptureActivity : Activity() {
     private var selfTestHasRun = false
 
     private fun say(msg: String, warn: Boolean = false) {
+        filmsPage?.note(msg)
         // Told, not sniffed. Deciding this by whether the string happened to begin
         // with a warning sign protected exactly one of the three warnings it was
         // written for: the brightness-drift line wrote status.text directly and never

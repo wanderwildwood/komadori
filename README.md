@@ -115,13 +115,12 @@ for. Edit and Timing hold the actions.
   than set once
 - Playback at the real timing, over the marked range when there is one
 
-**Sequences** is a catalog rather than a list of names: each film shows its first
-frame, its length and its rate, with the open one lit. A name says when a thing was
+**Films** is a page of poster cards rather than a list of names: each film shows its first
+frame, its length and its rate, with the open one outlined. A name says when a thing was
 shot and nothing about what it is.
 
-Whole sequences are handled a step further in, under **Sequences → Manage…**, because
-deleting a film is the most destructive thing here and should not be one mis-tap away
-from picking a take. Delete is a rename into `deleted-sequences/` rather than an erase,
+Whole films are handled from each card's ⋯ menu (Rename, Duplicate, Delete), one step
+further in than opening a take, because deleting a film is the most destructive thing here. Delete is a rename into `deleted-sequences/` rather than an erase,
 and its confirmation names the frame count — a name is a name, but "104 frames" is an
 afternoon. Duplicate copies everything except the derived and the discarded, checks
 there is room, and refuses rather than half-copying onto a full card.

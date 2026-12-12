@@ -1,0 +1,54 @@
+package com.wanderwildwood.komadori
+
+import java.util.Locale
+
+/**
+ * The words and numbers on the Films page, kept free of Android so they can be tested
+ * off-device. Labels that are plain words live in strings.xml; what is here is the
+ * arithmetic and the unit formatting that a string resource cannot express.
+ */
+object Films {
+
+    private fun plural(n: Int, one: String, many: String) = if (n == 1) one else many
+
+    /** "48 frames · 2.0s · 24fps" */
+    fun subtitle(frames: Int, seconds: Double, fps: Int): String =
+        "$frames ${plural(frames, "frame", "frames")} · " +
+            String.format(Locale.US, "%.1fs", seconds) + " · ${fps}fps"
+
+    /** "5 films · 1.2 GB", or just "5 films" while the sizes are still being added up. */
+    fun total(count: Int, bytes: Long?): String {
+        val head = "$count ${plural(count, "film", "films")}"
+        return if (bytes == null) head else "$head · ${size(bytes)}"
+    }
+
+    fun size(bytes: Long): String = when {
+        bytes >= 1L shl 30 -> String.format(Locale.US, "%.1f GB", bytes.toDouble() / (1L shl 30))
+        bytes >= 1L shl 20 -> String.format(Locale.US, "%.0f MB", bytes.toDouble() / (1L shl 20))
+        else -> String.format(Locale.US, "%d KB", bytes / 1024)
+    }
+
+    /**
+     * Cards across for a page [widthDp] wide: two in portrait, three or four in landscape.
+     * Never fewer than two, so a card stays a poster and not a banner.
+     */
+    fun columns(widthDp: Int): Int = when {
+        widthDp < 500 -> 2
+        widthDp < 800 -> 3
+        else -> 4
+    }
+
+    /**
+     * A film directory name is "yyyyMMdd-HHmm" plus an optional name. Returns the
+     * title to show (the name, or the stamp when there is none) and the stamp to show
+     * beneath it, which is empty when the stamp is already the title.
+     */
+    fun title(dirName: String): Pair<String, String> {
+        val stamp = dirName.take(13)
+        val rest = dirName.drop(13).trim()
+        return if (rest.isEmpty()) stamp to "" else rest to stamp
+    }
+
+    /** Films split into rows of [across]; the last row is shorter, never padded here. */
+    fun <T> rows(items: List<T>, across: Int): List<List<T>> = items.chunked(across.coerceAtLeast(1))
+}
