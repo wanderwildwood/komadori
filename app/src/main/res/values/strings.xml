@@ -70,6 +70,8 @@
     <string name="quickplay_loop">loop</string>
     <string name="quickplay_back_forth">back and forth</string>
     <string name="quickplay_hint">Playing the %1$s — tap Play or the shutter to stop</string>
+    <string name="zoom_chip">%1$s · tap to reset</string>
+    <string name="gestures_zoom">Preview · pinch, then drag\n    magnify the live view up to 4x; tap the 2.0x chip to reset. Capture is not affected</string>
     <string name="gestures_play">Play chip\n    plays the last few frames over the live view; tap it again or press the shutter to stop</string>
     <string name="bar_lock">Lock</string>
     <string name="bar_mm">mm</string>

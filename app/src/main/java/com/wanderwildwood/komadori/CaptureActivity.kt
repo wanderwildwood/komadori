@@ -211,7 +211,7 @@ class CaptureActivity : Activity() {
 
     private lateinit var focusRing: View
 
-    /** The Play chip's player (ViewfinderAids.kt). */
+    /** Play chip, punch-in zoom and the reference still (ViewfinderAids.kt). */
     private lateinit var aids: ViewfinderAids
 
     /**
@@ -637,6 +637,8 @@ class CaptureActivity : Activity() {
         // The reference still and quick play are fitted exactly as the onion skin is.
         if (::aids.isInitialized) {
             aids.fit(onion.layoutParams as FrameLayout.LayoutParams)
+            // A new lens, a new buffer or a rotation: zoom starts again from the whole picture.
+            aids.resetZoom()
         }
 
         // Guides belong to the frame, not the screen, or they mislead about framing.
@@ -702,8 +704,11 @@ class CaptureActivity : Activity() {
     }
 
     /** Show the focus square at a screen point, then fade it out. */
-    private fun showFocusRing(x: Float, y: Float, hold: Boolean) {
+    private fun showFocusRing(pictureX: Float, pictureY: Float, hold: Boolean) {
         if (!::focusRing.isInitialized) return
+        // The ring is a control, drawn on the screen and not zoomed; the point it marks
+        // is on the picture, so it goes where that point is now.
+        val (x, y) = aids.toScreen(pictureX, pictureY)
         val size = dp(74)
         focusRing.layoutParams = FrameLayout.LayoutParams(size, size).apply {
             gravity = Gravity.START or Gravity.TOP
@@ -3368,6 +3373,9 @@ class CaptureActivity : Activity() {
         val root = FrameLayout(this)
         root.setBackgroundColor(Color.BLACK)
 
+        // Every layer anchored to the picture lives in aids.layer and is zoomed as one:
+        // preview, onion skin, reference still, guides, marks, Compare and quick play.
+        // Controls (bar, lens pill, status, HUD, level) are added to root and never zoom.
         aids = ViewfinderAids(this, object : ViewfinderAids.Host {
             override fun frames() = this@CaptureActivity.frames()
             override fun holdAt(i: Int) = this@CaptureActivity.holdAt(i)
@@ -3380,6 +3388,7 @@ class CaptureActivity : Activity() {
             override fun remember(key: String, value: Int) = this@CaptureActivity.remember(key, value)
         })
         aids.quickCount = QuickPlay.sanitize(getPreferences(MODE_PRIVATE).getInt("quickPlayCount", QuickPlay.DEFAULT_COUNT))
+        root.addView(aids.layer, FrameLayout.LayoutParams(-1, -1))
 
         preview = TextureView(this)
         // Re-fit whenever the view's own size changes, rather than when the
@@ -3396,21 +3405,17 @@ class CaptureActivity : Activity() {
                 }
             }
         }
-        root.addView(preview, FrameLayout.LayoutParams(-1, -1))
+        aids.layer.addView(preview, FrameLayout.LayoutParams(-1, -1))
         // Tap focuses; press and hold locks the focus there. Both are one-handed at
         // the rig, and the hold is deliberate enough that brushing the screen while
         // moving a puppet cannot move focus.
-        val focusGestures = android.view.GestureDetector(this,
-            object : android.view.GestureDetector.SimpleOnGestureListener() {
-                override fun onDown(e: MotionEvent) = true
-                override fun onSingleTapUp(e: MotionEvent): Boolean {
-                    focusAtTap(e.x, e.y, lock = false); return true
-                }
-                override fun onLongPress(e: MotionEvent) {
-                    focusAtTap(e.x, e.y, lock = true)
-                }
-            })
-        preview.setOnTouchListener { _, e -> focusGestures.onTouchEvent(e); true }
+        // The same two gestures, now beside pinch and pan (ZoomGestures). The points
+        // handed over are picture coordinates, so tap-to-focus still lands on the right
+        // sensor point while zoomed.
+        val focusGestures = aids.gestures(
+            onTap = { x, y -> focusAtTap(x, y, lock = false) },
+            onLongPress = { x, y -> focusAtTap(x, y, lock = true) })
+        preview.setOnTouchListener { _, e -> focusGestures.onTouch(e) }
 
         // A thin square where focus was placed. Shown for a moment and gone again:
         // long enough to confirm what was chosen, short enough not to sit in the shot.
@@ -3424,10 +3429,10 @@ class CaptureActivity : Activity() {
         }
 
         onion = OnionView(this).apply { visibility = View.GONE }
-        root.addView(onion, FrameLayout.LayoutParams(-1, -1))
+        aids.layer.addView(onion, FrameLayout.LayoutParams(-1, -1))
 
         guides = GuideView(this)
-        root.addView(guides, FrameLayout.LayoutParams(-1, -1))
+        aids.layer.addView(guides, FrameLayout.LayoutParams(-1, -1))
 
         // Above the framing guides: these are the animator's own marks, and they
         // need to sit on top of everything except the controls.
@@ -3443,7 +3448,7 @@ class CaptureActivity : Activity() {
             incrementCurrent =
                 if (mine && incrementCount > 1) incrementStep.coerceIn(0, incrementCount - 1) else -1
         }
-        root.addView(marks, FrameLayout.LayoutParams(-1, -1))
+        aids.layer.addView(marks, FrameLayout.LayoutParams(-1, -1))
 
         // The last frame at FULL strength, over the live view, while Compare is held.
         //
@@ -3461,8 +3466,8 @@ class CaptureActivity : Activity() {
             setBackgroundColor(Color.BLACK)
             visibility = View.GONE
         }
-        root.addView(flipView, FrameLayout.LayoutParams(-1, -1))
-        root.addView(aids.playView, FrameLayout.LayoutParams(-1, -1))
+        aids.layer.addView(flipView, FrameLayout.LayoutParams(-1, -1))
+        aids.layer.addView(aids.playView, FrameLayout.LayoutParams(-1, -1))
 
         levelView = LevelView(this).apply { visibility = View.GONE }
         root.addView(levelView, FrameLayout.LayoutParams(-1, -1))
@@ -3550,6 +3555,10 @@ class CaptureActivity : Activity() {
         // Hard against the edge: a margin here left a black gutter down the side of
         // the picture.
         root.addView(bar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        // Shown only while zoomed; top-right, clear of the bar (see applyBarInsets).
+        root.addView(aids.zoomChip, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+            topMargin = dp(10); rightMargin = dp(14)
+        })
         bar.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
             if (r - l != or_ - ol || b - t != ob - ot) bar.post { applyBarInsets() }
         }
@@ -4322,6 +4331,11 @@ class CaptureActivity : Activity() {
         }
         (manualPanel.layoutParams as FrameLayout.LayoutParams).let {
             if (it.set(0, bottomClear)) manualPanel.layoutParams = it
+        }
+        (aids.zoomChip.layoutParams as FrameLayout.LayoutParams).let {
+            if (it.rightMargin != rightClear + dp(14)) {
+                it.rightMargin = rightClear + dp(14); aids.zoomChip.layoutParams = it
+            }
         }
         val d = resources.displayMetrics.density
         firstRun.place(ViewfinderLayout.compute(host.width / d, host.height / d, lenses.size > 1),
@@ -5693,6 +5707,7 @@ class CaptureActivity : Activity() {
                 "    jump to the first or last frame\n\n" +
                 "Preview · press and hold\n" +
                 "    lock focus where you held it\n\n" +
+                getString(R.string.gestures_zoom) + "\n\n" +
                 getString(R.string.gestures_play) + "\n\n" +
                 "Battery line · tap\n" +
                 "    rest the screen now; touch anywhere to bring it back")
@@ -6514,8 +6529,8 @@ class CaptureActivity : Activity() {
         loadTimings()
         val fs = frames()
         if (fs.isEmpty()) { status.text = "No frames yet."; return }
-        // Review owns the screen: quick play is over.
-        aids.stopPlay()
+        // Review owns the screen: zoom starts again afterwards and quick play is over.
+        aids.stopPlay(); aids.resetZoom()
         reviewIndex = fs.lastIndex
         reviewImage.visibility = View.VISIBLE
         bare = false
@@ -9204,7 +9219,7 @@ class CaptureActivity : Activity() {
         // Focus distance belongs to the lens it was measured on. Carrying a lock from
         // the 23mm to the 75mm would claim a focus that was never set there.
         if (current?.id != lens.id) {
-            aids.stopPlay()
+            aids.stopPlay(); aids.resetZoom()
             focusLockedAt = null
             stopTracking()
             remember("lensId", lens.id.toIntOrNull() ?: -1)

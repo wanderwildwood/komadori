@@ -3,6 +3,8 @@ package com.wanderwildwood.komadori
 import android.app.AlertDialog
 import android.content.Context
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.ImageView
@@ -11,10 +13,10 @@ import java.io.File
 
 /**
  * The viewfinder's aids, kept out of CaptureActivity: the Play chip (quick play of the
- * last few frames).
+ * last few frames) and live punch-in zoom.
  *
- * What the activity gives it is [Host]; what it gives back is a [playChip] for the bar
- * and a [playView] to lay over the live view.
+ * What the activity gives it is [Host]; what it gives back is a [layer] that holds
+ * every picture-anchored view, a [playChip] for the bar and a [zoomChip] to place.
  */
 class ViewfinderAids(private val ctx: Context, private val host: Host) {
 
@@ -29,6 +31,42 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
         fun show(b: AlertDialog.Builder): AlertDialog
         fun remember(key: String, value: Int)
     }
+
+    // ---------------------------------------------------------------- zoom
+
+    /** Everything anchored to the picture goes in here, and is zoomed as one. */
+    val layer = ZoomLayer(ctx)
+
+    /** Small "2.0x · tap to reset" chip, shown only while zoomed. Lives outside [layer]. */
+    val zoomChip = TextView(ctx).apply {
+        visibility = View.GONE
+        setTextColor(Color.WHITE)
+        textSize = 12f
+        gravity = Gravity.CENTER
+        setPadding(dp(10f), dp(5f), dp(10f), dp(5f))
+        background = GradientDrawable().apply {
+            setColor(Color.argb(190, 30, 30, 30))
+            setStroke(dp(1f), Color.argb(170, 255, 255, 255))
+            cornerRadius = dp(16f).toFloat()
+        }
+        setOnClickListener { layer.reset() }
+    }
+
+    init {
+        layer.onChanged = { s ->
+            zoomChip.visibility = if (s.zoomed) View.VISIBLE else View.GONE
+            zoomChip.text = ctx.getString(R.string.zoom_chip, Zoom.factor(s))
+        }
+    }
+
+    fun resetZoom() = layer.reset()
+
+    /** Touch handling for the picture: pinch, pan, tap and long press, in picture coordinates. */
+    fun gestures(onTap: (Float, Float) -> Unit, onLongPress: (Float, Float) -> Unit) =
+        ZoomGestures(ctx, layer, onTap, onLongPress)
+
+    /** Where a point of the picture is on screen right now. */
+    fun toScreen(px: Float, py: Float): Pair<Float, Float> = Zoom.pictureToView(layer.state, px, py)
 
     // ---------------------------------------------------------- quick play
 
