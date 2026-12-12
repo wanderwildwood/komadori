@@ -4053,7 +4053,12 @@ class CaptureActivity : Activity() {
                 // does not read back as the user scrubbing somewhere else.
                 // Nor while a frame is being dragged along it: the strip scrolls at its
                 // edges then, and that is not the animator choosing another frame.
-                if (scrollingProgrammatically || stripDrag.active) return
+                // Nor inside a layout pass: when the strip changes width (the screen
+                // turned, the bar moved to the side) the scroll view pulls its own
+                // position back inside the new range, and read as a scrub that chose
+                // a different frame and wrote the status line over whatever it said.
+                // A finger never scrolls during layout.
+                if (scrollingProgrammatically || stripDrag.active || isInLayout) return
                 onStripScrolled(l)
             }
         }.apply {
@@ -4284,13 +4289,20 @@ class CaptureActivity : Activity() {
             // The bar's own width changes when the screen turns, or when the bar moves
             // between the bottom and the side (arrangeReview). The strip's padding is
             // half the bar's width, so it is laid out again once the new width is real.
+            //
+            // ⚠ The strip, and only the strip. This called showReviewFrame, which also
+            // rewrites the status line -- and the bar's width "changes" from nothing
+            // the first time Review is opened, one layout after openReview has said
+            // "Interval stopped -- Review was opened". The notice was replaced by
+            // "24fps · frame · 0.2s" before a frame of it was drawn. Nothing about a
+            // new width changes what the line should say or which frame is shown.
             addOnLayoutChangeListener { v, l, _, r, _, ol, _, or_, _ ->
                 if (r - l != or_ - ol) {
                     // A drag measured against the old width has nowhere true to land.
                     stripDrag.cancel(null)
                     v.post {
                         arrangeReview()
-                        if (reviewBar.visibility == View.VISIBLE) showReviewFrame()
+                        if (reviewBar.visibility == View.VISIBLE) rebuildStrip()
                     }
                 }
             }
