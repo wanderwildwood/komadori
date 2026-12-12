@@ -2357,7 +2357,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 189
+        val EXPECTED_CHECKS = 190
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -2745,6 +2745,15 @@ class CaptureActivity : Activity() {
             val missing = ReviewActions.more.map { reviewAct(it).first }.filter { it !in more }
             check("more: every action that is not on the row is listed under More",
                 inBarPanelOpen() && missing.isEmpty(), "missing $missing from $more")
+            // One entry to a line in the side column, where two were cut to half their
+            // words; two under the picture, as before.
+            val across = if (reviewSide) 1 else 2
+            val menuLines = inBarMenuLines()
+            check("more: its entries are $across to a line, as the arrangement says",
+                reviewUi.arrangement?.menuColumns == across && menuLines.isNotEmpty() &&
+                    menuLines.all { it.childCount == across } &&
+                    menuLines.size == (ReviewActions.more.size + across - 1) / across,
+                "${menuLines.map { it.childCount }}")
             closeInBar()
             reviewUi.button(ReviewAction.MOVE)?.performClick()
             val move = texts(reviewPanel)
@@ -4363,16 +4372,22 @@ class CaptureActivity : Activity() {
     private val STAGING_RE = Regex("^\\.t\\d+_")
 
     /**
-     * The two-column grid a menu is made of, without deciding where it is shown.
+     * The grid a menu is made of, without deciding where it is shown.
      *
      * Shared so a menu reads identically whether it opens as a dialog or in the
-     * review bar; the only difference is what `dismiss` does.
+     * review bar; the only difference is what `dismiss` does. Two entries to a line,
+     * except in Review's side column, which is too narrow for two: there
+     * ReviewLayout's arrangement says one, at the column's full width, and lets an
+     * entry wrap a line further before it is cut.
      */
-    private fun menuGrid(items: List<MenuItem>, dismiss: () -> Unit): LinearLayout {
+    private fun menuGrid(
+        items: List<MenuItem>, columns: Int = 2, lines: Int = 2, dismiss: () -> Unit,
+    ): LinearLayout {
+        val across = columns.coerceAtLeast(1)
         val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         var row: LinearLayout? = null
         for ((i, item) in items.withIndex()) {
-            if (i % 2 == 0) {
+            if (i % across == 0) {
                 row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                 grid.addView(row, LinearLayout.LayoutParams(-1, -2))
             }
@@ -4380,8 +4395,9 @@ class CaptureActivity : Activity() {
                 text = item.label
                 textSize = 15f
                 setTextColor(Color.WHITE)
-                setPadding(dp(16), dp(13), dp(16), dp(13))
-                maxLines = 2
+                setPadding(dp(ReviewLayout.MENU_PAD_H_DP.toInt()), dp(ReviewLayout.MENU_PAD_V_DP.toInt()),
+                    dp(ReviewLayout.MENU_PAD_H_DP.toInt()), dp(ReviewLayout.MENU_PAD_V_DP.toInt()))
+                maxLines = lines
                 isClickable = true
                 setBackgroundResource(
                     android.R.drawable.list_selector_background)
@@ -4396,8 +4412,10 @@ class CaptureActivity : Activity() {
             }
             row?.addView(cell, LinearLayout.LayoutParams(0, -2, 1f))
         }
-        // An odd count leaves a hole; fill it so the last real entry keeps its width.
-        if (items.size % 2 == 1) row?.addView(View(this), LinearLayout.LayoutParams(0, -2, 1f))
+        // A short last line leaves a hole; fill it so the last real entry keeps its width.
+        repeat((across - items.size % across) % across) {
+            row?.addView(View(this), LinearLayout.LayoutParams(0, -2, 1f))
+        }
         return grid
     }
 
@@ -4409,7 +4427,14 @@ class CaptureActivity : Activity() {
      * picture and the strip to choose what to do to them is exactly backwards.
      */
     private fun showMenuInBar(title: String, items: List<MenuItem>) {
-        openInBar(title, menuGrid(items) { closeInBar() })
+        val a = if (::reviewUi.isInitialized) reviewUi.arrangement else null
+        openInBar(title, menuGrid(items, a?.menuColumns ?: 2, a?.menuMaxLines ?: 2) { closeInBar() })
+    }
+
+    /** The lines of the menu open in the bar, each a row of entries; empty when it is not a menu. */
+    private fun inBarMenuLines(): List<LinearLayout> {
+        val grid = (reviewPanel.getChildAt(1) as? ScrollView)?.getChildAt(0) as? LinearLayout ?: return emptyList()
+        return (0 until grid.childCount).mapNotNull { grid.getChildAt(it) as? LinearLayout }
     }
 
     // ------------------------------------------------------- Settings page
@@ -7251,7 +7276,12 @@ class CaptureActivity : Activity() {
         // has left, so the panel's Close button is never pushed off the bottom.
         reviewPanel.addView(ScrollView(this).apply {
             addView(content)
-        }, LinearLayout.LayoutParams(-1, if (reviewSide) 0 else dp(150), if (reviewSide) 1f else 0f))
+            // In the column the list is longer than its window more often than not,
+            // and a bar that fades away leaves a cut entry looking like the last one.
+            isVerticalScrollBarEnabled = true
+            isScrollbarFadingEnabled = !reviewSide
+        }, LinearLayout.LayoutParams(-1,
+            if (reviewSide) 0 else dp(ReviewLayout.PANEL_SCROLL_DP.toInt()), if (reviewSide) 1f else 0f))
         reviewPanel.addView(button("Close") { closeInBar() })
         reviewPanel.visibility = View.VISIBLE
         reviewControlsHost.visibility = View.GONE

@@ -116,7 +116,9 @@ frame is under More, and Timing is a link at the end of the status line. On a ph
 its side the bar would hide most of the frame, so it becomes a column down the right
 (about two fifths of the width: the strip with smaller thumbnails, Timing, and the
 buttons three to a line) and the picture is fitted beside it with the status line as
-a caption underneath. Which arrangement a screen gets is a pure rule
+a caption underneath. A menu opened in the column (More, Move, Range) lists one entry
+to a line at the column's full width and scrolls above its Close button; under the
+picture it keeps its two-up grid. Which arrangement a screen gets is a pure rule
 (`ReviewLayout.arrange`), tested at 360x600, 533x320, 600x360 and 891x411, and it is
 run again whenever the screen changes size. The row and the menus are built from one table
 (`ReviewActions.kt`), and a test holds the old eighteen-entry Edit list against it, so a

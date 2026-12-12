@@ -25,7 +25,9 @@ package com.wanderwildwood.komadori
  * 533x320dp: strip, label and two lines of buttons from y=78 to y=314 of 320). So
  * there the bar is a column down the right-hand side, about two fifths of the width,
  * with the buttons stacked in it by [stack], and the picture is fitted into what is
- * left rather than lying full-screen underneath: none of it is covered.
+ * left rather than lying full-screen underneath: none of it is covered. A menu
+ * opened in the column lists one entry to a line at the column's full width, in a
+ * scrolling part that ends above its Close button.
  */
 object ReviewLayout {
 
@@ -175,6 +177,19 @@ object ReviewLayout {
     /** The status line as a one-line caption under the picture, beside a side column. */
     const val CAPTION_DP = 28f
 
+    /** A menu opened in the bar (More, Move, Range): an entry's text, its padding, and one line of it. */
+    const val MENU_SP = 15f
+    const val MENU_PAD_H_DP = 16f
+    const val MENU_PAD_V_DP = 13f
+    const val MENU_LINE_DP = 20f
+
+    /** A panel's title and its Close button, above and below the part that scrolls. */
+    const val PANEL_TITLE_DP = 28f
+    const val PANEL_CLOSE_DP = 48f
+
+    /** The height of a panel's scrolling part under the picture, where the bar grows to hold it. */
+    const val PANEL_SCROLL_DP = 150f
+
     /** Where Review's bar is on a screen, and what that leaves the picture. */
     data class Arrangement(
         /** A column down the right-hand side, rather than a bar along the bottom. */
@@ -196,6 +211,30 @@ object ReviewLayout {
         val thumbHeightDp: Float,
     ) {
         /**
+         * How many entries of an in-bar menu share a line: two under the picture, as
+         * always, and one in the side column. Two to a line in a 190dp column gave
+         * each entry about 97dp, and "Range: copy, cut, paste, move…" lost its second
+         * half and "Restore original exposure" its last word.
+         */
+        val menuColumns: Int get() = if (side) 1 else 2
+
+        /** The width one menu entry has. In the column that is the column's whole inner width. */
+        val menuCellWidthDp: Float get() = (barWidthDp - 2 * BAR_SIDE_PAD_DP) / menuColumns
+
+        /** How many lines an entry may wrap to before it is cut. */
+        val menuMaxLines: Int get() = if (side) 3 else 2
+
+        /**
+         * The height of a panel's scrolling part. Fixed under the picture. In the
+         * column it is what is left between the Timing link and the Close button, so
+         * the list ends above Close and Close is always on screen.
+         */
+        val panelScrollDp: Float
+            get() = if (!side) PANEL_SCROLL_DP else
+                (pictureHeightDp - BAR_PAD_DP - SIDE_THUMB_H_DP - PROUD_DP - LABEL_LINE_DP -
+                    PANEL_TITLE_DP - PANEL_CLOSE_DP).coerceAtLeast(0f)
+
+        /**
          * The share of a picture's height left uncovered, for a picture [aspect] wide
          * to one high, fitted into its room and centered there.
          *
@@ -214,6 +253,24 @@ object ReviewLayout {
             return 1f - covered / h
         }
     }
+
+    /** The lines a menu entry needs in a cell [cellWidthDp] wide, before any limit on them. */
+    fun menuLines(label: String, cellWidthDp: Float, fontScale: Float = 1f): Int {
+        val room = cellWidthDp - 2 * MENU_PAD_H_DP
+        if (room <= 0f) return 1
+        val text = label.length * EM * MENU_SP * fontScale.coerceAtLeast(0.5f)
+        return kotlin.math.ceil((text / room).toDouble()).toInt().coerceAtLeast(1)
+    }
+
+    /**
+     * The height a menu of [labels] takes in [a]: line by line, each as tall as its
+     * tallest entry. Taller than [Arrangement.panelScrollDp] means the menu scrolls.
+     */
+    fun menuHeightDp(labels: List<String>, a: Arrangement, fontScale: Float = 1f): Float =
+        labels.chunked(a.menuColumns).sumOf { line ->
+            val lines = line.maxOf { menuLines(it, a.menuCellWidthDp, fontScale) }.coerceAtMost(a.menuMaxLines)
+            (2 * MENU_PAD_V_DP + lines * MENU_LINE_DP * fontScale.coerceAtLeast(0.5f)).toDouble()
+        }.toFloat()
 
     /**
      * Buttons stacked in a narrow column: as few lines as the width allows, and then

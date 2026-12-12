@@ -267,6 +267,67 @@ class ReviewLayoutTest {
         }
     }
 
+    // ------------------------------------------------------------ menus in the bar
+
+    /** More, as it reads on screen. */
+    private val more = listOf("Undo delete", "Range: copy, cut, paste, move…", "Match exposure to neighbors",
+        "Restore original exposure", "Check drift across the film", "Flicker report",
+        "Check for camera movement", "Dope sheet", "Edit this title card…", "Adjust picture…",
+        "Picture only (tap it to come back)")
+    private val moveMenu = listOf("Move earlier", "Move later", "Move to… (frame number)")
+
+    @Test fun `in the column at 533x320 every More entry has the column's full width, and the list scrolls`() {
+        val a = arrange(533f, 320f)
+        assertEquals(1, a.menuColumns)
+        // The whole inner width of the column, not half of it.
+        assertEquals(a.barWidthDp - 20f, a.menuCellWidthDp, 0.01f)
+        assertEquals(533f * 0.4f - 20f, a.menuCellWidthDp, 0.01f)
+        // Every entry is whole in the lines it is allowed: nothing is cut.
+        for (label in more + moveMenu) {
+            val lines = ReviewLayout.menuLines(label, a.menuCellWidthDp)
+            assertTrue("'$label' needs $lines lines", lines <= 2 && lines <= a.menuMaxLines)
+        }
+        // The list is longer than its window, so it scrolls; and the window is what is
+        // left above Close, which therefore stays on the screen with the title.
+        val window = a.panelScrollDp
+        assertTrue("$window", ReviewLayout.menuHeightDp(more, a) > window)
+        assertTrue("$window", window >= 2 * (2 * ReviewLayout.MENU_PAD_V_DP + ReviewLayout.MENU_LINE_DP))
+        val column = ReviewLayout.BAR_PAD_DP + ReviewLayout.SIDE_THUMB_H_DP + ReviewLayout.PROUD_DP +
+            ReviewLayout.LABEL_LINE_DP + ReviewLayout.PANEL_TITLE_DP + window + ReviewLayout.PANEL_CLOSE_DP
+        assertEquals(320f, column, 0.01f)
+    }
+
+    @Test fun `the two-up grid in that column is what cut the entries, and this check says so`() {
+        val a = arrange(533f, 320f)
+        val half = a.menuCellWidthDp / 2f
+        assertTrue(ReviewLayout.menuLines("Range: copy, cut, paste, move…", half) > 2)
+        assertTrue(ReviewLayout.menuLines("Restore original exposure", half) > 2)
+        assertTrue(ReviewLayout.menuLines("Check for camera movement", half) > 2)
+    }
+
+    @Test fun `every column on its side lists one entry to a line, with large text too`() {
+        for (scale in listOf(1f, 1.3f)) for ((w, h) in landscape) {
+            val a = arrange(w, h, scale)
+            assertEquals(1, a.menuColumns)
+            assertEquals(a.barWidthDp - 20f, a.menuCellWidthDp, 0.01f)
+            for (label in more + moveMenu)
+                assertTrue("${w}x$h x$scale: '$label'",
+                    ReviewLayout.menuLines(label, a.menuCellWidthDp, scale) <= a.menuMaxLines)
+            assertTrue("${w}x$h x$scale", a.panelScrollDp > 0f)
+            assertTrue("${w}x$h x$scale", ReviewLayout.menuHeightDp(more, a, scale) > a.panelScrollDp)
+        }
+    }
+
+    @Test fun `under the picture the menu keeps its two-up grid and its fixed window`() {
+        val a = arrange(360f, 600f)
+        assertEquals(2, a.menuColumns)
+        assertEquals(2, a.menuMaxLines)
+        assertEquals(170f, a.menuCellWidthDp, 0.01f)
+        assertEquals(ReviewLayout.PANEL_SCROLL_DP, a.panelScrollDp, 0f)
+        // Eleven entries are six lines of two, the last with one.
+        assertTrue(ReviewLayout.menuHeightDp(more, a) >= 6 * (2 * ReviewLayout.MENU_PAD_V_DP + ReviewLayout.MENU_LINE_DP))
+    }
+
     @Test fun `upright on 360x600 nothing has changed`() {
         val a = arrange(360f, 600f)
         assertFalse(a.side)
