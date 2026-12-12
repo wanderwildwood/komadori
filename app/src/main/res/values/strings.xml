@@ -93,4 +93,21 @@
     <string name="share_film">Share the film</string>
     <string name="share_none">No app on this phone can take the film</string>
     <string name="no_picker">No file picker available</string>
+
+    <!-- Title and credit cards -->
+    <string name="menu_card">Title card…</string>
+    <string name="menu_card_edit">Edit this title card…</string>
+    <string name="card_new">New title card</string>
+    <string name="card_edit">Edit title card</string>
+    <string name="card_hint">Words for the card</string>
+    <string name="card_black">White on black</string>
+    <string name="card_white">Black on white</string>
+    <string name="card_length">How long it stays up</string>
+    <string name="card_seconds">%1$ds</string>
+    <string name="card_ok">Done</string>
+    <string name="card_no_size">Shoot the first frame, so the card can match its size</string>
+    <string name="card_added">Title card added after frame %1$d</string>
+    <string name="card_updated">Title card redrawn</string>
+    <string name="card_failed">⚠ The card could not be saved — nothing was changed</string>
+    <string name="card_not_placed">⚠ The card could not be put in place: %1$s</string>
 </resources>

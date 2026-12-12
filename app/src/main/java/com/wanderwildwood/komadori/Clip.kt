@@ -35,6 +35,11 @@ object Clip {
         val width: Int,
         val height: Int,
         val holds: List<Int>,
+        /**
+         * Per-frame data, parallel to [holds]. Written after the holds, so a build
+         * that predates it reads the manifest exactly as before and ignores these.
+         */
+        val meta: List<FrameMeta> = emptyList(),
     )
 
     private const val MANIFEST_VERSION = "clip1"
@@ -46,6 +51,7 @@ object Clip {
         append("h=").append(m.height).append('\n')
         append("n=").append(m.holds.size).append('\n')
         append(m.holds.joinToString("\n"))
+        for (l in FrameData.encodeLines(m.meta.take(m.holds.size))) append('\n').append(l)
     }
 
     /**
@@ -87,7 +93,10 @@ object Clip {
             i++
         }
         if (holds.size != n) return null
-        return Manifest(from, w, h, holds)
+        // Nothing to say about any frame reads back as no list at all, the same as a
+        // manifest written before there was any.
+        val meta = FrameData.decodeLines(lines.drop(i), n)
+        return Manifest(from, w, h, holds, if (meta.all { it.isDefault }) emptyList() else meta)
     }
 
     // ------------------------------------------------------------- the orders
@@ -174,7 +183,12 @@ object Clip {
     private const val PLAN_VERSION = "plan1"
 
     /** An interrupted range operation, and everything needed to finish it. */
-    data class Plan(val order: List<Int>, val holds: List<Int>)
+    data class Plan(
+        val order: List<Int>,
+        val holds: List<Int>,
+        /** Per-frame data for the finished order; all nothing-to-say in an older plan. */
+        val meta: List<FrameMeta> = List(order.size) { FrameMeta.NONE },
+    )
 
     /**
      * The intended result, written down before a single file is renamed.
@@ -190,8 +204,11 @@ object Clip {
      * died mid-paste can copy something else before the app next opens, and the
      * film would come back with the right frames on someone else's beats.
      */
-    fun encodePlan(order: List<Int>, holds: List<Int>): String =
-        PLAN_VERSION + "\n" + order.joinToString(",") + "\n" + holds.joinToString(",")
+    fun encodePlan(order: List<Int>, holds: List<Int>, meta: List<FrameMeta> = emptyList()): String =
+        PLAN_VERSION + "\n" + order.joinToString(",") + "\n" + holds.joinToString(",") +
+            // Per-frame data rides along for the same reason the holds do: on recovery
+            // the clipboard it came from may already have been replaced.
+            FrameData.encodeLines(meta.take(order.size)).joinToString("") { "\n" + it }
 
     fun decodePlan(text: String): Plan? {
         // Not trimmed before splitting: deleting every frame in a sequence is a
@@ -216,7 +233,7 @@ object Clip {
         // leaves the rollback to run instead, which is recoverable; acting on it
         // would put frames on holds belonging to other frames.
         if (order.size != holds.size) return null
-        return Plan(order, holds)
+        return Plan(order, holds, FrameData.decodeLines(lines.drop(3), order.size))
     }
 
     /**

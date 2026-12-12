@@ -1,0 +1,120 @@
+package com.wanderwildwood.komadori
+
+import java.net.URLDecoder
+import java.net.URLEncoder
+
+/**
+ * What the app knows about one frame beyond its picture and its hold.
+ *
+ * A frame is the JPEG, its raw, a thumbnail, an exposure backup and a hold -- and
+ * now this. It moves wherever the hold moves: every path that renumbers carries both
+ * (FrameData.after does for the range edits what Clip.holdsAfter does for holds),
+ * and it is written into timing.txt in the same staged write as the holds, so the
+ * two can never disagree on disk.
+ *
+ * Why timing.txt and not a file of its own: a separate file is a second write that
+ * can fail or be interrupted while the first one landed, leaving data that describes
+ * a different order of frames than the holds beside it -- a title card's text on a
+ * photograph, an adjustment on the wrong beat. Inside timing.txt it is one write.
+ * And an older build that does not know these lines simply ignores them (every key
+ * it does not recognise falls through), and on its next save drops them: the extra
+ * data is lost, but nothing is ever applied to the wrong frame, which is what an
+ * orphaned side file would do after that older build renumbered without it.
+ */
+data class FrameMeta(
+    /** Set when this frame is a title card the app drew, so it can be edited again. */
+    val card: Card? = null,
+) {
+    val isDefault get() = this == NONE
+
+    companion object {
+        val NONE = FrameMeta()
+    }
+}
+
+/** A title or credit card: text on plain black or white. */
+data class Card(val text: String, val dark: Boolean = true)
+
+/** Reading and writing [FrameMeta], and moving it with its frames. */
+object FrameData {
+
+    /** The line prefix in timing.txt, the range plan and the clipboard manifest. */
+    const val KEY = "fx="
+
+    private fun enc(s: String) = URLEncoder.encode(s, "UTF-8")
+    private fun dec(s: String) = runCatching { URLDecoder.decode(s, "UTF-8") }.getOrNull()
+
+    /**
+     * One frame as one line, `fx=<0-based index> field=value ...`, or null when there
+     * is nothing to say about it. Values are URL-encoded, so a card's spaces, line
+     * breaks and equals signs cannot split a field.
+     */
+    fun encode(index: Int, m: FrameMeta): String? {
+        if (m.isDefault) return null
+        val parts = mutableListOf("$KEY$index")
+        m.card?.let { parts += "card=" + (if (it.dark) "d:" else "l:") + enc(it.text) }
+        return parts.joinToString(" ")
+    }
+
+    fun encodeLines(list: List<FrameMeta>): List<String> =
+        list.mapIndexedNotNull { i, m -> encode(i, m) }
+
+    /**
+     * One line back, or null when it is not one of ours or cannot be trusted.
+     *
+     * An unknown field is skipped rather than refused: a later build may add one,
+     * and an earlier build reading it should keep what it does understand.
+     */
+    fun decode(line: String): Pair<Int, FrameMeta>? {
+        val t = line.trim()
+        if (!t.startsWith(KEY)) return null
+        val fields = t.removePrefix(KEY).split(' ').filter { it.isNotEmpty() }
+        val index = fields.firstOrNull()?.toIntOrNull() ?: return null
+        if (index < 0) return null
+        var m = FrameMeta.NONE
+        for (f in fields.drop(1)) {
+            val k = f.substringBefore('=')
+            val v = f.substringAfter('=', "")
+            when (k) {
+                "card" -> {
+                    val dark = when {
+                        v.startsWith("d:") -> true
+                        v.startsWith("l:") -> false
+                        else -> return null
+                    }
+                    val text = dec(v.substring(2)) ?: return null
+                    m = m.copy(card = Card(text, dark))
+                }
+            }
+        }
+        return index to m
+    }
+
+    /** Every line of ours among [lines], placed by index into a list of [n]. */
+    fun decodeLines(lines: List<String>, n: Int): MutableList<FrameMeta> {
+        val out = MutableList(n.coerceAtLeast(0)) { FrameMeta.NONE }
+        for (l in lines) {
+            val (i, m) = decode(l) ?: continue
+            if (i < out.size) out[i] = m
+        }
+        return out
+    }
+
+    /** Padded with nothing-to-say, or cut from the end, to exactly [n] -- as holds are. */
+    fun fit(list: MutableList<FrameMeta>, n: Int) {
+        while (list.size < n) list.add(FrameMeta.NONE)
+        while (list.size > n) list.removeAt(list.lastIndex)
+    }
+
+    /**
+     * What each position carries once the sequence is in [order] -- Clip's order
+     * encoding, where a negative value names a clipboard frame. The same rule as
+     * Clip.holdsAfter: a position with nothing on record has nothing, rather than
+     * borrowing its neighbour's.
+     */
+    fun after(order: List<Int>, current: List<FrameMeta>, clip: List<FrameMeta>): List<FrameMeta> =
+        order.map { s ->
+            if (s >= 0) current.getOrElse(s) { FrameMeta.NONE }
+            else clip.getOrElse(-s - 1) { FrameMeta.NONE }
+        }
+}

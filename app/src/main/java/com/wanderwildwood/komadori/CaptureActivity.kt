@@ -454,6 +454,15 @@ class CaptureActivity : Activity() {
      */
     private val holds = mutableListOf<Int>()
 
+    /**
+     * Everything else known about each frame -- a title card's text, for now --
+     * parallel to [holds] and moved everywhere a hold moves. See FrameMeta for why it
+     * lives in timing.txt.
+     */
+    private val frameMeta = mutableListOf<FrameMeta>()
+
+    private fun metaAt(i: Int) = frameMeta.getOrElse(i) { FrameMeta.NONE }
+
     /** Marked range for scoped timing changes; null means unset. */
     private var markIn: Int? = null
     private var markOut: Int? = null
@@ -1111,7 +1120,7 @@ class CaptureActivity : Activity() {
     private fun runFileMutationTest() {
         val tag = "komadori.filetest"
         /** Measured, then pinned. Update deliberately when checks are added. */
-        val EXPECTED_CHECKS = 267
+        val EXPECTED_CHECKS = 279
         fun md5(f: File): String = runCatching {
             val d = java.security.MessageDigest.getInstance("MD5")
             f.inputStream().use { ins ->
@@ -1148,7 +1157,9 @@ class CaptureActivity : Activity() {
             check("$step: contiguous", fs.mapIndexed { i, f ->
                 f.name == "frame_%04d.jpg".format(i + 1) }.all { it },
                 fs.joinToString(",") { it.name })
-            check("$step: holds match frames", holds.size == fs.size, "${holds.size} vs ${fs.size}")
+            check("$step: holds and per-frame data match frames",
+                holds.size == fs.size && frameMeta.size == fs.size,
+                "${holds.size}, ${frameMeta.size} vs ${fs.size}")
             // Counted whether or not raw is on, exactly as invariantLoose does. Gated,
             // this ran nine times with DNG on and never with it off, so the harness's
             // pinned check total was a fact about a setting: on a default phone
@@ -2023,6 +2034,129 @@ class CaptureActivity : Activity() {
             runCatching { target.delete() }
         })
 
+        // ------------------------------------------------- per-frame data
+        //
+        // Everything in FrameMeta has to follow its own picture through every path
+        // that renumbers, exactly as a hold does. Each frame is tagged with its own
+        // hash (as a card's text, which is just a string to carry), so "followed"
+        // has one meaning everywhere: a tagged frame's tag is the hash of the picture
+        // now at its position. A copy is the same bytes, so a pasted frame's tag
+        // still matches. Twelve checks, made unconditionally: the reload, delete,
+        // undo, move, paste, cut, range move and recovered plan, then a card that
+        // could not be placed, one that was, an undo after a cut, a recovered swap.
+        steps.add("per-frame data travels with its picture" to {
+            val dir = projectDir!!
+            fun tagAll() {
+                val fs = frames()
+                FrameData.fit(frameMeta, holds.size)
+                for (i in fs.indices) frameMeta[i] = FrameMeta(card = Card(md5(fs[i])))
+                saveTimings()
+            }
+            /** Every tag sits on its own picture, and [tagged] frames carry one. */
+            fun follows(step: String, tagged: Int) {
+                val fs = frames()
+                val wrong = fs.indices.filter { i ->
+                    val t = metaAt(i).card?.text
+                    t != null && t != md5(fs[i])
+                }
+                val have = fs.indices.count { metaAt(it).card != null }
+                check("meta: $step", wrong.isEmpty() && have == tagged,
+                    "misplaced at $wrong; $have tagged of $tagged expected")
+            }
+            tagAll()
+            val n = frames().size
+            frameMeta.clear()
+            loadTimings()
+            follows("it comes back off disk", n)
+
+            reviewIndex = 2
+            deleteCurrent()
+            follows("a delete takes the deleted frame's data with it", n - 1)
+            undoDelete()
+            follows("an undo brings it back to the same picture", n)
+
+            reviewIndex = 1
+            moveFrame(1)
+            follows("a move swaps it with the picture", n)
+
+            markIn = 1; markOut = 2; scope = Scope.RANGE
+            copyRange(cut = false)
+            reviewIndex = 3
+            pasteClip()
+            follows("a paste carries it in from the clipboard", n + 2)
+
+            markIn = 4; markOut = 5; scope = Scope.RANGE
+            copyRange(cut = true)
+            follows("a cut takes it out with the frames", n)
+
+            markIn = 1; markOut = 2; scope = Scope.RANGE
+            reviewIndex = 3
+            moveRangeHere()
+            follows("a moved run carries it", n)
+
+            // An interrupted range edit, finished the way a relaunch would: the data
+            // must come back from the plan, because timing.txt still describes the
+            // order from before the edit.
+            val m = frames().size
+            val order = Clip.orderAfterMove(m, 0, 1, m - 2)
+            val newHolds = Clip.holdsAfter(order, holds.toList(), emptyList())
+            val newMeta = FrameData.after(order, frameMeta, emptyList())
+            for (i in m downTo 1) {
+                for (ext in SIDECARS) {
+                    val f = File(dir, "frame_%04d.%s".format(i, ext))
+                    if (f.exists()) f.renameTo(File(dir, "src_%04d.%s".format(i, ext)))
+                }
+                moveDerived(dir, "frame_%04d".format(i), "src_%04d".format(i))
+            }
+            File(dir, RANGE_PLAN).writeText(Clip.encodePlan(order, newHolds, newMeta))
+            finishInterruptedRange(dir)
+            loadTimings()
+            frameCount = frames().size
+            follows("a recovered range edit restores it from the plan", n)
+
+            // A card whose picture cannot be placed closes the slot it opened and
+            // counts nothing, so every tag stays on its own picture. Then one that
+            // is placed carries its own tag in: a copy of frame 1, tagged with its hash.
+            val first = frames()[0]
+            fun stageCard(): File = File(dir, ".pending-card.jpg").also { first.copyTo(it, overwrite = true) }
+            val cardTag = Card(md5(first))
+            reviewIndex = 1
+            placeFailFor = dir.path + "/frame_0003.jpg"
+            insertCard(dir, stageCard(), cardTag, 1)
+            placeFailFor = null
+            follows("a card that could not be placed leaves it where it was", n)
+            reviewIndex = 1
+            insertCard(dir, stageCard(), cardTag, 1)
+            follows("a placed card carries its own", n + 1)
+            deleteCurrent()      // insertCard left the review on the card
+
+            // An undo after a range cut has shortened the film goes back at the end
+            // (Projects.undoSlot), and its data with it.
+            reviewIndex = frames().lastIndex
+            deleteCurrent()
+            markIn = 0; markOut = 1; scope = Scope.RANGE
+            copyRange(cut = true)
+            undoDelete()
+            follows("an undo after a range cut brings it back with its frame", n - 2)
+            reviewIndex = frames().lastIndex
+            pasteClip()
+
+            // A move killed after its first rename: the frame waits under its swap
+            // name, the timing was never rewritten, and recovery puts the picture
+            // back under the data that was always its own.
+            val stem = "frame_0002"
+            for (ext in SIDECARS) {
+                val f = File(dir, "$stem.$ext")
+                if (f.exists()) f.renameTo(File(dir, Projects.swapName(2, 3, ext)))
+            }
+            val back = recoverSwaps(dir)
+            follows("a recovered swap leaves it on its own picture (put back $back)", if (back > 0) n else -1)
+
+            markIn = null; markOut = null; scope = Scope.FRAME
+            for (i in frameMeta.indices) frameMeta[i] = FrameMeta.NONE
+            saveTimings()
+        })
+
         steps.add("finish" to {
             if (EXPECTED_CHECKS > 0 && made != EXPECTED_CHECKS) {
                 failures++
@@ -2098,7 +2232,9 @@ class CaptureActivity : Activity() {
         c("$step: frame count", fs.size == expected, "${fs.size} vs $expected")
         c("$step: contiguous",
             fs.mapIndexed { i, f -> f.name == "frame_%04d.jpg".format(i + 1) }.all { it })
-        c("$step: holds match frames", holds.size == fs.size, "${holds.size} vs ${fs.size}")
+        c("$step: holds and per-frame data match frames",
+            holds.size == fs.size && frameMeta.size == fs.size,
+            "${holds.size}, ${frameMeta.size} vs ${fs.size}")
         // Counted whether or not raw is on, so the harness's own check total is a fact
         // about the harness rather than about a setting. With raw off there is nothing
         // to pair and the check passes without asserting anything.
@@ -4515,6 +4651,8 @@ class CaptureActivity : Activity() {
      */
     private fun loadTimings() {
         holds.clear()
+        frameMeta.clear()
+        val metaLines = mutableListOf<String>()
         storedLock = null
         // Tracked, because the size must not be latched from the sequence before
         // this one. Assigning only on a `size=` line meant switching from a film
@@ -4577,10 +4715,14 @@ class CaptureActivity : Activity() {
                         if (idx >= 0) aspectIndex = idx
                     }
                     t.startsWith(LockRecord.KEY) -> storedLock = LockRecord.decode(t)
+                    t.startsWith(FrameData.KEY) -> metaLines.add(t)
                     t.toIntOrNull() != null -> holds.add(t.toInt())
                 }
             }
         }
+        // Indexed against the holds as the file states them, before either is fitted
+        // to the frames, so the two are cut or padded together from the same end.
+        frameMeta.addAll(FrameData.decodeLines(metaLines, holds.size))
         // A film with no size on record is asked what size it is, rather than
         // assumed: its own first frame is the only honest answer, and it is what
         // every later frame has to match. An empty one takes the app's default.
@@ -4598,6 +4740,10 @@ class CaptureActivity : Activity() {
             pendingRangeHolds = null
             holds.clear()
             holds.addAll(recovered)
+            frameMeta.clear()
+            frameMeta.addAll(pendingRangeMeta ?: emptyList())
+            pendingRangeMeta = null
+            FrameData.fit(frameMeta, holds.size)
             saveTimings()
         }
         // ⚠ Say so when the file did not describe the film it sits beside.
@@ -4618,6 +4764,7 @@ class CaptureActivity : Activity() {
         val stated = holds.size
         while (holds.size < n) holds.add(1)
         while (holds.size > n) holds.removeAt(holds.lastIndex)
+        FrameData.fit(frameMeta, n)
         if (had && stated != n && stated > 0) {
             android.util.Log.w("komadori",
                 "timing.txt held $stated holds for $n frames; adjusted from the end")
@@ -4691,6 +4838,11 @@ class CaptureActivity : Activity() {
         // unlock clears storedLock explicitly instead; see toggleLock.
         val lockLine = (controller.locked?.let { l -> current?.let { toRecord(l, it.id) } }
             ?: storedLock)?.let { LockRecord.encode(it) + "\n" } ?: ""
+        // Kept exactly as long as the holds. A path that appends a hold without
+        // saying anything about the frame gets nothing-to-say, at the end, which is
+        // where it appended.
+        FrameData.fit(frameMeta, holds.size)
+        val metaBlock = FrameData.encodeLines(frameMeta).joinToString("") { it + "\n" }
         // ⚠ Staged. This file is the film's timing: the hold on every frame, the rate,
         // the frame size, the exposure the whole sequence was shot under. writeText
         // truncates the old contents before writing the new ones, so a card that fills
@@ -4710,6 +4862,9 @@ class CaptureActivity : Activity() {
             "aspect=${ASPECTS.getOrElse(aspectIndex) { ASPECTS[0] }.first}\n" +
             "keysim=$keySimilarity\nkeysmooth=$keySmoothness\nkeyspill=$keySpill\n" +
             lockLine +
+            // Before the holds: the file ends with them, and the harness and older
+            // builds both read the trailing integers as the film's timing.
+            metaBlock +
             holds.joinToString("\n"))
         } } ?: true
         // A guard that fails silently is the shape half this file's history has. It
@@ -4935,6 +5090,8 @@ class CaptureActivity : Activity() {
         }
         if (a in holds.indices && b in holds.indices) {
             val h = holds[a]; holds[a] = holds[b]; holds[b] = h
+            FrameData.fit(frameMeta, holds.size)
+            val m = frameMeta[a]; frameMeta[a] = frameMeta[b]; frameMeta[b] = m
         }
         saveTimings()
         reviewIndex = b
@@ -5936,6 +6093,109 @@ class CaptureActivity : Activity() {
         val holdList = fs.indices.map { holdAt(it) }
         val fps = baseFps
         mp4Flow.start({ out -> Mp4Encoder.Job(fs, holdList, fps, size, out) }, target)
+    }
+
+    // ------------------------------------------------------- title cards
+
+    /**
+     * A new card goes in after the frame being looked at; a frame that already is a
+     * card is redrawn in place, keeping its hold.
+     */
+    private fun openCardDialog() {
+        playing = false
+        if (blockedByWork("make a card")) return
+        val at = reviewIndex
+        val existing = if (at in frames().indices) metaAt(at).card else null
+        show(TitleCard.dialog(this, existing) { card, seconds ->
+            placeCard(card, if (existing != null) at else null, seconds ?: 2)
+        })
+    }
+
+    /**
+     * Draw [card] at the film's frame size and put it in: over the frame at [editAt],
+     * or as a new frame after the one being looked at, held [seconds] at the film's
+     * rate. Drawing a 12MP card takes a moment, so it is done off the main thread and
+     * placed back on it, with `busy` holding edits off in between.
+     */
+    private fun placeCard(card: Card, editAt: Int?, seconds: Int) {
+        if (blockedByWork("make a card")) return
+        val fs = frames()
+        // The film's own size, from its first frame, so the card never makes it a
+        // film of two sizes; a film with no frames yet takes the size it will shoot.
+        // With no frame and no size chosen, the camera decides the size at the first
+        // shot, and a guess here could make the film two sizes -- so it waits.
+        val size = fs.firstOrNull()?.let { frameSize(it) }
+            ?: controller.captureSize?.let { Export.Size(it.width, it.height) }
+            ?: run { say(getString(R.string.card_no_size)); return }
+        val dir = requireProjectDir()
+        val gen = mutationGeneration
+        busy = true
+        Thread {
+            val staged = File(dir, ".pending-card.jpg")
+            val wrote = runCatching { staged.writeBytes(TitleCard.render(card, size.w, size.h)) }
+            runOnUiThread {
+                busy = false
+                // A frame still landing would be filed against a film this card is
+                // about to renumber; the card waits for another try instead.
+                if (wrote.isFailure || gen != mutationGeneration || projectDir != dir ||
+                    controller.isCapturing || landing.get() > 0) {
+                    runCatching { staged.delete() }
+                    say(getString(R.string.card_failed), true)
+                    return@runOnUiThread
+                }
+                if (editAt != null) redrawCard(dir, staged, editAt, card)
+                else insertCard(dir, staged, card, (seconds * baseFps).coerceAtLeast(1))
+            }
+        }.start()
+    }
+
+    private fun redrawCard(dir: File, staged: File, at: Int, card: Card) {
+        val target = frames().getOrNull(at)
+        if (target == null || !placeStaged(staged, target)) {
+            runCatching { staged.delete() }
+            say(getString(R.string.card_failed), true); return
+        }
+        mutationGeneration++
+        File(dir, ".thumbs/${target.name}").delete()
+        // As a reshoot does: the backup of the old picture is no one's original now.
+        originalsDir()?.let { File(it, target.name).delete() }
+        FrameData.fit(frameMeta, holds.size)
+        if (at in frameMeta.indices) frameMeta[at] = frameMeta[at].copy(card = card)
+        saveTimings()
+        clearOnionCache()
+        showReviewFrame()
+        say(getString(R.string.card_updated))
+    }
+
+    /** The insert path, as a shutter press with Insert armed does it. */
+    private fun insertCard(dir: File, staged: File, card: Card, hold: Int) {
+        val fs = frames()
+        val at = if (fs.isEmpty()) 0 else (reviewIndex + 1).coerceIn(0, fs.size)
+        invalidateAim("a title card was inserted")
+        noteRenumbered()
+        mutationGeneration++
+        clearMarks()
+        shiftUp(dir, at)
+        val target = File(dir, "frame_%04d.jpg".format(at + 1))
+        // As the shutter's insert does: nothing is counted until the picture is in,
+        // and a card that could not be placed closes the slot it opened, so the film
+        // is left exactly as it was.
+        if (!placeStaged(staged, target)) {
+            runCatching { staged.delete() }
+            closeGap(dir, at + 1)
+            say(getString(R.string.card_not_placed, target.name), true)
+        } else {
+            FrameData.fit(frameMeta, holds.size)
+            holds.add(at.coerceIn(0, holds.size), hold)
+            frameMeta.add(at.coerceIn(0, frameMeta.size), FrameMeta(card = card))
+            saveTimings()
+            say(getString(R.string.card_added, at))
+        }
+        frameCount = frames().size
+        reviewIndex = at.coerceIn(0, maxOf(0, frameCount - 1))
+        clearOnionCache()
+        if (reviewBar.visibility == View.VISIBLE) showReviewFrame()
+        refreshOnion()
     }
 
     // ------------------------------------------------------- review & playback
@@ -6993,10 +7253,13 @@ class CaptureActivity : Activity() {
             }
             // The hold belongs to the frame; restoring it as 1x silently retimes the film.
             File(td, "hold").writeText("${holds.getOrElse(idx) { 1 }}")
+            // And whatever else is known about it, for the same reason.
+            FrameData.encode(0, metaAt(idx))?.let { File(td, "meta").writeText(it) }
         } else {
             for (ext in sidecars) File(dir, "$stem.$ext").delete()
         }
-        if (idx in holds.indices) holds.removeAt(idx)
+        FrameData.fit(frameMeta, holds.size)
+        if (idx in holds.indices) { holds.removeAt(idx); frameMeta.removeAt(idx) }
         saveTimings()
 
         // Two passes through temporary names, so no rename lands on a file that is
@@ -7125,8 +7388,9 @@ class CaptureActivity : Activity() {
             return
         }
         val heldHolds = range.map { holdAt(it) }
+        val heldMeta = range.map { metaAt(it) }
         File(root, "manifest.txt").writeText(
-            Clip.encodeManifest(Clip.Manifest(dir.name, size.w, size.h, heldHolds)))
+            Clip.encodeManifest(Clip.Manifest(dir.name, size.w, size.h, heldHolds, heldMeta)))
 
         // Read back through the same decoder a paste will use. A manifest that will
         // not decode is a clipboard that cannot be pasted, and finding that out now
@@ -7146,7 +7410,7 @@ class CaptureActivity : Activity() {
         }
         val order = Clip.orderAfterDelete(fs.size, range.first, range.last)
         val newHolds = Clip.holdsAfter(order, holds.toList(), heldHolds)
-        if (!applyOrder(dir, order, newHolds)) return
+        if (!applyOrder(dir, order, newHolds, FrameData.after(order, frameMeta, heldMeta))) return
         say("Cut $k frame${if (k == 1) "" else "s"} — paste to put ${if (k == 1) "it" else "them"} back")
     }
 
@@ -7192,7 +7456,7 @@ class CaptureActivity : Activity() {
         val at = if (fs.isEmpty()) 0 else reviewIndex + 1
         val order = Clip.orderAfterPaste(fs.size, at, clip.holds.size)
         val newHolds = Clip.holdsAfter(order, holds.toList(), clip.holds)
-        if (!applyOrder(dir, order, newHolds)) return
+        if (!applyOrder(dir, order, newHolds, FrameData.after(order, frameMeta, clip.meta))) return
         reviewIndex = at
         val adopted = if (fs.isEmpty()) adoptFirstFrameSize(reopen = true) else null
         say("Pasted ${clip.holds.size} frame${if (clip.holds.size == 1) "" else "s"} " +
@@ -7258,7 +7522,14 @@ class CaptureActivity : Activity() {
      * finished exactly or rolled back exactly. The plan is written between the two,
      * which is what tells the difference apart on the next open.
      */
-    private fun applyOrder(dir: File, order: List<Int>, newHolds: List<Int>): Boolean {
+    private fun applyOrder(
+        dir: File,
+        order: List<Int>,
+        newHolds: List<Int>,
+        // Defaulted to this film's own data in the new order, so a caller that only
+        // thinks about holds still moves everything else with its frames.
+        newMeta: List<FrameMeta> = FrameData.after(order, frameMeta, emptyList()),
+    ): Boolean {
         val clipCount = order.count { it < 0 }
         invalidateAim("frames were reordered")
         noteRenumbered()
@@ -7314,7 +7585,7 @@ class CaptureActivity : Activity() {
             // was never intended. Throwing hands it to the existing recovery, which is
             // what a failed writeText did before; what is gone is the half-written one.
             if (!writeWholeOrNothing(File(dir, RANGE_PLAN)) {
-                    it.writeText(Clip.encodePlan(order, newHolds))
+                    it.writeText(Clip.encodePlan(order, newHolds, newMeta))
                 }) error("could not write the range plan")
             placeFromPlan(dir, order)
             // Proved, not assumed. File.renameTo reports failure by returning false
@@ -7343,6 +7614,8 @@ class CaptureActivity : Activity() {
 
         holds.clear()
         holds.addAll(newHolds)
+        frameMeta.clear()
+        frameMeta.addAll(newMeta)
         saveTimings()
         frameCount = frames().size
         reviewIndex = reviewIndex.coerceIn(0, maxOf(0, frameCount - 1))
@@ -7399,6 +7672,7 @@ class CaptureActivity : Activity() {
 
     /** Holds recovered from an interrupted range edit, for the loadTimings that follows. */
     private var pendingRangeHolds: List<Int>? = null
+    private var pendingRangeMeta: List<FrameMeta>? = null
 
     /** Scratch state passed between the two halves of a harness recovery step. */
     private var pendingHarnessOrder: List<String> = emptyList()
@@ -7445,6 +7719,7 @@ class CaptureActivity : Activity() {
         sweepRemains(dir)
         planFile.delete()
         pendingRangeHolds = plan.holds
+        pendingRangeMeta = plan.meta
         android.util.Log.w("komadori",
             "finished an interrupted range edit in ${dir.name}: ${plan.order.size} frames")
         return "Finished an interrupted range edit — ${plan.order.size} frames, all present"
@@ -7528,6 +7803,8 @@ class CaptureActivity : Activity() {
             Act("Check for camera movement") { reportMovement() },
             Act("Export") { writeExportList() },
             Act(getString(R.string.menu_export_mp4)) { startMp4Export() },
+            Act(getString(if (metaAt(reviewIndex).card != null) R.string.menu_card_edit
+                else R.string.menu_card)) { openCardDialog() },
             Act("Just the picture (long-press it to come back)") { setBare(true) },
         )
         showMenuInBar("Frame ${reviewIndex + 1} of ${frames().size}",
@@ -7708,7 +7985,16 @@ class CaptureActivity : Activity() {
         }
         val restoredHold = File(td, "hold").takeIf { it.exists() }
             ?.readText()?.trim()?.toIntOrNull() ?: 1
-        if (at <= holds.size) holds.add(at, restoredHold) else holds.add(restoredHold)
+        val restoredMeta = File(td, "meta").takeIf { it.exists() }
+            ?.let { runCatching { FrameData.decode(it.readText())?.second }.getOrNull() }
+            ?: FrameMeta.NONE
+        FrameData.fit(frameMeta, holds.size)
+        if (at <= holds.size) {
+            holds.add(at, restoredHold); frameMeta.add(at, restoredMeta)
+        } else {
+            holds.add(restoredHold); frameMeta.add(restoredMeta)
+        }
+        File(td, "meta").delete()
         originalsDir()?.let { od ->
             val o = File(td, "original.jpg")
             if (o.exists()) o.renameTo(File(od, "frame_%04d.jpg".format(at + 1)))
@@ -8531,6 +8817,7 @@ class CaptureActivity : Activity() {
         // Kept, it was written into the new film's timing.txt at its first frame and
         // the new take carried the last one's journal as its own.
         sequenceNote = ""
+        frameMeta.clear()
         onion.visibility = View.GONE
         markIn = null; markOut = null
         // The still reader is built at the old size and the session around it, so a
@@ -9353,11 +9640,18 @@ class CaptureActivity : Activity() {
                 if (useAim == Aim.INSERT_AFTER) closeGap(dir, index)
                 error("could not place ${file.name}")
             }
+            // The per-frame data moves exactly where the holds do, and only here, so
+            // a placement that failed above has nothing of its own to undo.
+            FrameData.fit(frameMeta, holds.size)
             when (useAim) {
-                Aim.APPEND -> { frameCount++; holds.add(1) }
-                Aim.REPLACE -> {}
+                Aim.APPEND -> { frameCount++; holds.add(1); frameMeta.add(FrameMeta.NONE) }
+                // A reshot card is a photograph now; anything else about the frame
+                // survives, as its hold does.
+                Aim.REPLACE -> if (useIndex in frameMeta.indices)
+                    frameMeta[useIndex] = frameMeta[useIndex].copy(card = null)
                 Aim.INSERT_AFTER -> {
                     holds.add((useIndex + 1).coerceIn(0, holds.size), 1)
+                    frameMeta.add((useIndex + 1).coerceIn(0, frameMeta.size), FrameMeta.NONE)
                     frameCount++
                 }
             }
