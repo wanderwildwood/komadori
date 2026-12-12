@@ -2127,14 +2127,14 @@ class CaptureActivity : Activity() {
             frameCount = frames().size
             follows("a recovered range edit restores it from the plan", n)
 
-            // A card whose picture cannot be placed closes the slot it opened and
-            // counts nothing, so every tag stays on its own picture. Then one that
+            // A card whose picture cannot be put in changes nothing and counts nothing, so every tag stays on its own picture. Then one that
             // is placed carries its own tag in: a copy of frame 1, tagged with its hash.
             val first = frames()[0]
             fun stageCard(): File = File(dir, ".pending-card.jpg").also { first.copyTo(it, overwrite = true) }
             val cardTag = Card(md5(first))
             reviewIndex = 1
-            placeFailFor = dir.path + "/frame_0003.jpg"
+            // An insert stages its picture under a new_ name before Reorder places it.
+            placeFailFor = dir.path + "/new_0001.jpg"
             insertCard(dir, stageCard(), cardTag, 1)
             placeFailFor = null
             follows("a card that could not be placed leaves it where it was", n)
@@ -2157,11 +2157,7 @@ class CaptureActivity : Activity() {
             // A move killed after its first rename: the frame waits under its swap
             // name, the timing was never rewritten, and recovery puts the picture
             // back under the data that was always its own.
-            val stem = "frame_0002"
-            for (ext in SIDECARS) {
-                val f = File(dir, "$stem.$ext")
-                if (f.exists()) f.renameTo(File(dir, Projects.swapName(2, 3, ext)))
-            }
+            File(dir, "frame_0002.jpg").renameTo(File(dir, Projects.swapName(2, 3, "jpg")))
             val back = recoverSwaps(dir)
             follows("a recovered swap leaves it on its own picture (put back $back)", if (back > 0) n else -1)
 
@@ -3323,7 +3319,7 @@ class CaptureActivity : Activity() {
             // frames under tmp_ names that frameCountIn cannot see, and the next
             // shutter press would then append over one of them.
             if (recoverSwaps(latest) > 0) pendingNotice =
-                "Finished an interrupted frame move — nothing was lost"
+                "Put back a frame move that was interrupted — nothing was lost"
             val repaired = repairInterruptedRenumber(latest)
             if (repaired > 0) pendingNotice =
                 "Finished an interrupted renumber — $repaired frames, all present"
@@ -4969,6 +4965,11 @@ class CaptureActivity : Activity() {
         // reaches the status line the way captureSizeRefused does, rather than being
         // said once from a background path and lost to the next repaint.
         timingWriteFailed = !wrote
+        // An edit's plan is the record of its timing until timing.txt holds it. Once
+        // a write has landed and no recovered timing is still waiting to be adopted,
+        // the file says everything the plan did, and the plan goes. Never before:
+        // deleting it first let a kill leave the frames moved and their holds not.
+        if (wrote && pendingRangeHolds == null) projectDir?.let { Reorder.settle(sequenceFs(it)) }
     }
 
     private fun holdAt(i: Int) = holds.getOrElse(i) { 1 }.coerceAtLeast(1)
@@ -5121,18 +5122,45 @@ class CaptureActivity : Activity() {
     }
 
     /**
-     * Undo a shiftUp whose slot was never filled: every frame above [slot] (1-based)
-     * comes down one, with its raw, thumbnail and exposure backup.
+     * Put a new frame in at position [at] (0-based), with its raw, hold and data.
+     *
+     * Staged under new_ names and placed by Reorder, which is what keeps the frames
+     * and timing.txt in the same order across a kill at any point. Moving the later
+     * frames up one by one and saving the timing afterwards left a window in which the
+     * pictures had moved and their holds and per-frame data had not.
+     *
+     * @return null if it could not be put in -- the film is then exactly as it was --
+     *   otherwise whether its raw was written
      */
-    private fun closeGap(dir: File, slot: Int) {
-        val names = dir.list()?.filter { it.startsWith("frame_") && it.endsWith(".jpg") } ?: return
-        for ((from, to) in Projects.closeGapPlan(names, slot)) {
-            for (ext in SIDECARS) {
-                val src = File(dir, "$from.$ext")
-                if (src.exists()) src.renameTo(File(dir, "$to.$ext"))
-            }
-            moveDerived(dir, from, to)
+    private fun insertFrame(
+        dir: File, staged: File, dng: ByteArray?, at: Int, hold: Int, meta: FrameMeta,
+    ): Boolean? {
+        val newJpg = File(dir, "new_0001.jpg")
+        if (!placeStaged(staged, newJpg)) return null
+        val newRaw = File(dir, "new_0001.dng")
+        val rawOk = dng?.let { writeRaw(newRaw, it) } ?: run { newRaw.delete(); true }
+        File(dir, ".thumbs/new_0001.jpg").delete()
+        File(dir, ".originals/new_0001.jpg").delete()
+        val n = frames().size
+        val order = Clip.orderAfterPaste(n, at.coerceIn(0, n), 1)
+        FrameData.fit(frameMeta, holds.size)
+        val newHolds = Clip.holdsAfter(order, holds.toList(), listOf(hold))
+        val newMeta = FrameData.after(order, frameMeta, listOf(meta))
+        val out = Reorder.apply(sequenceFs(dir), order, newHolds, newMeta) { h, m ->
+            holds.clear(); holds.addAll(h)
+            frameMeta.clear(); frameMeta.addAll(m)
+            saveTimings()
+            !timingWriteFailed
         }
+        if (out is Reorder.Outcome.Failed) {
+            android.util.Log.e("komadori", "insert failed: ${out.reason}")
+            noteRecovery(out.recovered, dir)
+            loadTimings()
+            frameCount = frames().size
+            return null
+        }
+        frameCount = frames().size
+        return rawOk
     }
 
     /**
@@ -5154,74 +5182,67 @@ class CaptureActivity : Activity() {
         val a = reviewIndex
         val b = a + by
         if (a !in fs.indices || b !in fs.indices) { reviewLabel.text = "At the end"; return }
-        // A frame stranded by an earlier swap that could not be put back must not be
-        // renamed over by this one.
-        recoverSwaps(dir)
-        val swapNames = listOf("jpg", "dng").map { Projects.swapName(a + 1, b + 1, it) }
+        // A frame stranded by a swap from an older build must not be renamed over.
+        if (recoverSwaps(dir) > 0) {
+            loadTimings()
+            frameCount = frames().size
+            showReviewFrame()
+            say("Put back a move that was interrupted earlier — try the move again")
+            return
+        }
         if (listOfNotNull(dir, thumbsDir(), originalsDir()).any { d ->
-                swapNames.any { File(d, it).exists() } }) {
+                d.list()?.any { Projects.isSwapName(it) } == true }) {
             say("⚠ an earlier move left a frame under a swap_ name — nothing was moved", warn = true)
             return
         }
 
-        invalidateAim("frames were reordered")
-        noteRenumbered()
-        mutationGeneration++
-        clearMarks()
-
-        for (ext in listOf("jpg", "dng")) {
-            val fa = File(dir, "frame_%04d.%s".format(a + 1, ext))
-            val fb = File(dir, "frame_%04d.%s".format(b + 1, ext))
-            if (!fa.exists() && !fb.exists()) continue
-            val tmp = File(dir, Projects.swapName(a + 1, b + 1, ext))
-            if (fa.exists()) fa.renameTo(tmp)
-            if (fb.exists()) fb.renameTo(fa)
-            if (tmp.exists()) tmp.renameTo(fb)
-        }
-        for (d in listOfNotNull(thumbsDir(), originalsDir())) {
-            val ta = File(d, "frame_%04d.jpg".format(a + 1))
-            val tb = File(d, "frame_%04d.jpg".format(b + 1))
-            val tmp = File(d, Projects.swapName(a + 1, b + 1, "jpg"))
-            if (ta.exists()) ta.renameTo(tmp)
-            if (tb.exists()) tb.renameTo(ta)
-            if (tmp.exists()) tmp.renameTo(tb)
-        }
-        if (a in holds.indices && b in holds.indices) {
-            val h = holds[a]; holds[a] = holds[b]; holds[b] = h
-            FrameData.fit(frameMeta, holds.size)
-            val m = frameMeta[a]; frameMeta[a] = frameMeta[b]; frameMeta[b] = m
-        }
-        saveTimings()
+        // Through the same mechanism as a range edit, which renames only the two
+        // frames that change place. A swap done as three bare renames and then a
+        // saveTimings had a kill window either side of the timing write: pictures
+        // swapped, holds and per-frame data not -- a hold of 12 on the wrong frame.
+        val order = Reorder.swap(fs.size, a, b)
+        FrameData.fit(frameMeta, holds.size)
+        if (!applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()))) return
         reviewIndex = b
         showReviewFrame()
         refreshOnion()
     }
 
     /**
-     * Put back any frame a killed swap left under a swap_ name, where it can be told
-     * where it belongs (see Projects.swapHome). One that cannot is left exactly where
-     * it is; a stranded thumbnail is only a cache and is dropped instead.
+     * Undo what a swap from an older build left when it was killed part way.
      *
-     * @return how many files were put back
+     * Numbered swap files go through Projects.unswap: both frames to the src_ names of
+     * the positions they were shot at, then Reorder.recover puts them back -- the old
+     * order, which is the order the never-rewritten timing.txt describes. The oldest,
+     * unnumbered swap_.jpg is placed by the gap in the numbering as before; that one
+     * cannot tell which way the swap went, so its timing is not guaranteed.
+     *
+     * @return how many files were moved
      */
     private fun recoverSwaps(dir: File): Int {
-        var back = 0
-        val thumbs = File(dir, ".thumbs")
-        for (d in listOf(dir, thumbs, File(dir, ".originals"))) {
-            val stranded = d.listFiles { f: File -> Projects.isSwapName(f.name) } ?: continue
-            for (f in stranded) {
-                if (d == thumbs) { f.delete(); continue }
-                // The old fixed name is placed by the gap in the numbering, which only
-                // means something among the frames themselves: .originals holds a
-                // backup for a few frames, not one for each.
-                if (d != dir && f.name == "swap_.jpg") continue
-                val present = d.list()?.toSet() ?: emptySet()
-                val home = Projects.swapHome(f.name, present) ?: continue
-                if (f.renameTo(File(d, home))) back++
-            }
+        val seq = sequenceFs(dir)
+        val all = (listOf("", ".thumbs", ".originals")).flatMap { d ->
+            seq.list(d).map { if (d.isEmpty()) it else "$d/$it" }
+        }.toSet()
+        if (all.none { Projects.isSwapName(it.substringAfterLast('/')) }) return 0
+        var moved = 0
+        val plan = Projects.unswap(all)
+        if (plan.unresolved) {
+            android.util.Log.e("komadori", "swap remains in ${dir.name} that fit no interrupted swap; left alone")
+        } else if (plan.renames.isNotEmpty() || plan.deletes.isNotEmpty() || plan.last.isNotEmpty()) {
+            for ((from, to) in plan.renames) if (seq.rename(from, to)) moved++
+            for (p in plan.deletes) seq.delete(p)
+            for ((from, to) in plan.last) if (seq.rename(from, to)) moved++
+            Reorder.recover(seq)
         }
-        if (back > 0) android.util.Log.w("komadori", "put back $back files from an interrupted move in ${dir.name}")
-        return back
+        // The oldest name: frames only, by the gap.
+        File(dir, "swap_.jpg").takeIf { it.exists() }?.let { f ->
+            val home = Projects.swapHome(f.name, dir.list()?.toSet() ?: emptySet())
+            if (home != null && f.renameTo(File(dir, home))) moved++
+        }
+        File(dir, ".thumbs/swap_.jpg").delete()
+        if (moved > 0) android.util.Log.w("komadori", "put back $moved files from an interrupted move in ${dir.name}")
+        return moved
     }
 
     /** Every file that belongs to a frame and must move with it. */
@@ -6494,20 +6515,14 @@ class CaptureActivity : Activity() {
         noteRenumbered()
         mutationGeneration++
         clearMarks()
-        shiftUp(dir, at)
         val target = File(dir, "frame_%04d.jpg".format(at + 1))
-        // As the shutter's insert does: nothing is counted until the picture is in,
-        // and a card that could not be placed closes the slot it opened, so the film
-        // is left exactly as it was.
-        if (!placeStaged(staged, target)) {
+        // As the shutter's insert does, through Reorder: a card that could not be put
+        // in leaves the film exactly as it was, and one that could lands with its hold
+        // and its card data in the same order as the pictures.
+        if (insertFrame(dir, staged, null, at, hold, FrameMeta(card = card)) == null) {
             runCatching { staged.delete() }
-            closeGap(dir, at + 1)
             say(getString(R.string.card_not_placed, target.name), true)
         } else {
-            FrameData.fit(frameMeta, holds.size)
-            holds.add(at.coerceIn(0, holds.size), hold)
-            frameMeta.add(at.coerceIn(0, frameMeta.size), FrameMeta(card = card))
-            saveTimings()
             say(getString(R.string.card_added, at))
         }
         frameCount = frames().size
@@ -7643,10 +7658,7 @@ class CaptureActivity : Activity() {
     private fun clipRoot() = File(getExternalFilesDir(null), "clipboard").apply { mkdirs() }
 
     /** The name a range operation's plan is written under, inside the sequence. */
-    private val RANGE_PLAN = ".range-plan"
-
-    /** What the last range edit took out, kept one operation deep. */
-    private fun removedDir() = projectDir?.let { File(it, ".removed").apply { mkdirs() } }
+    private val RANGE_PLAN = Reorder.PLAN
 
     private fun readClip(): Clip.Manifest? {
         val f = File(clipRoot(), "manifest.txt")
@@ -7848,18 +7860,17 @@ class CaptureActivity : Activity() {
         dir: File,
         order: List<Int>,
         newHolds: List<Int>,
-        // Defaulted to this film's own data in the new order, so a caller that only
-        // thinks about holds still moves everything else with its frames.
         newMeta: List<FrameMeta> = FrameData.after(order, frameMeta, emptyList()),
+        // False when the new_ frames are already in place, as for an insert.
+        fromClipboard: Boolean = true,
     ): Boolean {
-        val clipCount = order.count { it < 0 }
+        val clipCount = if (fromClipboard) order.count { it < 0 } else 0
         invalidateAim("frames were reordered")
         noteRenumbered()
         mutationGeneration++
         clearMarks()
-        removedDir()?.listFiles()?.forEach { it.delete() }
 
-        val failed = runCatching {
+        val copyFailed = runCatching {
             val root = clipRoot()
             for (k in 1..clipCount) {
                 for (ext in SIDECARS) {
@@ -7884,49 +7895,24 @@ class CaptureActivity : Activity() {
                     if (o.exists()) o.copyTo(File(od, "new_%04d.jpg".format(k)), overwrite = true)
                 }
             }
-            // Named by POSITION in the sequence, not by the number in the filename.
-            // For a contiguous film those are the same thing; for one carrying a gap
-            // -- which a half-finished earlier operation can leave -- they are not,
-            // and an order is expressed in positions. Walking 1..n by filename would
-            // step straight over the frame past the gap, leaving it under its old
-            // name to survive the sweep as an extra frame in the finished film.
-            val existing = frames()
-            for (i in existing.indices.reversed()) {
-                val stem = existing[i].name.removeSuffix(".jpg")
-                val to = "src_%04d".format(i + 1)
-                for (ext in SIDECARS) {
-                    val f = File(dir, "$stem.$ext")
-                    if (f.exists()) f.renameTo(File(dir, "$to.$ext"))
-                }
-                moveDerived(dir, stem, to)
-            }
-            // ⚠ Staged, and still a throw on failure. By this line every frame has
-            // already been renamed to a src_ name, so the film exists only as the plan
-            // plus those names -- a PARTIAL plan is the one thing that could not be
-            // recovered from, since the recovery would place frames in an order that
-            // was never intended. Throwing hands it to the existing recovery, which is
-            // what a failed writeText did before; what is gone is the half-written one.
-            if (!writeWholeOrNothing(File(dir, RANGE_PLAN)) {
-                    it.writeText(Clip.encodePlan(order, newHolds, newMeta))
-                }) error("could not write the range plan")
-            placeFromPlan(dir, order)
-            // Proved, not assumed. File.renameTo reports failure by returning false
-            // rather than by throwing, so a rename that simply did not happen would
-            // pass straight through this runCatching -- and the very next line would
-            // sweep the frame still sitting under its src_ name into .removed, as
-            // though the film had never contained it. The count is the one thing
-            // that cannot be true while a frame is missing.
-            val landed = frames().size
-            if (landed != order.size) error("placed $landed of ${order.size} frames")
-            sweepRemains(dir)
-            File(dir, RANGE_PLAN).delete()
         }.exceptionOrNull()
 
-        if (failed != null) {
-            android.util.Log.e("komadori", "range edit failed", failed)
-            // Whatever state it reached, the next open knows how to resolve it --
-            // and so does this, right now, rather than leaving it until then.
-            finishInterruptedRange(dir)
+        // The renames, the plan and the timing, in the order that keeps them in step
+        // across a kill at any point; see Reorder for the invariant and the tests.
+        val outcome = if (copyFailed != null)
+            Reorder.Outcome.Failed(copyFailed.toString(), Reorder.recover(sequenceFs(dir)))
+        else Reorder.apply(sequenceFs(dir), order, newHolds, newMeta) { h, m ->
+            holds.clear()
+            holds.addAll(h)
+            frameMeta.clear()
+            frameMeta.addAll(m)
+            saveTimings()
+            !timingWriteFailed
+        }
+
+        if (outcome is Reorder.Outcome.Failed) {
+            android.util.Log.e("komadori", "range edit failed: ${outcome.reason}")
+            noteRecovery(outcome.recovered)
             loadTimings()
             frameCount = frames().size
             showReviewFrame()
@@ -7934,11 +7920,6 @@ class CaptureActivity : Activity() {
             return false
         }
 
-        holds.clear()
-        holds.addAll(newHolds)
-        frameMeta.clear()
-        frameMeta.addAll(newMeta)
-        saveTimings()
         frameCount = frames().size
         reviewIndex = reviewIndex.coerceIn(0, maxOf(0, frameCount - 1))
         clearOnionCache()
@@ -7947,44 +7928,21 @@ class CaptureActivity : Activity() {
         return true
     }
 
-    /** Realise one plan: every final position filled from the name that holds it. */
-    private fun placeFromPlan(dir: File, order: List<Int>) {
-        order.forEachIndexed { idx, s ->
-            val to = "frame_%04d".format(idx + 1)
-            val from = if (s >= 0) "src_%04d".format(s + 1) else "new_%04d".format(-s)
-            for (ext in SIDECARS) {
-                val f = File(dir, "$from.$ext")
-                if (f.exists()) f.renameTo(File(dir, "$to.$ext"))
-            }
-            moveDerived(dir, from, to)
+    /** The sequence directory as the reorder mechanism sees it. */
+    private fun sequenceFs(dir: File) = object : Reorder.Fs {
+        override fun list(sub: String): List<String> =
+            (if (sub.isEmpty()) dir else File(dir, sub)).list()?.toList() ?: emptyList()
+        override fun exists(path: String) = File(dir, path).exists()
+        override fun rename(from: String, to: String): Boolean {
+            val t = File(dir, to)
+            t.parentFile?.mkdirs()
+            return File(dir, from).renameTo(t)
         }
-    }
-
-    /** Everything the order did not name: the frames the edit took out. */
-    private fun sweepRemains(dir: File) {
-        val removed = removedDir()
-        dir.listFiles { f: File -> f.name.startsWith("src_") }?.forEach { f ->
-            val target = removed?.let { File(it, f.name.replaceFirst("src_", "frame_")) }
-            if (target == null || !f.renameTo(target)) f.delete()
-        }
-        dir.listFiles { f: File -> f.name.startsWith("new_") }?.forEach { it.delete() }
-        for (d in listOfNotNull(thumbsDir(), originalsDir())) {
-            d.listFiles { f: File -> f.name.startsWith("src_") || f.name.startsWith("new_") }
-                ?.forEach { it.delete() }
-        }
-    }
-
-    /** Put every frame back under the number it came from. */
-    private fun rollBack(dir: File) {
-        for (d in listOfNotNull(dir, thumbsDir(), originalsDir())) {
-            d.listFiles { f: File -> f.name.startsWith("src_") }?.forEach { f ->
-                f.renameTo(File(d, f.name.replaceFirst("src_", "frame_")))
-            }
-        }
-        dir.listFiles { f: File -> f.name.startsWith("new_") }?.forEach { it.delete() }
-        for (d in listOfNotNull(thumbsDir(), originalsDir())) {
-            d.listFiles { f: File -> f.name.startsWith("new_") }?.forEach { it.delete() }
-        }
+        override fun delete(path: String) { File(dir, path).delete() }
+        override fun writeAtomic(path: String, text: String) =
+            writeWholeOrNothing(File(dir, path)) { it.writeText(text) }
+        override fun read(path: String): String? =
+            File(dir, path).takeIf { it.exists() }?.let { f -> runCatching { f.readText() }.getOrNull() }
     }
 
     /** A sequence whose frames are all under staging names, so it reads as empty. */
@@ -8009,42 +7967,37 @@ class CaptureActivity : Activity() {
      * nothing had been reordered yet, and the src_ numbers are the original
      * positions, so putting them back is exact rather than a guess.
      */
-    private fun finishInterruptedRange(dir: File): String? {
-        val planFile = File(dir, RANGE_PLAN)
-        val leftovers = (dir.listFiles { f: File ->
-            f.name.startsWith("src_") || f.name.startsWith("new_") } ?: emptyArray()).size
-        if (!planFile.exists()) {
-            if (leftovers == 0) return null
-            rollBack(dir)
-            android.util.Log.w("komadori", "rolled back an unstarted range edit in ${dir.name}")
-            return "A range edit was interrupted before it changed anything — nothing was lost"
+    private fun finishInterruptedRange(dir: File): String? = noteRecovery(Reorder.recover(sequenceFs(dir)), dir)
+
+    /**
+     * Say what a recovery did, and hand a finished one's timing to the loadTimings
+     * that follows. The plan stays on disk until that loadTimings has written it --
+     * saveTimings settles it -- so a kill before then finishes it again.
+     */
+    private fun noteRecovery(r: Reorder.Recovery, dir: File? = projectDir): String? {
+        val where = dir?.name ?: "?"
+        return when (r) {
+            Reorder.Recovery.NothingToDo -> null
+            Reorder.Recovery.RolledBack -> {
+                android.util.Log.w("komadori", "rolled back an unstarted edit in $where")
+                "An edit was interrupted before it changed anything — nothing was lost"
+            }
+            Reorder.Recovery.Unreadable -> {
+                android.util.Log.w("komadori", "unreadable edit plan in $where; rolled back")
+                "An edit left an unreadable plan — the sequence was put back as it was"
+            }
+            Reorder.Recovery.Held -> {
+                android.util.Log.e("komadori", "edit recovery could not finish in $where; holding")
+                "⚠ an edit is on hold — it could not be finished, and nothing was discarded"
+            }
+            is Reorder.Recovery.Finished -> {
+                pendingRangeHolds = r.plan.holds
+                pendingRangeMeta = r.plan.meta
+                android.util.Log.w("komadori",
+                    "finished an interrupted edit in $where: ${r.plan.order.size} frames")
+                "Finished an interrupted edit — ${r.plan.order.size} frames, all present"
+            }
         }
-        val plan = runCatching { Clip.decodePlan(planFile.readText()) }.getOrNull()
-        if (plan == null) {
-            rollBack(dir)
-            planFile.delete()
-            android.util.Log.w("komadori", "unreadable range plan in ${dir.name}; rolled back")
-            return "A range edit left an unreadable plan — the sequence was put back as it was"
-        }
-        placeFromPlan(dir, plan.order)
-        // The same proof on the recovery path, and here it matters more: this runs
-        // unattended at launch, on a film whose animator is not watching. If the
-        // plan cannot be carried out -- a staged frame gone, a rename refused --
-        // then everything is left exactly as it is. The staging names and the plan
-        // together still describe the whole film, so holding is recoverable and
-        // sweeping is not.
-        if (frames().size != plan.order.size) {
-            android.util.Log.e("komadori",
-                "range recovery placed ${frames().size} of ${plan.order.size} in ${dir.name}; holding")
-            return "⚠ a range edit is on hold — it could not be finished, and nothing was discarded"
-        }
-        sweepRemains(dir)
-        planFile.delete()
-        pendingRangeHolds = plan.holds
-        pendingRangeMeta = plan.meta
-        android.util.Log.w("komadori",
-            "finished an interrupted range edit in ${dir.name}: ${plan.order.size} frames")
-        return "Finished an interrupted range edit — ${plan.order.size} frames, all present"
     }
 
     /**
@@ -9188,7 +9141,7 @@ class CaptureActivity : Activity() {
         scanningDrift = false
         scanningMovement = false
         clearOnionCache()
-        if (recoverSwaps(dir) > 0) say("Finished an interrupted frame move — nothing was lost")
+        if (recoverSwaps(dir) > 0) say("Put back a frame move that was interrupted — nothing was lost")
         repairInterruptedRenumber(dir)
         finishInterruptedRange(dir)?.let { say(it, warn = true) }
         framesAtStart = Headroom.rebase(framesAtStart, frameCount, frameCountIn(dir))
@@ -9970,8 +9923,7 @@ class CaptureActivity : Activity() {
             // They used to be advanced and saved first, so a frame that could not be
             // placed left timing.txt one hold long for a frame that does not exist --
             // and on an insert, a gap the later appends stepped around. Now a failed
-            // placement leaves the film exactly as it was: the insert's slot is closed
-            // again and nothing was counted.
+            // placement leaves the film exactly as it was, and nothing was counted.
             val index: Int = when (useAim) {
                 // Past the last name on disk as well as past the count, so a gap left
                 // by an interrupted insert cannot put this frame over the film's last.
@@ -9986,12 +9938,15 @@ class CaptureActivity : Activity() {
                     // Left standing they name the frame before the one chosen, and a
                     // range hold then retimes the wrong stretch of the film.
                     clearMarks()
-                    shiftUp(dir, useIndex + 1)
-                    // Same as undoDelete: shiftUp has already carried each thumbnail
-                    // to its new number, and the inserted frame's own slot is empty.
                     useIndex + 2
                 }
             }
+            // An insert renumbers everything after it, so it goes through Reorder like
+            // any other change of order: the frames and their timing land together or
+            // not at all, whatever moment the process dies at.
+            val insertedRaw: Boolean? = if (useAim != Aim.INSERT_AFTER) null else
+                insertFrame(dir, staged, dng, useIndex + 1, 1, FrameMeta.NONE)
+                    ?: error("could not insert frame_%04d.jpg".format(index))
             val file = File(dir, "frame_%04d.jpg".format(index))
             // ⚠ Never clear the slot before the replacement is in it.
             //
@@ -10008,8 +9963,7 @@ class CaptureActivity : Activity() {
             // the old one still is. copyTo(overwrite = true) remains the fallback for
             // a filesystem that refuses the rename, and is now guarded -- a failure
             // reaches the caller's handler, which says so and darkens the shutter.
-            if (!placeStaged(staged, file)) {
-                if (useAim == Aim.INSERT_AFTER) closeGap(dir, index)
+            if (useAim != Aim.INSERT_AFTER && !placeStaged(staged, file)) {
                 error("could not place ${file.name}")
             }
             // The per-frame data moves exactly where the holds do, and only here, so
@@ -10021,13 +9975,9 @@ class CaptureActivity : Activity() {
                 // survives, as its hold does.
                 Aim.REPLACE -> if (useIndex in frameMeta.indices)
                     frameMeta[useIndex] = frameMeta[useIndex].copy(card = null)
-                Aim.INSERT_AFTER -> {
-                    holds.add((useIndex + 1).coerceIn(0, holds.size), 1)
-                    frameMeta.add((useIndex + 1).coerceIn(0, frameMeta.size), FrameMeta.NONE)
-                    frameCount++
-                }
+                Aim.INSERT_AFTER -> {}   // counted and saved by insertFrame
             }
-            saveTimings()
+            if (useAim != Aim.INSERT_AFTER) saveTimings()
             File(dir, ".thumbs/${file.name}").delete()   // stale if this slot was reused
             // A reshoot replaces the photograph, so the exposure backup kept for the
             // old one is no longer the original of anything. Left in place it still
@@ -10062,7 +10012,7 @@ class CaptureActivity : Activity() {
             // Same stem as the JPEG, so a frame and its raw stay obviously paired and
             // ffmpeg's frame_%04d.jpg glob still matches only the JPEGs.
             val rawTarget = File(dir, "frame_%04d.dng".format(index))
-            val rawOk = dng?.let { writeRaw(rawTarget, it) } ?: run {
+            val rawOk = insertedRaw ?: dng?.let { writeRaw(rawTarget, it) } ?: run {
                 rawTarget.delete()  // a replaced frame must not keep the old raw
                 true
             }

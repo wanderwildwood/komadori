@@ -266,37 +266,12 @@ class SequenceStateTest {
     @Test
     fun `a swap name carries both slots`() {
         assertEquals("swap_0004_0005.jpg", Projects.swapName(4, 5, "jpg"))
-        assertEquals("frame_0004.dng",
-            Projects.swapHome("swap_0004_0005.dng", frames(1, 2, 3, 5, ext = "dng")))
     }
 
-    /** Killed after A went out: A's slot is empty, so it goes back and nothing changed. */
+    /** Numbered swap names are undone through Projects.unswap; see ReorderTest. */
     @Test
-    fun `killed after the first rename the frame goes back to its own slot`() {
-        val present = frames(1, 2, 3, 5, 6) + "swap_0004_0005.jpg"
-        assertEquals("frame_0004.jpg", Projects.swapHome("swap_0004_0005.jpg", present))
-    }
-
-    /** Killed after B moved into A: B's slot is empty, so the swap is finished. */
-    @Test
-    fun `killed after the second rename the swap is finished`() {
-        val present = frames(1, 2, 3, 4, 6) + "swap_0004_0005.jpg"
-        assertEquals("frame_0005.jpg", Projects.swapHome("swap_0004_0005.jpg", present))
-    }
-
-    /** Moving earlier: A is the later frame. */
-    @Test
-    fun `a move earlier recovers the same way`() {
-        assertEquals("frame_0005.jpg",
-            Projects.swapHome("swap_0005_0004.jpg", frames(1, 2, 3, 4, 6)))
-        assertEquals("frame_0004.jpg",
-            Projects.swapHome("swap_0005_0004.jpg", frames(1, 2, 3, 5, 6)))
-    }
-
-    /** Both slots full: renaming anywhere would replace a frame, so it stays put. */
-    @Test
-    fun `a stranded frame with no empty slot is never renamed over anything`() {
-        assertEquals(null, Projects.swapHome("swap_0004_0005.jpg", frames(1, 2, 3, 4, 5, 6)))
+    fun `a numbered swap name is not placed by the gap`() {
+        assertEquals(null, Projects.swapHome("swap_0004_0005.jpg", frames(1, 2, 3, 5, 6)))
     }
 
     @Test

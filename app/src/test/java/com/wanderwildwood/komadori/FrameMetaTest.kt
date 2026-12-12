@@ -160,8 +160,11 @@ class FrameMetaTest {
 
     @Test
     fun `a swap killed after its first rename goes home, so the data never moved`() {
-        val present = setOf("frame_0001.jpg", "frame_0003.jpg")
-        assertEquals("frame_0002.jpg", Projects.swapHome(Projects.swapName(2, 3, "jpg"), present))
+        val present = setOf("frame_0001.jpg", "frame_0003.jpg", Projects.swapName(2, 3, "jpg"))
+        // Both frames out to the src_ names of the places they were shot at; the
+        // recovery that follows puts them back there, under the data that is theirs.
+        assertEquals(listOf("frame_0003.jpg" to "src_0003.jpg", "swap_0002_0003.jpg" to "src_0002.jpg"),
+            Projects.unswap(present).last)
     }
 
     // ------------------------------------------------ the plan and the clipboard

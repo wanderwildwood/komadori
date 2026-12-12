@@ -83,41 +83,102 @@ object Projects {
     fun undoSlot(at: Int, count: Int): Int = at.coerceIn(0, maxOf(0, count))
 
     /**
-     * The name a frame waits under while it swaps places with a neighbour.
-     *
-     * Both numbers are in it. A swap of A and B is three renames -- A out to this
-     * name, B into A, this name into B -- and a process killed between them leaves a
-     * frame under it that frames() cannot see. With only one fixed name ("swap_")
-     * nothing could say where it belonged, and the next swap renamed straight over
-     * it: a photograph gone for good.
+     * The name a frame waited under while it swapped places with a neighbour, in the
+     * builds that swapped by three bare renames (A out to this name, B into A, this
+     * into B) -- jpg, then dng, then thumbnail, then exposure backup -- and saved the
+     * timing after. Moves no longer do; see Reorder. This is here to undo what such a
+     * build left behind when it was killed mid-swap.
      */
     fun swapName(from: Int, to: Int, ext: String) = "swap_%04d_%04d.%s".format(from, to, ext)
 
     private val SWAP_RE = Regex("""^swap_(\d+)_(\d+)\.(\w+)$""")
 
+    /** What to do with the remains of interrupted swaps; see [unswap]. */
+    data class Unswap(
+        val renames: List<Pair<String, String>>,
+        val deletes: List<String>,
+        /**
+         * Done after [renames] and [deletes], and in this order: the swap file's own
+         * kind, whose swap file is the only sign left that the rest needs doing.
+         */
+        val last: List<Pair<String, String>>,
+        /** A state no interrupted swap could have left: touch nothing. */
+        val unresolved: Boolean,
+    )
+
     /**
-     * Where a stranded swap file goes back, or null to leave it where it is.
+     * Turn an interrupted swap into a reorder that never got as far as its plan.
      *
-     * Killed after the first rename, the swap file's own slot is empty: it goes back
-     * there and nothing has changed. Killed after the second, its own slot holds the
-     * neighbour and the neighbour's slot is empty: it goes there and the swap is
-     * finished. With both slots full there is no empty home and guessing would rename
-     * over a frame, so it is left alone -- and moveFrame refuses while it is there.
+     * A swap file is proof the swap's renames did not finish, so its timing.txt was
+     * never rewritten: the timing is the OLD order. Finishing the swap on disk -- as
+     * this did -- put the pictures in the new order under the old holds and per-frame
+     * data. The only side that agrees with the timing is the old one, so every file
+     * of both frames goes to the src_ name of the position it was SHOT at, and
+     * [Reorder.recover], finding src_ names and no plan, puts them all back.
      *
-     * @param present every file name in the same directory
+     * Which physical file holds which frame follows from where the swap stopped. The
+     * kinds were swapped one after another, so the kind holding the swap file was in
+     * progress, those before it were swapped (A's slot holds B's file) and those after
+     * it were not. The swap file stays until last -- after the other kinds and after
+     * the thumbnails are dropped -- so a kill part way through this leaves it to say
+     * the same again; a kind already sent to src_ names says itself which file is
+     * which. Thumbnails are a cache and are dropped.
+     *
+     * Paths are relative to the sequence: "frame_0004.jpg", ".originals/frame_0004.jpg".
      */
-    fun swapHome(stranded: String, present: Set<String>): String? {
-        if (stranded == "swap_.jpg") return legacySwapHome(present)
-        val m = SWAP_RE.matchEntire(stranded) ?: return null
-        val (a, b, ext) = m.destructured
-        val mine = "frame_%04d.%s".format(a.toInt(), ext)
-        val theirs = "frame_%04d.%s".format(b.toInt(), ext)
-        return when {
-            mine !in present -> mine
-            theirs !in present -> theirs
-            else -> null
+    fun unswap(files: Set<String>): Unswap {
+        val kinds = listOf("" to "jpg", "" to "dng", ".thumbs" to "jpg", ".originals" to "jpg")
+        fun path(d: String, n: String) = if (d.isEmpty()) n else "$d/$n"
+        val pairs = files.mapNotNull { p ->
+            SWAP_RE.matchEntire(p.substringAfterLast('/'))?.destructured?.let { (a, b, _) -> a.toInt() to b.toInt() }
+        }.toSet()
+        val renames = mutableListOf<Pair<String, String>>()
+        val deletes = mutableListOf<String>()
+        val last = mutableListOf<Pair<String, String>>()
+        for ((a, b) in pairs) {
+            val swapAt = kinds.indices.filter { k ->
+                val (d, ext) = kinds[k]; path(d, swapName(a, b, ext)) in files
+            }
+            if (swapAt.size != 1) return Unswap(emptyList(), emptyList(), emptyList(), unresolved = true)
+            val beacon = swapAt[0]
+            for ((k, kind) in kinds.withIndex()) {
+                val (d, ext) = kind
+                val fa = path(d, "frame_%04d.$ext".format(a))
+                val fb = path(d, "frame_%04d.$ext".format(b))
+                val sa = path(d, "src_%04d.$ext".format(a))
+                val sb = path(d, "src_%04d.$ext".format(b))
+                val sw = path(d, swapName(a, b, ext))
+                if (d == ".thumbs") {
+                    deletes += listOf(fa, fb, sw).filter { it in files }
+                    continue
+                }
+                val out = when {
+                    k == beacon -> {
+                        // The swap file is A's; whichever slot is filled holds B's.
+                        val bs = listOf(fa, fb).filter { it in files }
+                        if (bs.size > 1) return Unswap(emptyList(), emptyList(), emptyList(), unresolved = true)
+                        bs.map { it to sb } + (sw to sa)
+                    }
+                    sa in files || sb in files -> {
+                        // Part way through being sent to src_: what is left is the other.
+                        val missing = if (sa in files) sb else sa
+                        listOf(fa, fb).filter { it in files }.take(1).map { it to missing }
+                    }
+                    k < beacon -> listOf(fb to sa, fa to sb).filter { it.first in files }
+                    else -> listOf(fa to sa, fb to sb).filter { it.first in files }
+                }
+                if (k == beacon) last += out else renames += out
+            }
         }
+        return Unswap(renames, deletes, last, unresolved = false)
     }
+
+    /**
+     * Where a stranded file under the OLDEST swap name goes, or null to leave it.
+     * Only that name: the numbered ones go through [unswap].
+     */
+    fun swapHome(stranded: String, present: Set<String>): String? =
+        if (stranded == "swap_.jpg") legacySwapHome(present) else null
 
     /**
      * The same answer for the old fixed name, which carries no numbers, so the
