@@ -1,6 +1,7 @@
 [versions]
-# Versions mirror Chess+ rather than the newest available, so this app builds
-# against the same Compose/MMD combination that is known to work on the Kompakt.
+aboutlibraries = "15.3.0"
+# Versions mirror the shop's other Compose apps, so the About screens build against the
+# same Compose/MMD combination that is known to work on the Kompakt.
 agp = "8.13.1"
 kotlin = "2.2.21"
 mmd = "1.0.2"
@@ -33,3 +34,5 @@ junit = { module = "junit:junit", version.ref = "junit" }
 android-application = { id = "com.android.application", version.ref = "agp" }
 kotlin-android = { id = "org.jetbrains.kotlin.android", version.ref = "kotlin" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+# Builds the Licenses list from the dependency graph (res/raw/aboutlibraries.json).
+aboutlibraries-android = { id = "com.mikepenz.aboutlibraries.plugin.android", version.ref = "aboutlibraries" }
