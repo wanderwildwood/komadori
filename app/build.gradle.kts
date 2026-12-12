@@ -30,9 +30,11 @@ android {
         versionName = "0.26.31"
 
         ndk {
-            // The Kompakt is arm64. The emulator a debug build is tried on is added below, so a
-            // release carries one copy of any native code a library packs, not four.
-            abiFilters += "arm64-v8a"
+            // Stop Motion is for phones in general, not only the Kompakt, so a release carries
+            // 64-bit and 32-bit ARM. The only native code in it is the small graphics library
+            // Compose brings, so the second processor costs little. x86 and x86_64 are left out
+            // (the emulator's x86_64 is added to debug below).
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a")
         }
     }
 
@@ -60,8 +62,18 @@ android {
             realSigningConfig?.let { signingConfig = it }
         }
         getByName("release") {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
             realSigningConfig?.let { signingConfig = it }
+            // AGP stamps the git revision into META-INF; the build box has no .git and a CI
+            // runner does, so the same version would differ between the two. Off.
+            vcsInfo {
+                include = false
+            }
         }
     }
 
