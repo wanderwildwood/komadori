@@ -6385,9 +6385,9 @@ class CaptureActivity : Activity() {
             runOnUiThread {
                 busy = false
                 when (r) {
-                    is SoundImport.Result.Done -> say(getString(
+                    is SoundImport.Result.Done -> dopePage?.reload().also { say(getString(
                         if (r.converted) R.string.sound_added_converted else R.string.sound_added,
-                        String.format(Locale.US, "%.1f", r.peaks.durationUs / 1e6)))
+                        String.format(Locale.US, "%.1f", r.peaks.durationUs / 1e6))) }
                     is SoundImport.Result.Cancelled -> say(getString(R.string.sound_cancelled))
                     is SoundImport.Result.Failed -> say(getString(R.string.sound_failed, r.why), true)
                 }
@@ -8077,6 +8077,7 @@ class CaptureActivity : Activity() {
             Act("Check drift across the sequence") { reportDrift() },
             Act(getString(R.string.flicker_menu)) { reportFlicker() },
             Act("Check for camera movement") { reportMovement() },
+            Act(getString(R.string.menu_dope)) { openDope() },
             Act("Export") { writeExportList() },
             Act(getString(R.string.menu_export_mp4)) { startMp4Export() },
             Act(getString(if (metaAt(reviewIndex).card != null) R.string.menu_card_edit
@@ -8838,7 +8839,36 @@ class CaptureActivity : Activity() {
         page.show()
     }
 
+    private var dopePage: DopePage? = null
+
+    private fun openDope() {
+        playing = false
+        if (dopePage?.isOpen == true) return
+        val page = DopePage(object : DopeHost {
+            override val activity: Activity get() = this@CaptureActivity
+            override fun snapshot(): DopeFilm? {
+                val dir = projectDir ?: return null
+                val fs = frames()
+                FrameData.fit(frameMeta, holds.size)
+                return DopeFilm(dir, baseFps, fs.indices.map { holdAt(it) },
+                    fs.indices.map { metaAt(it).label }, fs, reviewIndex, thumbsDir())
+            }
+            override fun thumb(frame: File, dir: File?) = thumbFor(frame, dir)
+            override fun setLabel(index: Int, label: String): Boolean {
+                if (blockedByWork("label it") || index !in holds.indices) return false
+                FrameData.fit(frameMeta, holds.size)
+                frameMeta[index] = frameMeta[index].copy(label = label)
+                saveTimings()
+                return true
+            }
+            override fun pickSound() = this@CaptureActivity.pickSound()
+        }) { dopePage = null }
+        dopePage = page
+        page.show()
+    }
+
     override fun onBackPressed() {
+        if (dopePage?.close() == true) return
         if (filmsPage?.close() == true) return
         if (settingsPage?.close() == true) return
         super.onBackPressed()
@@ -9643,7 +9673,9 @@ class CaptureActivity : Activity() {
             Aim.INSERT_AFTER -> " · inserting after ${aimIndex + 1}"
             Aim.APPEND -> ""
         }
-        return "${lens.label} · $lockPart$raw$fused$test$focus$pull$aimed$wrongSize$timingLost"
+        val planned = if (aim == Aim.APPEND) projectDir?.let { DopePlan.labelAt(it, frameCount) }
+            ?.let { " · " + getString(R.string.dope_next, frameCount + 1, it) } ?: "" else ""
+        return "${lens.label} · $lockPart$raw$fused$test$focus$pull$aimed$planned$wrongSize$timingLost"
     }
 
     /**
@@ -9970,7 +10002,7 @@ class CaptureActivity : Activity() {
             // a placement that failed above has nothing of its own to undo.
             FrameData.fit(frameMeta, holds.size)
             when (useAim) {
-                Aim.APPEND -> { frameCount++; holds.add(1); frameMeta.add(FrameMeta.NONE) }
+                Aim.APPEND -> { frameCount++; holds.add(1); frameMeta.add(DopePlan.takeFor(dir, holds.size - 1)) }
                 // A reshot card is a photograph now; anything else about the frame
                 // survives, as its hold does.
                 Aim.REPLACE -> if (useIndex in frameMeta.indices)

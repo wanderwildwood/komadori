@@ -1,0 +1,199 @@
+package com.wanderwildwood.komadori
+
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.view.GestureDetector
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
+import android.view.View
+import kotlin.math.max
+
+/**
+ * The dope sheet's time axis: four lanes drawn on one scrolling axis, only for the
+ * span on screen. Top to bottom: the waveform, the frame ruler, the frame cells (a
+ * cell as wide as its hold; dashed for frames not shot yet) and the label lane.
+ *
+ * Drag pans, a drag that starts in the ruler moves the playhead, a tap moves the
+ * playhead, a pinch zooms. Everything it draws comes from DopeLogic.
+ */
+class DopeTimelineView(context: Context) : View(context) {
+
+    var grid: DopeGrid = DopeGrid(emptyList(), 24, 0)
+        set(v) { field = v; invalidate() }
+    var peaks: Peaks? = null
+        set(v) { field = v; invalidate() }
+    /** The label of frame [i], shot or planned; empty for none. */
+    var labelOf: (Int) -> String = { "" }
+    var playheadUs = 0L
+        private set
+    var framesOnScreen = 48f
+        private set
+    private var scrollUs = 0L
+
+    var onSeek: (Long) -> Unit = {}
+    var onZoom: (Float) -> Unit = {}
+
+    private val d = resources.displayMetrics.density
+    private fun dp(v: Float) = v * d
+    private val amber = Color.rgb(255, 200, 80)
+    private val grey = Color.rgb(150, 150, 150)
+    private val dim = Color.rgb(70, 70, 70)
+
+    private val wave = Paint().apply { color = Color.WHITE; strokeWidth = 1f }
+    private val line = Paint().apply { color = grey; strokeWidth = 1f }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = dp(11f) }
+    private val head = Paint().apply { color = amber; strokeWidth = dp(2f) }
+    private val fill = Paint().apply { color = Color.rgb(34, 34, 34) }
+    private val outline = Paint().apply { color = grey; style = Paint.Style.STROKE; strokeWidth = 1f }
+    private val ghost = Paint().apply {
+        color = dim; style = Paint.Style.STROKE; strokeWidth = 1f
+        pathEffect = android.graphics.DashPathEffect(floatArrayOf(dp(3f), dp(3f)), 0f)
+    }
+
+    private val waveH get() = dp(86f)
+    private val rulerH get() = dp(28f)
+    private val cellsH get() = dp(40f)
+    private val labelsH get() = dp(30f)
+    private val rulerTop get() = waveH
+    private val cellsTop get() = waveH + rulerH
+    private val labelsTop get() = cellsTop + cellsH
+
+    private fun pxPerSec() = DopeLogic.pxPerSec(framesOnScreen, width.toFloat().coerceAtLeast(1f), grid.fps)
+    private fun viewUs() = (width * 1_000_000.0 / pxPerSec()).toLong()
+
+    override fun onMeasure(w: Int, h: Int) {
+        setMeasuredDimension(
+            resolveSize(suggestedMinimumWidth, w),
+            resolveSize((waveH + rulerH + cellsH + labelsH).toInt(), h))
+    }
+
+    fun setZoom(frames: Float) {
+        framesOnScreen = DopeLogic.clampFrames(frames)
+        scrollUs = DopeLogic.clampScroll(scrollUs, grid.totalUs, viewUs())
+        invalidate()
+    }
+
+    fun setPlayhead(us: Long, follow: Boolean) {
+        playheadUs = us.coerceIn(0L, max(0L, grid.totalUs - 1))
+        if (follow) reveal()
+        invalidate()
+    }
+
+    /** Scrolls only when the playhead has left the middle of the screen. */
+    private fun reveal() {
+        val x = DopeLogic.xOf(playheadUs, scrollUs, pxPerSec())
+        if (x < width * 0.1f || x > width * 0.9f) {
+            val want = playheadUs - (width * 0.2f * 1_000_000.0 / pxPerSec()).toLong()
+            scrollUs = DopeLogic.clampScroll(want, grid.totalUs, viewUs())
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
+        scrollUs = DopeLogic.clampScroll(scrollUs, grid.totalUs, viewUs())
+    }
+
+    override fun onDraw(c: Canvas) {
+        val w = width
+        val pps = pxPerSec()
+        val from = scrollUs
+        val to = scrollUs + viewUs()
+        c.drawColor(Color.BLACK)
+
+        // Waveform, one line per pixel column, mirrored about the lane's middle.
+        peaks?.let { p ->
+            val cols = DopeLogic.columns(p, from, w, pps)
+            val mid = waveH / 2
+            for (x in cols.indices) {
+                val h = cols[x] / 255f * (waveH / 2 - dp(2f))
+                if (cols[x] > 0) c.drawLine(x.toFloat(), mid - h, x.toFloat(), mid + h + 1f, wave)
+            }
+        }
+
+        // Ruler.
+        c.drawLine(0f, rulerTop, w.toFloat(), rulerTop, line)
+        for (t in DopeLogic.ticks(from, to, grid.fps, pps)) {
+            val x = DopeLogic.xOf(t.us, from, pps)
+            val len = if (t.major) rulerH * 0.7f else if (t.label != null) rulerH * 0.5f else rulerH * 0.25f
+            c.drawLine(x, rulerTop, x, rulerTop + len, line)
+            t.label?.let { c.drawText(it, x + dp(2f), rulerTop + rulerH - dp(4f), text) }
+        }
+
+        // Cells and labels.
+        for (cell in DopeLogic.cells(grid, from, to)) {
+            val x0 = DopeLogic.xOf(cell.startUs, from, pps)
+            val x1 = DopeLogic.xOf(cell.endUs, from, pps)
+            val top = cellsTop + dp(2f)
+            val bottom = cellsTop + cellsH - dp(2f)
+            if (cell.shot) {
+                c.drawRect(x0, top, x1, bottom, fill)
+                c.drawRect(x0, top, x1, bottom, outline)
+            } else {
+                c.drawRect(x0, top, x1, bottom, ghost)
+            }
+            val num = (cell.index + 1).toString()
+            val room = x1 - x0 - dp(4f)
+            if (room >= text.measureText(num)) {
+                text.color = if (cell.shot) Color.WHITE else grey
+                c.drawText(num, x0 + dp(3f), cellsTop + cellsH / 2 + dp(4f), text)
+            }
+            val label = labelOf(cell.index)
+            if (label.isNotEmpty()) {
+                text.color = if (cell.shot) amber else grey
+                c.save()
+                c.clipRect(x0, labelsTop, max(x1, x0 + dp(10f)), labelsTop + labelsH)
+                c.drawText(label, x0 + dp(3f), labelsTop + labelsH / 2 + dp(4f), text)
+                c.restore()
+            }
+        }
+        text.color = Color.WHITE
+
+        val hx = DopeLogic.xOf(playheadUs, from, pps)
+        c.drawLine(hx, 0f, hx, height.toFloat(), head)
+    }
+
+    // --------------------------------------------------------------- touch
+
+    private var scrubbing = false
+
+    private val scale = ScaleGestureDetector(context, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+        override fun onScale(d: ScaleGestureDetector): Boolean {
+            val old = pxPerSec()
+            framesOnScreen = DopeLogic.clampFrames(framesOnScreen / d.scaleFactor)
+            scrollUs = DopeLogic.clampScroll(
+                DopeLogic.scrollAfterZoom(d.focusX, scrollUs, old, pxPerSec()), grid.totalUs, viewUs())
+            onZoom(framesOnScreen)
+            invalidate()
+            return true
+        }
+    })
+
+    private val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+        override fun onDown(e: MotionEvent): Boolean {
+            scrubbing = e.y in rulerTop..cellsTop
+            return true
+        }
+        override fun onSingleTapUp(e: MotionEvent): Boolean { seekTo(e.x); return true }
+        override fun onScroll(e1: MotionEvent?, e2: MotionEvent, dx: Float, dy: Float): Boolean {
+            if (scale.isInProgress) return true
+            if (scrubbing) { seekTo(e2.x); return true }
+            scrollUs = DopeLogic.clampScroll(
+                scrollUs + (dx * 1_000_000.0 / pxPerSec()).toLong(), grid.totalUs, viewUs())
+            invalidate()
+            return true
+        }
+    })
+
+    private fun seekTo(x: Float) {
+        val us = DopeLogic.usAt(x, scrollUs, pxPerSec()).coerceIn(0L, max(0L, grid.totalUs - 1))
+        onSeek(us)
+    }
+
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        parent?.requestDisallowInterceptTouchEvent(true)
+        scale.onTouchEvent(e)
+        gestures.onTouchEvent(e)
+        return true
+    }
+}
