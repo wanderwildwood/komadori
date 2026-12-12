@@ -3,8 +3,8 @@
 What to borrow from surveyed projects, what to only read, and what not to look at again.
 Written 2026-08-31 against komadori at 1,294 lines across four files.
 
-Standing position: the app ships to two phones and is not distributed, so GPL obligations
-never trigger. Everything recommended below is nonetheless compatible with a future
+Standing position (as of this plan, before the public release): the app was not yet
+distributed, so GPL obligations never triggered. Everything recommended below is nonetheless compatible with a future
 GPL-3.0-only public release. See "Licence note".
 
 ---
@@ -15,7 +15,7 @@ GPL-3.0-only public release. See "Licence note".
 > `SCALER_STREAM_CONFIGURATION_MAP_MAXIMUM_RESOLUTION` is null on every one of them
 > even when queried without the capability gate. There is no max-res mode to enter.
 > 4096x3072 is genuinely the ceiling, `largestJpeg()` was already returning it, and
-> no footage shot so far is half-res. Measured on the phone.
+> no footage shot so far is half-res. Measured on the Xiaomi 17 Ultra.
 
 ## 1. Borrow
 

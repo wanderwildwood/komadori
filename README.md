@@ -1,19 +1,28 @@
 # 駒撮り komadori — Stop Motion
 
-A stop-motion capture app for the Xiaomi 17 Ultra, built because Stop Motion Studio
-can only reach one of the phone's four lenses.
+A stop-motion capture app for Android phones, built because Stop Motion Studio
+reaches only some of a phone's lenses and this one reaches all of them.
 
 `com.wanderwildwood.komadori` · release-signed from its first install · Android 12+
 (API 31), developed against Android 16 / API 36.
 
+**Tested on:** Xiaomi 17 Ultra (where it began, and the phone it is most tested on),
+Pixel 4a, Mudita Kompakt.
+
 ## Why it exists
 
-The Leitzphone has three rear lenses — 14mm ultrawide (focuses to 5cm), 23mm main on
-a 1"-type sensor, and a 75mm tele. `getCameraIdList()` advertises only two camera ids,
-so an app that trusts that list finds one rear lens and concludes the rest are
-unreachable. They are not: ids 2, 3 and 4 open perfectly well and capture at full
-resolution, with manual sensor control and raw on every one. That was measured on the
-phone, not taken from a spec sheet.
+Many phones list only some of their rear lenses. `getCameraIdList()` advertises a
+logical camera, or a couple of ids, and an app that trusts that list finds one rear lens
+and concludes the rest are unreachable. Komadori also probes ids the list leaves out and
+the physical lenses behind each logical camera. A lens that will not open on its own is
+reached through its logical camera, as a stream of that camera, so every lens the phone
+exposes appears in the picker.
+
+On the Xiaomi 17 Ultra (14mm ultrawide, 23mm main on a 1"-type sensor, 75mm tele) the
+list names two ids and the other three lenses are unlisted. Ids 2, 3 and 4 open
+perfectly well and capture at full resolution, with manual sensor control and raw on
+every one. That was measured on the phone, not taken from a spec sheet. The rest of the
+measurements below come from that phone too.
 
 ## The shooting screen
 
@@ -28,9 +37,9 @@ thumb. Everything else is one tap away in Settings.
   actually applied, then drive every later frame from those literal values with
   `CONTROL_MODE_OFF`. Asking for manual cold gives a guess; this gives the exposure
   the scene wanted
-  Thirteen things are held, each checked against what the lens admits first: exposure,
-  ISO, focus, white-balance gains, the color transform, six processing stages,
-  tonemap, black level, post-raw sensitivity boost and antibanding. Optical and
+  Exposure, ISO, focus, white-balance gains, the color transform, the processing
+  stages, tonemap, black level, post-raw sensitivity boost and antibanding are held,
+  each checked against what the lens admits first. Optical and
   electronic stabilization are off in *every* request, locked or not — stabilization
   exists to hide a moving camera and this one is clamped down deliberately, though see
   below for what that is actually worth. Unlocking keeps the previous values so the
@@ -39,8 +48,8 @@ thumb. Everything else is one tap away in Settings.
 - **Shooting resolution**, set on the film rather than on the app and refused once a
   sequence has frames in it, because a film of two sizes exports distorted with no
   warning. Only sizes every lens can shoot are offered, so the lens can still be
-  changed mid-film — which matters more than it sounds: 4080x3064 is the largest size
-  all three share, and one step down from maximum the tele's sixteen-pixel narrowness
+  changed mid-film — which matters more than it sounds: on the Xiaomi 17 Ultra,
+  4080x3064 is the largest size all three lenses share, and one step down from maximum the tele's sixteen-pixel narrowness
   cannot arise at all. Raw gets no choice; the sensor offers exactly one RAW size per
   lens, so a DNG stays full resolution whatever the JPEG is set to
 - **Self-timer** of 3, 5 or 10 seconds before a frame you press for — for getting a
@@ -135,8 +144,8 @@ in `timing.txt` — and every path that renumbers has to move all five. That is 
 data-loss bugs have all been.
 
 The exposure lock is written into `timing.txt` too, because it belongs to the film
-rather than to the app: every frame already taken was shot under it. All fifteen pinned
-stages go in, along with the lens it was harvested on, and it is re-pinned and announced
+rather than to the app: every frame already taken was shot under it. Every pinned
+stage goes in, along with the lens it was harvested on, and it is re-pinned and announced
 when the sequence is next opened. Without that, Android killing the app in the
 background brought it back reading "not locked" with nothing to say it ever had been —
 and the following frames would not have matched the ones before them.
@@ -211,7 +220,7 @@ The arithmetic that matters is pulled out into pure functions and tested off the
 interval scheduling, project directory naming, subject tracking, focus-pull
 interpolation, the level, frame registration, increment spacing, the export concat list
 and its frame-size checks, brightness drift, thumbnail staleness and the exposure-lock
-record. A hundred and twenty tests.
+record. Over two hundred unit tests.
 
     ./gradlew testDebugUnitTest
 
@@ -222,9 +231,9 @@ any `println` output, since test stdout does not reach the console.
 Input injection is refused on this phone, so no gesture, lifecycle or threading path can
 be exercised from a workstation directly. A debug-only hook fires the shutter from an
 intent instead, and on top of it runs a hash-verified pass over every path that renumbers
-or rewrites a frame — 106 checks, including racing a delete against a running background
-match, and duplicating and deleting a whole sequence. A second hook asserts what the
-screen says against what the app holds, 32 checks.
+or rewrites a frame, including racing a delete against a running background match, and
+duplicating and deleting a whole sequence. A second hook asserts what the screen says
+against what the app holds.
 
 Both harnesses count the checks they make and assert the total, because a step that
 quietly stops running reports nothing and the verdict still reads ALL PASSED. That has
@@ -235,21 +244,19 @@ believed.
 
 See `docs/KNOWN-ISSUES.md`; run it after anything that touches frame files.
 
-The debug hooks are the other side of that. There are eighteen of them now and every
-one fires the app at real work — shooting frames, opening panels, switching films,
+The debug hooks are the other side of that. Every one of them fires the app at real work — shooting frames, opening panels, switching films,
 running the harnesses — all behind a single `if (!BuildConfig.DEBUG) return`, which
 reads as airtight, and this app's history is guards that read as airtight and were
-not. A separate check fires all eighteen at the installed release build
+not. A separate check fires every hook at the installed release build
 and asks the phone whether anything happened: a sequence appearing or changing length,
 a harness log line, a dialog on screen, a crash. It refuses to run against a debug
 build, because a debug build passing would prove nothing.
 
-`--control` is what makes that mean anything, and it earned its keep immediately.
-"ALL HOOKS INERT" is the same output a broken detector produces, so `--control` points
-the identical checks at a debug build and expects every hook to be *caught*. The first
-run of it found that `--ez lock true` was invisible to all four checks — so calling it
-inert in a release run had been checking nothing at all. It logs what it did now, like
-the other seventeen, and the control reports 18 of 18.
+A control run is what makes that mean anything. "ALL HOOKS INERT" is the same output a
+broken detector produces, so the control points the identical checks at a debug build and
+expects every hook to be *caught*. Its first run found that `--ez lock true` was
+invisible to all four checks, so calling it inert in a release run had been checking
+nothing at all. It logs what it did now, like the others.
 
 ## Building
 
@@ -258,8 +265,9 @@ the other seventeen, and the control reports 18 of 18.
 Signing keys live in `signing/`, which is gitignored. A build without them comes out
 unsigned rather than silently debug-signed.
 
-HyperOS refuses `adb install` for a new package without a SIM; install once by tapping
-the APK on the device, after which `adb install -r` updates are silent.
+Some phones (HyperOS, for one) refuse `adb install` for a new package without a SIM;
+install once by tapping the APK on the device, after which `adb install -r` updates are
+silent.
 
 Borrowed code and its obligations are recorded in `docs/ATTRIBUTION.md`.
 What is known to be wrong and not yet fixed is in `docs/KNOWN-ISSUES.md`.
@@ -267,8 +275,8 @@ What is known to be wrong and not yet fixed is in `docs/KNOWN-ISSUES.md`.
 ## Getting it, and keeping it
 
 Download <https://github.com/wanderwildwood/komadori/releases/latest/download/komadori.apk> and
-sideload it. HyperOS may refuse a first install from adb without a SIM; tapping the APK on the
-phone always works. That address always points at the newest release, and every release publishes a
+sideload it. Some phones (HyperOS) may refuse a first install from adb without a SIM; tapping the
+APK on the phone works. That address always points at the newest release, and every release publishes a
 `.sha256` beside the APK if you would rather check than trust.
 
 For updates without doing this by hand, add this repository to

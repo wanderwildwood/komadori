@@ -11,11 +11,11 @@ the kind of confident wrong answer it was written to replace.
 ## Closed by measurement — do not re-litigate
 
 - **The focus ring cannot be used.** It is power-gated to MiuiCamera specifically,
-  not to "a camera being open". Seven tests on the phone, all avenues ruled out.
+  not to "a camera being open". Seven tests on the Xiaomi 17 Ultra, all avenues ruled out.
 - **Full sensor resolution is not available to a third-party app.** No rear lens
   declares `ULTRA_HIGH_RESOLUTION_SENSOR` and the maximum-resolution stream map is
   null on all three. 4096x3072 is the real ceiling, comfortably above 4K.
-- **Turning optical stabilisation off does not measurably steady the rig.** Ten
+- **Turning optical stabilization off does not measurably steady the rig.** Ten
   frames on, ten off, same tripod and scene: 0.556px against 0.540px of
   frame-to-frame movement, permutation p = 0.95. It is left off because it is the
   right setting for a clamped camera and costs nothing, not because it helps. That
@@ -63,7 +63,7 @@ decided, and the only warning would be the drift figure after the fact.
 
 The lock is now written into the sequence's `timing.txt`, because it belongs to the
 film rather than to the app. All fifteen pinned stages go — exposure, ISO, focus,
-the four white-balance gains, the nine-element colour transform, the post-raw boost
+the four white-balance gains, the nine-element color transform, the post-raw boost
 and the antibanding band — along with **the physical lens it was harvested on**,
 because a `Locked` carries a focus distance and restoring one lens's onto another is
 a bug this code has already had. It is re-pinned on **every** open that comes back unlocked, not once at launch, and
@@ -123,7 +123,7 @@ by review alone and is the wrong gate to wait for.
 
 What has changed since round 12 is the response. A recurring failure mode is now
 made **executable** rather than reviewed: each fix lands with a check that fails
-against the old behaviour, verified by reintroducing the bug on purpose. That has
+against the old behavior, verified by reintroducing the bug on purpose. That has
 already paid for itself twice. The check counting in these harnesses caught a step
 that had silently stopped running; and the contention step's assertion that an
 aimed shutter is refused failed on its first run, which is how it was discovered
@@ -168,7 +168,7 @@ It shoots into a *fresh* sequence, so it can never write into real footage. Extr
 
 - `--ei gap <ms>` — how fast to hammer the shutter. At `120` most presses are
   dropped by the in-flight guard, which is how that guard gets tested.
-- `--ez ois true` — shoot with optical stabilisation on, for the A/B.
+- `--ez ois true` — shoot with optical stabilization on, for the A/B.
 - `--ez lock true` — lock the exposure a few seconds after launch. Added to test what
   a lock does across a kill and relaunch, which is not otherwise reachable from a
   workstation. Unlike the harness extras below it runs on its own, needs no
@@ -184,7 +184,7 @@ It shoots into a *fresh* sequence, so it can never write into real footage. Extr
   implies, compared by MD5 rather than by eye. It finishes by racing a delete and
   a reshoot against a running background match, both of which must be refused.
 
-  116 checks, and the harness asserts that number: a step that quietly stops running
+  The harness counts its checks and asserts the total: a step that quietly stops running
   reports nothing at all, so the verdict would still read ALL PASSED with the checks
   it should have made simply absent. That is not hypothetical -- it happened, and the
   count is what caught it. Every data-loss bug this app has had was in these paths and
@@ -210,8 +210,8 @@ It shoots into a *fresh* sequence, so it can never write into real footage. Extr
   sequence's timing.txt, decodes back, matches what is held and names the lens it was
   harvested on, then unlocks and checks the record is cleared; lays out the frame strip and asserts that child *n* is frame
   *stripFrom + n*, including with a thumbnail deliberately forced to fail, because
-  the scroll arithmetic inverts that mapping to decide which frame the centre marker
-  is over. 34 checks, asserted the same way as above.
+  the scroll arithmetic inverts that mapping to decide which frame the center marker
+  is over. Asserted the same way as above.
 
   The last three review rounds were dominated by the interface claiming something
   the state did not support, and every one of those was found by reading, after
