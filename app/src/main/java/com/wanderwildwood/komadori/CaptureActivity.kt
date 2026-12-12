@@ -5105,22 +5105,6 @@ class CaptureActivity : Activity() {
         say("Reshoot/insert cancelled — $reason")
     }
 
-    /** Shift frames from [from] upward by one, so a gap opens at [from]. */
-    private fun shiftUp(dir: File, from: Int) {
-        val fs = frames()
-        // Walk backwards, or each rename would land on the next file still to move.
-        for (i in fs.indices.reversed()) {
-            if (i < from) break
-            val stem = fs[i].name.removeSuffix(".jpg")
-            val target = "frame_%04d".format(i + 2)
-            for (ext in SIDECARS) {
-                val src = File(dir, "$stem.$ext")
-                if (src.exists()) src.renameTo(File(dir, "$target.$ext"))
-            }
-            moveDerived(dir, stem, target)
-        }
-    }
-
     /**
      * Put a new frame in at position [at] (0-based), with its raw, hold and data.
      *
@@ -6540,29 +6524,6 @@ class CaptureActivity : Activity() {
 
     // ------------------------------------------------------- review & playback
 
-    /**
-     * Drop cached thumbnails from a 1-based frame number onward.
-     *
-     * Deleting or inserting renumbers only the frames at and after the edit, so only
-     * those names now hold a different photograph; everything before is still correct.
-     * Dropping the whole cache meant the strip immediately rebuilt up to forty-nine
-     * thumbnails synchronously on the UI thread -- a full decode of a twelve-megapixel
-     * JPEG, a re-encode and a write each -- inside the delete handler, with nothing on
-     * screen to say why. On a long sequence that is a multi-second freeze after every
-     * single delete.
-     *
-     * Unparseable names go too: a leftover staging file is not a cache entry anyone
-     * should serve.
-     */
-    private fun invalidateThumbsFrom(oneBased: Int) {
-        val dir = thumbsDir() ?: return
-        val names = dir.listFiles()?.map { it.name } ?: return
-        // The decision lives in Projects, where it is unit tested: an off-by-one here
-        // keeps a thumbnail that shows a different photograph than the frame it names,
-        // for ever, because nothing rewrites an entry that already exists.
-        for (n in Projects.staleThumbs(names, oneBased)) File(dir, n).delete()
-    }
-
     /** A frame's pixel size, from its header only -- no pixels are decoded. */
     private fun frameSize(f: File): Export.Size? {
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -7563,89 +7524,25 @@ class CaptureActivity : Activity() {
     private fun deleteCurrent() {
         playing = false
         if (blockedByWork("delete it")) return
-        invalidateAim("a frame was deleted")
-        noteRenumbered()
-        mutationGeneration++
-        clearMarks()
-        val fs = frames()
-        if (fs.isEmpty()) return
-        val idx = reviewIndex.coerceIn(0, fs.lastIndex)
-        val victim = fs[idx]
+        val n = frames().size
+        if (n == 0) return
         val dir = projectDir ?: return
-        // A frame is the JPEG *and* its raw. Renumbering only the JPEGs would leave
-        // every later DNG paired with the wrong picture, silently and permanently.
-        val sidecars = listOf("jpg", "dng")
-        // From the deleted frame onward: its own name is about to hold the picture
-        // that followed it, and every name after that shifts down one.
-        invalidateThumbsFrom(idx + 1)
-        val stem = victim.name.removeSuffix(".jpg")
+        val idx = reviewIndex.coerceIn(0, n - 1)
         // Moved aside rather than unlinked. Delete sits next to Move on a small
         // panel and a shoot is exactly when a mis-tap happens; losing a frame that
         // took ten minutes to set up should not be one wrong press away.
-        val td = trashDir()
-        if (td != null) {
-            td.listFiles()?.forEach { it.delete() }        // only the last delete is undoable
-            File(td, "index").writeText("$idx")
-            for (ext in sidecars) {
-                val f = File(dir, "$stem.$ext")
-                if (f.exists()) f.renameTo(File(td, "frame.$ext"))
-            }
-            originalsDir()?.let { od ->
-                val o = File(od, "$stem.jpg")
-                if (o.exists()) o.renameTo(File(td, "original.jpg"))
-            }
-            // The hold belongs to the frame; restoring it as 1x silently retimes the film.
-            File(td, "hold").writeText("${holds.getOrElse(idx) { 1 }}")
-            // And whatever else is known about it, for the same reason.
-            FrameData.encode(0, metaAt(idx))?.let { File(td, "meta").writeText(it) }
-        } else {
-            for (ext in sidecars) File(dir, "$stem.$ext").delete()
-        }
+        //
+        // One reorder, like a cut of one frame, with the trash as where it goes. It
+        // used to be a move to the trash, a timing write, then a renumber through
+        // tmp_ names: killed between them, the holds and per-frame data were already
+        // shifted while the pictures were not, and every later frame played on its
+        // neighbour's hold. The frame takes its raw with it (a JPEG renumbered
+        // without its DNG pairs every later raw with the wrong picture), and its
+        // hold and data are written beside it first, so Undo restores it as it was.
         FrameData.fit(frameMeta, holds.size)
-        if (idx in holds.indices) { holds.removeAt(idx); frameMeta.removeAt(idx) }
-        saveTimings()
-
-        // Two passes through temporary names, so no rename lands on a file that is
-        // itself still waiting to be renamed.
-        val survivors = frames()
-        survivors.forEachIndexed { i, f ->
-            val from = f.name.removeSuffix(".jpg")
-            for (ext in sidecars) {
-                val src = File(dir, "$from.$ext")
-                if (src.exists()) src.renameTo(File(dir, "tmp_%04d.%s".format(i + 1, ext)))
-            }
-            moveDerived(dir, from, "tmp_%04d".format(i + 1))
-        }
-        dir.listFiles { f: File -> f.name.startsWith("tmp_") }
-            ?.sortedBy { it.name }
-            ?.forEach { f ->
-                val ext = f.extension
-                val n = f.nameWithoutExtension.removePrefix("tmp_")
-                f.renameTo(File(dir, "frame_$n.$ext"))
-            }
-        for (d in listOfNotNull(thumbsDir(), originalsDir())) {
-            d.listFiles { f: File -> f.name.startsWith("tmp_") }?.forEach { f ->
-                f.renameTo(File(d, "frame_${f.nameWithoutExtension.removePrefix("tmp_")}.jpg"))
-            }
-        }
-        // The repair at open exists because a process killed mid-renumber leaves
-        // frames under tmp_ names. A renameTo that merely RETURNED FALSE leaves the
-        // same state with nobody dead to trigger it -- and then nothing runs until
-        // the next open, while this session carries a frameCount that is short and a
-        // shutter press that would append over a frame still sitting under tmp_.
-        // Same machinery, reached the moment it can be needed instead of one open
-        // later. A pass that went cleanly leaves nothing to list and this is free.
-        if (dir.listFiles { f: File -> f.name.startsWith("tmp_") }?.isNotEmpty() == true) {
-            val back = repairInterruptedRenumber(dir)
-            android.util.Log.e("komadori", "renumber did not complete; repaired to $back frames")
-            say("⚠ that delete did not finish cleanly — the film was put back", warn = true)
-        }
-
-        frameCount = frames().size
-        if (reviewIndex > frames().lastIndex) reviewIndex = frames().lastIndex
-        showReviewFrame()
+        val p = Reorder.prepareDelete(sequenceFs(dir), idx, holds.toList(), frameMeta.toList()) ?: return
+        if (!applyOrder(dir, p.order, p.holds, p.meta, fromClipboard = false, removedTo = Reorder.TRASH)) return
         current?.let { status.text = describe(it) }
-        refreshOnion()
     }
 
     /** Everything that changes this frame, in one list rather than around the edges. */
@@ -7869,6 +7766,10 @@ class CaptureActivity : Activity() {
         newMeta: List<FrameMeta> = FrameData.after(order, frameMeta, emptyList()),
         // False when the new_ frames are already in place, as for an insert.
         fromClipboard: Boolean = true,
+        // Reorder.TRASH for a single delete, so Undo can find it.
+        removedTo: String = Reorder.REMOVED,
+        // An undo delete: the trash is emptied by the same plan that restores it.
+        undo: Boolean = false,
     ): Boolean {
         val clipCount = if (fromClipboard) order.count { it < 0 } else 0
         invalidateAim("frames were reordered")
@@ -7907,14 +7808,14 @@ class CaptureActivity : Activity() {
         // across a kill at any point; see Reorder for the invariant and the tests.
         val outcome = if (copyFailed != null)
             Reorder.Outcome.Failed(copyFailed.toString(), Reorder.recover(sequenceFs(dir)))
-        else Reorder.apply(sequenceFs(dir), order, newHolds, newMeta) { h, m ->
+        else Reorder.apply(sequenceFs(dir), order, newHolds, newMeta, commit = { h, m ->
             holds.clear()
             holds.addAll(h)
             frameMeta.clear()
             frameMeta.addAll(m)
             saveTimings()
             !timingWriteFailed
-        }
+        }, removedTo = removedTo, undo = undo)
 
         if (outcome is Reorder.Outcome.Failed) {
             android.util.Log.e("komadori", "range edit failed: ${outcome.reason}")
@@ -7945,10 +7846,26 @@ class CaptureActivity : Activity() {
             return File(dir, from).renameTo(t)
         }
         override fun delete(path: String) { File(dir, path).delete() }
-        override fun writeAtomic(path: String, text: String) =
-            writeWholeOrNothing(File(dir, path)) { it.writeText(text) }
+        override fun writeAtomic(path: String, text: String): Boolean {
+            val t = File(dir, path)
+            t.parentFile?.mkdirs()
+            return writeWholeOrNothing(t) { it.writeText(text) }
+        }
         override fun read(path: String): String? =
             File(dir, path).takeIf { it.exists() }?.let { f -> runCatching { f.readText() }.getOrNull() }
+        override fun copy(from: String, to: String): Boolean {
+            val s = File(dir, from)
+            val t = File(dir, to)
+            val ok = runCatching {
+                t.parentFile?.mkdirs()
+                s.copyTo(t, overwrite = true)
+                // Checked by length, as the clipboard's copies are: a full card can
+                // leave a short file without copyTo saying so.
+                t.length() == s.length()
+            }.getOrDefault(false)
+            if (!ok) t.delete()
+            return ok
+        }
     }
 
     /** A sequence whose frames are all under staging names, so it reads as empty. */
@@ -8244,59 +8161,28 @@ class CaptureActivity : Activity() {
     /** Put back whatever the last delete moved aside. */
     private fun undoDelete() {
         if (blockedByWork("undo it")) return
-        invalidateAim("a delete was undone")
-        noteRenumbered()
-        mutationGeneration++
-        clearMarks()
         val dir = projectDir ?: return
-        val td = trashDir() ?: return
-        val marker = File(td, "index")
-        val restored = File(td, "frame.jpg")
-        if (!marker.exists() || !restored.exists()) { reviewLabel.text = "Nothing to undo"; return }
-        val recorded = marker.readText().trim().toIntOrNull() ?: return
-        // The trash outlives a range cut, which can leave the film shorter than the
-        // position recorded. Restored past the end, the frame left a gap that the
-        // appends reaching that number then overwrote.
-        val at = Projects.undoSlot(recorded, frames().size)
-
-        // shiftUp takes a 0-based index and opens the gap AT it. Passing at+1 put
-        // the gap one slot too high, and the restored frame then landed on top of a
-        // live one — losing it silently.
-        shiftUp(dir, at)
-        for (ext in listOf("jpg", "dng")) {
-            val f = File(td, "frame.$ext")
-            if (f.exists()) f.renameTo(File(dir, "frame_%04d.%s".format(at + 1, ext)))
-        }
-        val restoredHold = File(td, "hold").takeIf { it.exists() }
-            ?.readText()?.trim()?.toIntOrNull() ?: 1
-        val restoredMeta = File(td, "meta").takeIf { it.exists() }
-            ?.let { runCatching { FrameData.decode(it.readText())?.second }.getOrNull() }
-            ?: FrameMeta.NONE
         FrameData.fit(frameMeta, holds.size)
-        if (at <= holds.size) {
-            holds.add(at, restoredHold); frameMeta.add(at, restoredMeta)
-        } else {
-            holds.add(restoredHold); frameMeta.add(restoredMeta)
+        // Copied in, not moved: the trash keeps the frame until the reorder has placed
+        // the copy, and the plan empties the trash in the same step. A kill before the
+        // plan leaves the frame in the trash to undo again; a kill after finishes the
+        // restore and empties it, so the same frame cannot come back twice. The slot
+        // is Projects.undoSlot's: a range cut since may have left the film shorter
+        // than the position recorded, and restored past the end the frame left a gap
+        // that the appends reaching that number then overwrote.
+        val p = when (val u = Reorder.prepareUndo(sequenceFs(dir), holds.toList(), frameMeta.toList())) {
+            Reorder.Undo.NothingToUndo -> { reviewLabel.text = "Nothing to undo"; return }
+            Reorder.Undo.CopyFailed -> {
+                say("⚠ the deleted frame could not be copied back — it is still in the trash", warn = true)
+                return
+            }
+            is Reorder.Undo.Ready -> u.prepared
         }
-        File(td, "meta").delete()
-        originalsDir()?.let { od ->
-            val o = File(td, "original.jpg")
-            if (o.exists()) o.renameTo(File(od, "frame_%04d.jpg".format(at + 1)))
-        }
-        saveTimings()
-        marker.delete()
-        // No invalidation here. shiftUp() calls moveDerived() for every frame it
-        // moves, so each thumbnail was renamed alongside its JPEG and is already
-        // correct under its new number; dropping them all threw away up to a whole
-        // sequence's worth and made rebuildStrip decode forty-nine of them again,
-        // synchronously, inside this handler -- the freeze the narrowing was for.
-        // The restored frame's own slot is empty after the shift, and thumbFor fills
-        // it on demand.
-        frameCount = frames().size
-        reviewIndex = at
+        if (!applyOrder(dir, p.order, p.holds, p.meta, fromClipboard = false, undo = true)) return
+        reviewIndex = p.at.coerceIn(0, maxOf(0, frameCount - 1))
         showReviewFrame()
         refreshOnion()
-        reviewLabel.text = "Restored frame ${at + 1}"
+        reviewLabel.text = "Restored frame ${p.at + 1}"
     }
 
     /** Ghost the most recent frames, newest first. */

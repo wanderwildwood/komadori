@@ -70,4 +70,37 @@ object Bookmark {
         val bad = if (mark.dng) extra.filter { !hasRaw(it) } else emptyList()
         return Resume(if (bad.isEmpty()) Kind.CLEAN else Kind.UNFINISHED, next, bad)
     }
+
+    /** What a reorder does to the mark: leave it, remove it, or set it to this. */
+    sealed class After {
+        object Keep : After()
+        object Drop : After()
+        data class Set(val mark: Mark) : After()
+    }
+
+    /**
+     * The mark once a film of [oldCount] frames is put into [order] (see Clip).
+     *
+     * The mark is positional: the first `count` frames are known whole, and only the
+     * ones after them are checked for a missing raw on the next open. A reorder moves
+     * frames across that line, so the line has to move with them, or a delete leaves
+     * it pointing past the film and an insert, paste or undo pushes a healthy frame --
+     * a title card, an imported picture, which have no raw by nature -- over it to be
+     * reported as "saved without its raw".
+     *
+     * Frames from after the mark that still end the film keep their place after it.
+     * If there are none, the whole film is whole. If they no longer end it, they can
+     * no longer be told apart by position, and the mark covers the whole film: the
+     * missing raw was reported where it happened, and the next good frame would have
+     * moved the mark past it in any case. A film that already had fewer frames than
+     * the mark expects stays as it is -- that is the "cannot say" state.
+     */
+    fun after(mark: Mark?, oldCount: Int, order: List<Int>): After {
+        if (mark == null || oldCount < mark.count) return After.Keep
+        val n = order.size
+        val late = order.indices.filter { order[it] >= mark.count }
+        val tail = late.isEmpty() || late == ((n - late.size) until n).toList()
+        val count = if (tail) n - late.size else n
+        return if (count >= 1) After.Set(Mark(count, count, mark.dng)) else After.Drop
+    }
 }
