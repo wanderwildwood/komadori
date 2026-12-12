@@ -167,8 +167,8 @@
     <string name="flicker_unreadable">Could not measure.</string>
     <string name="flicker_changed">Stopped measuring — the sequence changed.</string>
     <string name="flicker_title">Exposure report</string>
-    <string name="flicker_none">No frame stands out from its neighbours (limit %1$.1f%%).</string>
-    <string name="flicker_some">%1$d of %2$d frames sit more than %3$.1f%% off their neighbours: %4$s.</string>
+    <string name="flicker_none">No frame stands out from its neighbors (limit %1$.1f%%).</string>
+    <string name="flicker_some">%1$d of %2$d frames sit more than %3$.1f%% off their neighbors: %4$s.</string>
     <string name="flicker_match">Match flagged</string>
     <string name="flicker_close">Close</string>
     <string name="flicker_stored">Corrected %1$d frames. The photos are not changed; the correction is applied at export.</string>
