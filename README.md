@@ -108,6 +108,15 @@ rearrangement cannot drop an action.
 
 - Delete offers **Undo** on screen for a few seconds, and Undo delete stays under More
   after that; move, reshoot in place, insert mid-film
+- **Drag to reorder**: hold a frame in the strip to lift it, drag it along (the strip
+  scrolls when the finger is held at an edge), and let go where the marker says it
+  will land ("frame 12 goes after 13"). A frame let go over "Drop here to delete" is
+  deleted, with the same Undo. Move also has "Move to…" for a frame number. Both end
+  in one function that hands an order to the journaled reorder (`Reorder.kt`), the
+  same one a range move uses, with the holds and per-frame data in that order; a frame
+  dropped where it already is writes nothing. If the move cannot be finished the film
+  is put back and the line says so. The arithmetic (order, gap under the finger,
+  landing, edge scrolling) is `StripDrag.kt`, with tests
 - **Match exposure to neighbors** for a frame that came out wrong, adjusting the real
   frame rather than blending the two either side — a blend ghosts wherever the rig
   shifted and reads as a morph

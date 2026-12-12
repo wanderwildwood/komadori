@@ -1133,7 +1133,7 @@ class CaptureActivity : Activity() {
     private fun runFileMutationTest() {
         val tag = "komadori.filetest"
         /** Measured, then pinned. Update deliberately when checks are added. */
-        val EXPECTED_CHECKS = 279
+        val EXPECTED_CHECKS = 346
         fun md5(f: File): String = runCatching {
             val d = java.security.MessageDigest.getInstance("MD5")
             f.inputStream().use { ins ->
@@ -2166,6 +2166,89 @@ class CaptureActivity : Activity() {
             saveTimings()
         })
 
+        // ------------------------------------------------- one frame, dragged
+        //
+        // What a drag along the strip, and "Move to…", end in: moveFrameTo, the same
+        // function the gesture calls. Every frame is tagged with its own hash and
+        // given a hold of its own, so "followed" means the tag is the hash of the
+        // picture now at its position and the hold is the one that frame had. Two
+        // frames with the same bytes (a paste leaves those) share a hash; their holds
+        // are what tells them apart. Sixty-seven checks, made unconditionally.
+        steps.add("one frame dragged along the strip, by the journaled path" to {
+            val dir = projectDir!!
+            val fs0 = frames()
+            val n = fs0.size
+            check("drag: enough frames to move one across", n >= 4, "$n")
+            val holdsBefore = holds.toList()
+            FrameData.fit(frameMeta, holds.size)
+            for (i in fs0.indices) {
+                frameMeta[i] = FrameMeta(card = Card(md5(fs0[i])))
+                if (i in holds.indices) holds[i] = i + 2
+            }
+            saveTimings()
+            val start = fs0.map { md5(it) }
+            val startHolds = holds.toList()
+            fun <T> moved(list: List<T>, from: Int, to: Int): List<T> =
+                list.toMutableList().apply { add(to, removeAt(from)) }
+            fun followed(step: String, wantHolds: List<Int>) {
+                val fs = frames()
+                val wrong = fs.indices.filter { metaAt(it).card?.text != md5(fs[it]) }
+                check("drag: $step: every tag is still on its own picture",
+                    wrong.isEmpty() && fs.size == n, "misplaced at $wrong, ${fs.size} of $n")
+                check("drag: $step: every hold went with its frame",
+                    holds.toList() == wantHolds, "$holds vs $wantHolds")
+            }
+            var want = start
+            var wantHolds = startHolds
+            fun drag(step: String, from: Int, to: Int) {
+                want = moved(want, from, to)
+                wantHolds = moved(wantHolds, from, to)
+                check("drag: $step reports that it moved", moveFrameTo(from, to))
+                invariant("after dragging $step", want)
+                followed(step, wantHolds)
+            }
+            drag("frame 2 to 4", 1, 3)
+            drag("the first frame to the end", 0, n - 1)
+            drag("the last frame to the front", n - 1, 0)
+            drag("frame 4 back to 2", 3, 1)
+
+            // Dropped where it already is: no order, so not one rename and no write.
+            val gen = mutationGeneration
+            val stamp = timingFile()?.lastModified()
+            check("drag: a frame dropped where it is reports no move", !moveFrameTo(2, 2))
+            check("drag: and nothing was written for it",
+                mutationGeneration == gen && timingFile()?.lastModified() == stamp &&
+                    !File(dir, RANGE_PLAN).exists(), "generation $gen -> $mutationGeneration")
+            // The guards the range edits have: another edit running, and a position
+            // that is not in the film.
+            busy = true
+            val refused = !moveFrameTo(0, 2)
+            busy = false
+            check("drag: refused while another edit is still running", refused)
+            check("drag: a position outside the film is refused", !moveFrameTo(0, n))
+            invariant("after the drags that were refused", start)
+
+            // A move that fails for real: the plan cannot be written, so Reorder puts
+            // back the frames it had taken out and reports it. Nothing is staged by
+            // hand here -- the failure travels the path a full card would send it down.
+            rawFailFor = RANGE_PLAN
+            val failed = !moveFrameTo(0, n - 1)
+            rawFailFor = null
+            check("drag: a move whose plan could not be written reports no move", failed)
+            val line = (if (reviewBar.visibility == View.VISIBLE) reviewLabel.text else status.text).toString()
+            check("drag: and says the film is as it was",
+                line.startsWith(getString(R.string.move_failed_untouched, 1)), line)
+            check("drag: with nothing left staged and no plan",
+                !midRangeEdit(dir) && !Reorder.staged(sequenceFs(dir)))
+            invariant("after the drag that failed", start)
+            followed("the one that failed", startHolds)
+            drag("frame 1 to 3, after that failure", 0, 2)
+
+            for (i in frameMeta.indices) frameMeta[i] = FrameMeta.NONE
+            for (i in holds.indices) holds[i] = holdsBefore.getOrElse(i) { 1 }
+            saveTimings()
+        })
+
         steps.add("finish" to {
             if (EXPECTED_CHECKS > 0 && made != EXPECTED_CHECKS) {
                 failures++
@@ -2274,7 +2357,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 167
+        val EXPECTED_CHECKS = 181
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -2682,6 +2765,94 @@ class CaptureActivity : Activity() {
             check("chrome: nothing of Review is left over the viewfinder",
                 reviewUi.close.visibility == View.GONE && reviewUi.summary.visibility == View.GONE &&
                     !reviewUi.undoShowing)
+        })
+
+        // ---- a frame dragged along the strip ----
+        //
+        // The same three calls a finger makes -- lift, move, let go -- with the
+        // harness's finger put over a thumbnail or the delete zone by name, because
+        // this phone will not take an injected touch. Lengths stand for pictures, as
+        // in the take-back step. Each step that reads a position comes one step after
+        // the one that changed the layout.
+        var dragBefore: List<Long> = emptyList()
+        fun thumbAt(frame: Int) = stripRow.getChildAt(frame - stripFrom) as? ImageView
+        steps.add("open Review on the second frame, to drag it" to {
+            openReview()
+            markIn = null; markOut = null; marking = false
+            reviewIndex = 1
+            showReviewFrame()
+        })
+        steps.add("lift the second frame, carry it past the third, and let go" to {
+            dragBefore = frames().map { it.length() }
+            stripDrag.pointAtChild(1 - stripFrom)
+            val lifted = liftFrame(1, thumbAt(1))
+            check("drag: a long press lifts the frame under it",
+                lifted && stripDrag.active && stripDrag.from == 1, "active ${stripDrag.active}")
+            check("drag: held where it was, it would stay there",
+                stripDrag.to == 1 && stripDrag.hintText.contains("stays"), stripDrag.hintText)
+            // Over the fourth thumbnail's middle, which is the gap ahead of it: after
+            // the third frame, one place along.
+            stripDrag.pointAtChild(3 - stripFrom)
+            stripDrag.moveTo()
+            check("drag: over a gap further along, it says where the frame will land",
+                stripDrag.to == 2 && stripDrag.hintText.contains("frame 2 goes after 3"),
+                "to ${stripDrag.to}: ${stripDrag.hintText}")
+            check("drag: and the marker shows in that gap",
+                stripDrag.marker.visibility == View.VISIBLE, "${stripDrag.marker.visibility}")
+            stripDrag.release()
+            check("drag: letting go moves the frame there, and Review follows it",
+                frames().map { it.length() } == dragBefore.toMutableList().apply { add(2, removeAt(1)) } &&
+                    reviewIndex == 2, "now on ${reviewIndex + 1}")
+            check("drag: and nothing of the drag is left on screen",
+                !stripDrag.active && stripDrag.banner.visibility == View.GONE &&
+                    stripDrag.lifted.visibility == View.GONE)
+        })
+        steps.add("drag it back the other way" to {
+            stripDrag.pointAtChild(2 - stripFrom)
+            liftFrame(2, thumbAt(2))
+            stripDrag.pointAtChild(1 - stripFrom)
+            stripDrag.moveTo()
+            check("drag: backwards, it lands ahead of the frame it is dropped on",
+                stripDrag.to == 1, "to ${stripDrag.to}: ${stripDrag.hintText}")
+            stripDrag.release()
+            check("drag: and the film is as it began",
+                frames().map { it.length() } == dragBefore, "${frames().size} frames")
+        })
+        steps.add("what must not lift a frame, and a drag given up" to {
+            // The timeline form is for watching: a hold there is left alone.
+            setStripCompact(true)
+            check("drag: nothing lifts in the timeline form", !liftFrame(1, null) && !stripDrag.active)
+            setStripCompact(false)
+            marking = true
+            check("drag: nor while a run is being marked", liftFrame(1, null) && !stripDrag.active)
+            marking = false
+            showReviewFrame()
+        })
+        steps.add("lift a frame, ready to carry it to the delete zone" to {
+            reviewIndex = 1
+            stripDrag.pointAtChild(1 - stripFrom)
+            liftFrame(1, thumbAt(1))
+        })
+        steps.add("drop it on the delete zone, then take it back; then give a drag up" to {
+            stripDrag.pointAtZone()
+            stripDrag.moveTo()
+            check("drag: over the zone it says letting go deletes",
+                stripDrag.overZone && stripDrag.hintText.contains("delete frame 2"), stripDrag.hintText)
+            stripDrag.release()
+            check("drag: dropped there the frame is deleted, with the offer to undo",
+                frames().map { it.length() } == dragBefore.filterIndexed { i, _ -> i != 1 } &&
+                    reviewUi.undoShowing, "${frames().size} frames, undo ${reviewUi.undoShowing}")
+            (reviewUi.undoBar.getChildAt(1) as? TextView)?.performClick()
+            check("drag: and Undo puts it back",
+                frames().map { it.length() } == dragBefore, "${frames().size} frames")
+            stripDrag.pointAtChild(1 - stripFrom)
+            liftFrame(1, thumbAt(1))
+            stripDrag.pointAtChild(3 - stripFrom)
+            stripDrag.moveTo()
+            stripDrag.cancel(null)
+            check("drag: a drag given up moves nothing",
+                !stripDrag.active && frames().map { it.length() } == dragBefore)
+            closeReview()
         })
 
         steps.add("clear everything but the picture, then bring it back" to {
@@ -3789,13 +3960,45 @@ class CaptureActivity : Activity() {
             // against it rather than hanging from the top edge.
             gravity = Gravity.CENTER_VERTICAL
         }
+        // Press and hold a thumbnail to lift it and drag it along the strip
+        // (StripDragger.kt). It only ever decides which frame and where to; the move
+        // itself is moveFrameTo, below with the other range edits.
+        stripDrag = StripDragger(this, object : StripDragger.Host {
+            override val scroll: HorizontalScrollView get() = stripScroll
+            override val row: LinearLayout get() = stripRow
+            override fun pitch() = stripPitch()
+            override fun spacing() = dp(4)
+            override fun first() = stripFrom
+            override fun frames() = dragCount
+            override fun extend(towardsEnd: Boolean) = extendStripForDrag(towardsEnd)
+            override fun drop(from: Int, to: Int) {
+                reviewIndex = dragHome
+                // A move that did not happen has said why; the strip goes back to
+                // where it was without the label being repainted over the reason.
+                if (!moveFrameTo(from, to)) rebuildStrip()
+            }
+            override fun delete(from: Int) {
+                val before = this@CaptureActivity.frames().size
+                reviewIndex = from
+                deleteWithUndo()
+                if (this@CaptureActivity.frames().size == before) { reviewIndex = dragHome; rebuildStrip() }
+            }
+            override fun cancelled(said: String?) {
+                reviewIndex = dragHome.coerceIn(0, maxOf(0, this@CaptureActivity.frames().size - 1))
+                if (reviewBar.visibility != View.VISIBLE) return
+                rebuildStrip()
+                said?.let { say(it) }
+            }
+        })
         stripScroll = object : HorizontalScrollView(this) {
             override fun onScrollChanged(l: Int, t: Int, ol: Int, ot: Int) {
                 super.onScrollChanged(l, t, ol, ot)
                 // Dragging the strip scrubs, the way a carousel past a fixed marker
                 // does. Guarded so the programmatic re-centring after a frame change
                 // does not read back as the user scrubbing somewhere else.
-                if (scrollingProgrammatically) return
+                // Nor while a frame is being dragged along it: the strip scrolls at its
+                // edges then, and that is not the animator choosing another frame.
+                if (scrollingProgrammatically || stripDrag.active) return
                 onStripScrolled(l)
             }
         }.apply {
@@ -3925,7 +4128,28 @@ class CaptureActivity : Activity() {
                         }
                     })
 
+                /** Whether the thumbnail under a drag has been told its press is over. */
+                private var liftCancelSent = false
+
                 override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+                    // A frame lifted by a long press owns the rest of that gesture.
+                    // The thumbnail and the scroller are told once that their touch is
+                    // over (so no click fires on the way up and the strip does not
+                    // scroll under the finger), and from then on every event goes to
+                    // the drag and nowhere else.
+                    stripDrag.track(ev)
+                    if (stripDrag.active) {
+                        if (!liftCancelSent) {
+                            liftCancelSent = true
+                            val cancel = android.view.MotionEvent.obtain(ev)
+                            cancel.action = android.view.MotionEvent.ACTION_CANCEL
+                            super.dispatchTouchEvent(cancel)
+                            cancel.recycle()
+                        }
+                        stripDrag.onTouch(ev)
+                        return true
+                    }
+                    liftCancelSent = false
                     // The frame as it was before this gesture began. Recorded on the
                     // first finger-down only: the second down of a double tap must not
                     // overwrite it with whatever the first tap just selected.
@@ -3966,6 +4190,9 @@ class CaptureActivity : Activity() {
                 // is -- the strip scrolls past it. So a single view does what SMS does
                 // with a badge drawn into the tile.
                 addView(stripCount, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+                // Where a dragged frame will land: a bar in the gap, moved by the drag.
+                addView(stripDrag.marker, FrameLayout.LayoutParams(dp(StripDragger.MARKER_DP), -1,
+                    Gravity.START))
             })
             addView(stripClock)
             // ⚠ The label gets its own line, ahead of the buttons rather than inside
@@ -4001,7 +4228,11 @@ class CaptureActivity : Activity() {
             // Fitted to the bar's own width whenever that changes (a rotation), by
             // ReviewLayout's rule: one line on a wide screen, two on a narrow one.
             addOnLayoutChangeListener { v, l, _, r, _, ol, _, or_, _ ->
-                if (r - l != or_ - ol) v.post { fitReviewControls() }
+                if (r - l != or_ - ol) {
+                    // A drag measured against the old width has nowhere true to land.
+                    stripDrag.cancel(null)
+                    v.post { fitReviewControls() }
+                }
             }
         }
         // Close and the film's length sit over the picture's top corners; the bar that
@@ -4014,12 +4245,16 @@ class CaptureActivity : Activity() {
         reviewFloat = FrameLayout(this).apply {
             setPadding(dp(10), 0, dp(10), dp(6))
             addView(reviewUi.undoBar, FrameLayout.LayoutParams(-1, -2))
+            addView(stripDrag.banner, FrameLayout.LayoutParams(-1, -2))
         }
         root.addView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(reviewFloat, LinearLayout.LayoutParams(-1, -2))
             addView(reviewBar, LinearLayout.LayoutParams(-1, -2))
         }, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        // Last, so it is drawn over the bar and the picture alike: the lifted
+        // thumbnail has to be able to leave the strip to reach the delete zone.
+        root.addView(stripDrag.lifted, FrameLayout.LayoutParams(dp(120), dp(90), Gravity.TOP or Gravity.START))
 
         return root
     }
@@ -6814,6 +7049,7 @@ class CaptureActivity : Activity() {
     }
 
     private fun closeReview() {
+        if (::stripDrag.isInitialized) stripDrag.cancel(null)
         stopPlayback()
         setPlayingChrome(false)
         closeInBar()
@@ -6904,6 +7140,9 @@ class CaptureActivity : Activity() {
                     if (swallowThumbClick) { swallowThumbClick = false; return@setOnClickListener }
                     playing = false; reviewIndex = i; showReviewFrame()
                 }
+                // Press and hold lifts the frame for a drag. A refusal that has
+                // nothing to say (the timeline form, playback) leaves the press alone.
+                setOnLongClickListener { liftFrame(i, this) }
             }
             stripRow.addView(iv)
         }
@@ -7084,8 +7323,17 @@ class CaptureActivity : Activity() {
     /** Review's buttons, its close mark and its undo bar (ReviewControls.kt). */
     private lateinit var reviewUi: ReviewControls
 
-    /** What floats just above the review bar, over the picture: the undo bar. */
+    /** What floats just above the review bar, over the picture: the undo bar, and a drag's banner. */
     private lateinit var reviewFloat: FrameLayout
+
+    /** Dragging a frame along the strip (StripDragger.kt). */
+    private lateinit var stripDrag: StripDragger
+
+    /** The frame Review was on when a drag began, to go back to if nothing moves. */
+    private var dragHome = 0
+
+    /** The film's length when a drag began; it cannot change while one is running. */
+    private var dragCount = 0
 
     /** Size the review buttons for the bar's width, by ReviewLayout's rule. */
     private fun fitReviewControls() {
@@ -7415,6 +7663,7 @@ class CaptureActivity : Activity() {
      */
     private fun setBare(on: Boolean) {
         bare = on
+        if (on && ::stripDrag.isInitialized) stripDrag.cancel(null)
         reviewBar.visibility = if (on) View.GONE else View.VISIBLE
         // Close and the length go with the bar: bare means the picture and nothing else.
         setReviewChrome(!on)
@@ -8159,6 +8408,7 @@ class CaptureActivity : Activity() {
         ReviewAction.MORE -> named(R.string.review_more) { openFrameMenu() }
         ReviewAction.MOVE_EARLIER -> named(R.string.review_move_earlier) { moveFrame(-1) }
         ReviewAction.MOVE_LATER -> named(R.string.review_move_later) { moveFrame(1) }
+        ReviewAction.MOVE_TO -> named(R.string.review_move_to) { askMoveTo() }
         ReviewAction.UNDO_DELETE -> named(R.string.review_undo_delete) { reviewUi.hideUndo(); undoDelete() }
         ReviewAction.RANGE -> named(R.string.review_range) { openRangeMenu() }
         ReviewAction.MATCH_EXPOSURE -> named(R.string.review_match) { matchNeighbours() }
@@ -8187,7 +8437,7 @@ class CaptureActivity : Activity() {
     private fun openFrameMenu() =
         showActions(getString(R.string.review_more_title, reviewIndex + 1, frames().size), ReviewActions.more)
 
-    /** Move: one place earlier or later. */
+    /** Move: one place earlier or later, or to a frame number. */
     private fun openMoveMenu() =
         showActions(getString(R.string.review_move_title, reviewIndex + 1, frames().size), ReviewActions.moveMenu)
 
@@ -8208,6 +8458,141 @@ class CaptureActivity : Activity() {
         deleteCurrent()
         if (frames().size == before - 1 && reviewBar.visibility == View.VISIBLE && !bare)
             reviewUi.showUndo(getString(R.string.review_deleted, number))
+    }
+
+    // ------------------------------------------------- one frame, to anywhere
+
+    /**
+     * Move one frame to position [to], through the journaled path.
+     *
+     * This is what a drag along the strip ends in, and what "Move to…" calls. It is a
+     * range move with a run of one, and it is nothing but an order handed to
+     * applyOrder: the order comes from StripDrag.order (Clip's orderAfterMove
+     * underneath), the holds from Clip.holdsAfter, the per-frame data from
+     * FrameData.after. Reorder does the rest -- only the frames whose place changes
+     * are renamed, the plan is written before any of them reaches a final name, and
+     * a move the process dies inside is finished or put back at the next open like
+     * any other change of order. There is no second mechanism here to keep in step
+     * with it.
+     *
+     * Nothing is written when there is nothing to move: a frame dropped where it
+     * already is asks for no order at all, so not one file is renamed.
+     *
+     * If applyOrder reports failure, what happened to the film is Reorder's outcome,
+     * and Reorder's recovery can leave it three ways: put back, finished after all,
+     * or on hold. So the film is looked at again rather than assumed untouched. Each
+     * picture is known by its length and timestamp, which a rename keeps, and the
+     * line that is said is the one that is true.
+     *
+     * @return true when the frame is now at [to]
+     */
+    private fun moveFrameTo(from: Int, to: Int): Boolean {
+        haltPlayback()
+        if (blockedByWork("move it")) return false
+        val dir = projectDir ?: return false
+        val before = frames()
+        val n = before.size
+        if (from !in 0 until n || to !in 0 until n) {
+            say(getString(R.string.move_out_of_range, n)); return false
+        }
+        val order = StripDrag.order(n, from, to)
+        if (order == null) { say(getString(R.string.drag_stays, from + 1)); return false }
+
+        // Read before applyOrder clears it, so the message can say it was cancelled.
+        val wasAimed = aim != Aim.APPEND
+        FrameData.fit(frameMeta, holds.size)
+        val newHolds = Clip.holdsAfter(order, holds.toList(), emptyList())
+        val newMeta = FrameData.after(order, frameMeta, emptyList())
+        val was = before.map { it.length() to it.lastModified() }
+
+        val ok = applyOrder(dir, order, newHolds, newMeta)
+
+        val now = frames().map { it.length() to it.lastModified() }
+        val inNewOrder = now == order.map { was[it] }
+        if (!ok) {
+            android.util.Log.e("komadori", "move ${from + 1} -> ${to + 1} failed: " +
+                "untouched=${now == was} finished=$inNewOrder (${now.size} of $n frames)")
+            when {
+                now == was -> say(getString(R.string.move_failed_untouched, from + 1), warn = true)
+                inNewOrder -> {
+                    reviewIndex = to
+                    showReviewFrame()
+                    say(getString(R.string.move_finished_late, from + 1, to + 1), warn = true)
+                }
+                else -> say(getString(R.string.move_failed_check), warn = true)
+            }
+            return inNewOrder && now != was
+        }
+        reviewIndex = to
+        showReviewFrame()
+        say(getString(R.string.move_done, from + 1, to + 1) +
+            if (wasAimed) getString(R.string.move_aim_cancelled) else "")
+        return true
+    }
+
+    /** "Move to…": ask for a frame number, then move there the way a drag does. */
+    private fun askMoveTo() {
+        haltPlayback()
+        val n = frames().size
+        val from = reviewIndex
+        if (n < 2 || from !in 0 until n) { say(getString(R.string.move_only_one)); return }
+        val input = android.widget.EditText(this).apply {
+            inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            hint = getString(R.string.move_to_hint, n)
+            setSingleLine()
+        }
+        show(AlertDialog.Builder(this)
+            .setTitle(getString(R.string.move_to_title, from + 1))
+            .setView(input)
+            .setPositiveButton(R.string.review_move) { _, _ ->
+                val want = input.text.toString().trim().toIntOrNull()
+                if (want == null || want !in 1..n) say(getString(R.string.move_out_of_range, n))
+                else moveFrameTo(from, want - 1)
+            }
+            .setNegativeButton(R.string.cancel, null))
+    }
+
+    /**
+     * A long press on a strip thumbnail: lift it for a drag.
+     *
+     * @return false to leave the press alone (nothing to say), true when it was used
+     *   -- either the frame was lifted, or the refusal has been said
+     */
+    private fun liftFrame(index: Int, thumb: ImageView?): Boolean {
+        // The timeline form is for watching, and its tiles are too small to aim a
+        // drop between; a film that is playing is not being edited.
+        if (playing || stripCompact || bare || reviewBar.visibility != View.VISIBLE) return false
+        if (stripDrag.active) return true
+        // Marking a run is done by moving through the film, and a move ends the run.
+        if (marking) { say(getString(R.string.drag_while_marking)); return true }
+        // The same refusals the drop would meet, met before anything is lifted.
+        if (blockedByWork("move it")) return true
+        val n = frames().size
+        if (index !in 0 until n) return false
+        closeInBar()
+        reviewUi.hideUndo()
+        ui.removeCallbacks(snapStrip)
+        ui.removeCallbacks(settleReview)
+        dragCount = n
+        dragHome = reviewIndex
+        stripDrag.begin(index, thumb)
+        return true
+    }
+
+    /**
+     * Lay the strip out further along for a drag that has reached the end of it.
+     *
+     * The strip only holds a window of the film. Scrubbing rebuilds it around the
+     * frame under the marker; a drag has no frame under the marker, so it asks for
+     * the window to be rebuilt around the last thumbnail it can see.
+     */
+    private fun extendStripForDrag(towardsEnd: Boolean): Boolean {
+        val last = stripFrom + stripRow.childCount - 1
+        if (towardsEnd && last >= dragCount - 1) return false
+        if (!towardsEnd && stripFrom <= 0) return false
+        reviewIndex = (if (towardsEnd) last else stripFrom).coerceIn(0, maxOf(0, dragCount - 1))
+        rebuildStrip()
+        return true
     }
 
     /**
@@ -10431,6 +10816,24 @@ class CaptureActivity : Activity() {
                         "$before -> ${frames().size} frame(s)")
                 }
             }, 5000)
+        }
+        // --es dragmove "2-5" moves frame 2 to position 5 (1-based), by the function a
+        // drag along the strip ends in. A drag is a long press and a swipe, neither of
+        // which this phone will take from a workstation.
+        val dragWanted = intent?.getStringExtra("dragmove")
+        if (dragWanted != null) {
+            intent.removeExtra("dragmove")
+            ui.postDelayed({
+                val parts = dragWanted.split("-").mapNotNull { it.trim().toIntOrNull() }
+                if (parts.size != 2) {
+                    android.util.Log.e("komadori.range", "bad dragmove '$dragWanted' (want \"from-to\", 1-based)")
+                } else {
+                    val moved = moveFrameTo(parts[0] - 1, parts[1] - 1)
+                    android.util.Log.i("komadori.range",
+                        "dragmove ${parts[0]} -> ${parts[1]}: ${if (moved) "moved" else "not moved"}, " +
+                        "${frames().size} frame(s)")
+                }
+            }, 5200)
         }
         // --ez review true opens the review screen. Review is reached by a button
         // this phone will not let a workstation press, so the frame strip -- and the

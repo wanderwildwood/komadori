@@ -26,6 +26,7 @@ enum class ReviewAction(val place: Place) {
     // Behind Move.
     MOVE_EARLIER(Place.MOVE),
     MOVE_LATER(Place.MOVE),
+    MOVE_TO(Place.MOVE),
 
     // Behind More, in the order they are listed.
     UNDO_DELETE(Place.MORE),

@@ -53,8 +53,8 @@ class ReviewActionsTest {
     }
 
     @Test fun `moving one place is behind Move, and everything else behind More`() {
-        assertEquals(listOf(ReviewAction.MOVE_EARLIER, ReviewAction.MOVE_LATER),
-            ReviewActions.moveMenu.take(2))
+        assertEquals(listOf(ReviewAction.MOVE_EARLIER, ReviewAction.MOVE_LATER, ReviewAction.MOVE_TO),
+            ReviewActions.moveMenu)
         val promoted = setOf(ReviewAction.DELETE, ReviewAction.RESHOOT, ReviewAction.INSERT,
             ReviewAction.MOVE_EARLIER, ReviewAction.MOVE_LATER)
         for ((label, action) in former) {
@@ -72,8 +72,10 @@ class ReviewActionsTest {
     @Test fun `every action the app defines was either in the old list or is new on purpose`() {
         val old = former.map { it.second }.toSet()
         val added = ReviewAction.entries.toSet() - old
-        // Move and More are the two buttons that open a menu; nothing else is new here.
-        assertEquals(setOf(ReviewAction.MOVE, ReviewAction.MORE), added)
+        // Move and More are the two buttons that open a menu, and Move to… is the one
+        // thing Review could not do before; nothing else is new here.
+        assertEquals(setOf(ReviewAction.MOVE, ReviewAction.MORE, ReviewAction.MOVE_TO), added)
+        assertEquals(2, ReviewActions.taps(ReviewAction.MOVE_TO))
         assertEquals("the old list had eighteen entries", 18, former.size)
         assertEquals("an old entry is mapped twice", former.size, old.size)
     }

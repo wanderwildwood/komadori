@@ -244,6 +244,14 @@ class ReorderTest {
     @Test fun `a range move survives a kill at every step`() =
         everyKill("range move", 7, Clip.orderAfterMove(7, 1, 3, 3))
 
+    /** What a drag along the Review strip hands over: StripDrag.order, a run of one. */
+    @Test fun `a frame dragged along the strip survives a kill at every step`() {
+        everyKill("drag first to last", 6, StripDrag.order(6, 0, 5)!!)
+        everyKill("drag last to first", 6, StripDrag.order(6, 5, 0)!!)
+        everyKill("drag 2 to 5", 7, StripDrag.order(7, 1, 4)!!)
+        everyKill("drag 5 to 2", 7, StripDrag.order(7, 4, 1)!!)
+    }
+
     @Test fun `a cut survives a kill at every step`() =
         everyKill("cut", 7, Clip.orderAfterDelete(7, 2, 4))
 
