@@ -1,0 +1,203 @@
+package com.wanderwildwood.komadori
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.widget.LinearLayout
+import android.widget.TextView
+
+/**
+ * Review's own controls: the close mark and the film's length over the picture, the
+ * transport line (Prev, Play, Next), the labelled action row under it, the Timing
+ * link on the label line, and the bar that offers to undo a delete.
+ *
+ * Views only. What each button does is the capture screen's business, handed in as
+ * [Host]; where each one sits is ReviewLayout's, so the fit can be tested. Text
+ * labels throughout, no icons.
+ */
+class ReviewControls(private val ctx: Context, private val host: Host) {
+
+    interface Host {
+        fun step(by: Int)
+        /** Prev or Next held down: all the way to that end of the film. */
+        fun jump(toEnd: Boolean)
+        fun playPause()
+        fun act(a: ReviewAction)
+        fun label(a: ReviewAction): String
+        fun close()
+        fun timing()
+        fun undoDelete()
+    }
+
+    private val density = ctx.resources.displayMetrics.density
+    private fun dp(v: Float) = (v * density).toInt()
+
+    private val amber = Color.rgb(255, 200, 80)
+    private val quiet = Color.rgb(38, 38, 38)
+    private val danger = Color.rgb(255, 138, 122)
+
+    private fun pill(text: String, fill: Int, ink: Int, onClick: () -> Unit) = TextView(ctx).apply {
+        this.text = text
+        gravity = Gravity.CENTER
+        maxLines = 1
+        ellipsize = TextUtils.TruncateAt.END
+        setTextColor(ink)
+        background = GradientDrawable().apply { setColor(fill); cornerRadius = dp(6f).toFloat() }
+        isClickable = true
+        setOnClickListener { onClick() }
+    }
+
+    private val prev = pill(ctx.getString(R.string.review_prev), quiet, Color.WHITE) { host.step(-1) }
+        .apply { setOnLongClickListener { host.jump(false); true } }
+    private val next = pill(ctx.getString(R.string.review_next), quiet, Color.WHITE) { host.step(1) }
+        .apply { setOnLongClickListener { host.jump(true); true } }
+
+    /** Play, and Pause while it runs: the one lit control. */
+    val play: TextView = pill(ctx.getString(R.string.review_play), amber, Color.BLACK) { host.playPause() }
+
+    /** The action row's buttons, in ReviewActions.row order. */
+    private val actions: List<Pair<ReviewAction, TextView>> = ReviewActions.row.map { a ->
+        a to pill(host.label(a), quiet, if (a == ReviewAction.DELETE) danger else Color.WHITE) { host.act(a) }
+    }
+
+    /** Transport first, then the actions: the order ReviewLayout's indices count in. */
+    private val buttons: List<TextView> = listOf(prev, play, next) + actions.map { it.second }
+
+    /** The button lines. Rebuilt by [fitTo]; empty until the bar has a width. */
+    val view = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+
+    /** Close, top-left over the picture. */
+    val close: TextView = TextView(ctx).apply {
+        text = ctx.getString(R.string.review_close_glyph)
+        contentDescription = ctx.getString(R.string.close)
+        textSize = 20f
+        gravity = Gravity.CENTER
+        setTextColor(Color.WHITE)
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xAA000000.toInt()) }
+        visibility = View.GONE
+        setOnClickListener { host.close() }
+    }
+
+    /** "24fps · 4.2s", top-right over the picture. */
+    val summary: TextView = TextView(ctx).apply {
+        textSize = 13f
+        setTextColor(Color.WHITE)
+        setBackgroundColor(0xAA000000.toInt())
+        setPadding(dp(8f), dp(4f), dp(8f), dp(4f))
+        visibility = View.GONE
+    }
+
+    /** "Timing ›", at the end of the label line: always there, whatever the line says. */
+    val timing: TextView = TextView(ctx).apply {
+        text = ctx.getString(R.string.review_timing)
+        textSize = 13f
+        gravity = Gravity.CENTER
+        setTextColor(amber)
+        setBackgroundColor(Color.argb(160, 0, 0, 0))
+        setPadding(dp(12f), 0, dp(12f), 0)
+        minHeight = dp(ReviewLayout.LABEL_LINE_DP)
+        isClickable = true
+        setOnClickListener { host.timing() }
+    }
+
+    private val undoText = TextView(ctx).apply {
+        textSize = 14f
+        setTextColor(Color.WHITE)
+        maxLines = 2
+    }
+
+    /** "Frame 12 deleted · Undo". Shown for a few seconds after a delete. */
+    val undoBar = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        background = GradientDrawable().apply { setColor(Color.rgb(47, 47, 47)); cornerRadius = dp(4f).toFloat() }
+        setPadding(dp(12f), 0, dp(4f), 0)
+        visibility = View.GONE
+        // Swallow a tap beside the button rather than let it through to the picture.
+        isClickable = true
+        addView(undoText, LinearLayout.LayoutParams(0, -2, 1f))
+        addView(TextView(ctx).apply {
+            text = ctx.getString(R.string.review_undo)
+            textSize = 14f
+            gravity = Gravity.CENTER
+            setTextColor(amber)
+            setPadding(dp(16f), 0, dp(16f), 0)
+            isClickable = true
+            setOnClickListener { hideUndo(); host.undoDelete() }
+        }, LinearLayout.LayoutParams(-2, dp(ReviewLayout.ROW_H_DP)))
+    }
+
+    private val expireUndo = Runnable { undoBar.visibility = View.GONE }
+
+    /** Everything that fades back while playback runs; Play itself stays lit. */
+    val dimmable: List<View> get() = buttons.filter { it !== play } + listOf(close, summary, timing)
+
+    /** The row button for [a], for the harness and for nothing else. */
+    fun button(a: ReviewAction): TextView? = actions.firstOrNull { it.first == a }?.second
+
+    /** The labels on the lines, in order: what the screen offers at one tap. */
+    fun labels(): List<String> = buttons.map { it.text.toString() }
+
+    fun showUndo(text: String) {
+        undoText.text = text
+        undoBar.visibility = View.VISIBLE
+        undoBar.removeCallbacks(expireUndo)
+        undoBar.postDelayed(expireUndo, UNDO_MS)
+    }
+
+    fun hideUndo() {
+        undoBar.removeCallbacks(expireUndo)
+        undoBar.visibility = View.GONE
+    }
+
+    val undoShowing get() = undoBar.visibility == View.VISIBLE
+
+    private var fittedWidth = -1
+    private var fittedScale = 0f
+
+    /** Lay the buttons out for a bar [widthPx] wide. Cheap to call again; it only acts on a change. */
+    fun fitTo(widthPx: Int) {
+        val fontScale = ctx.resources.configuration.fontScale
+        if (widthPx <= 0 || (widthPx == fittedWidth && fontScale == fittedScale)) return
+        fittedWidth = widthPx
+        fittedScale = fontScale
+        val fit = fitFor(widthPx / density, fontScale)
+        for (i in 0 until view.childCount) (view.getChildAt(i) as? LinearLayout)?.removeAllViews()
+        view.removeAllViews()
+        for (cells in fit.rows) {
+            val line = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            cells.forEachIndexed { k, cell ->
+                val b = buttons[cell.index]
+                b.setTextSize(TypedValue.COMPLEX_UNIT_SP, fit.textSp)
+                line.addView(b, LinearLayout.LayoutParams(dp(cell.widthDp), dp(ReviewLayout.ROW_H_DP)).apply {
+                    if (k > 0) leftMargin = dp(ReviewLayout.GAP_DP)
+                })
+            }
+            view.addView(line, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(ReviewLayout.GAP_DP) })
+        }
+    }
+
+    /** The fit for a width, with Play sized for the longer of its two words. */
+    fun fitFor(widthDp: Float, fontScale: Float): ReviewLayout.Fit {
+        val playWord = listOf(ctx.getString(R.string.review_play), ctx.getString(R.string.review_pause))
+            .maxByOrNull { it.length } ?: ""
+        val transport = listOf(
+            ReviewLayout.Button(prev.text.toString()),
+            ReviewLayout.Button(playWord, PLAY_EXTRA_DP, PLAY_STRETCH),
+            ReviewLayout.Button(next.text.toString()))
+        return ReviewLayout.fit(widthDp,
+            listOf(transport, actions.map { ReviewLayout.Button(it.second.text.toString()) }), fontScale)
+    }
+
+    companion object {
+        /** How long the undo bar stays up. */
+        const val UNDO_MS = 6000L
+        /** Play is this much wider than its word needs, and takes three shares of any spare width. */
+        const val PLAY_EXTRA_DP = 24f
+        const val PLAY_STRETCH = 3f
+    }
+}

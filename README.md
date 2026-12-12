@@ -95,9 +95,19 @@ thumb. Everything else is one tap away in Settings.
 A filmstrip carousel dragged past a fixed center marker, as SMS does it. Tap the
 picture for a 1:1 crop — the only reliable way to judge sharpness, since any
 fit-to-screen view of a 12-megapixel frame hides exactly the softness being looked
-for. Edit and Timing hold the actions.
+for. A close mark sits over the picture's top-left corner and the film's rate and length
+over its top-right.
 
-- Delete with **undo**, move, reshoot in place, insert mid-sequence
+Under the strip there is one transport line (Prev, Play, Next; hold Prev or Next for
+the first or last frame) and a labeled row with the five things done most to a frame,
+one tap each: Delete, Move, Reshoot, Insert, More. Everything else that can be done to a
+frame is under More, and Timing is a link at the end of the status line. On a phone on
+its side the two lines share one. The row and the menus are built from one table
+(`ReviewActions.kt`), and a test holds the old eighteen-entry Edit list against it, so a
+rearrangement cannot drop an action.
+
+- Delete offers **Undo** on screen for a few seconds, and Undo delete stays under More
+  after that; move, reshoot in place, insert mid-film
 - **Match exposure to neighbors** for a frame that came out wrong, adjusting the real
   frame rather than blending the two either side — a blend ghosts wherever the rig
   shifted and reads as a morph

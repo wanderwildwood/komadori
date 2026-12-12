@@ -2274,7 +2274,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 154
+        val EXPECTED_CHECKS = 167
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -2589,7 +2589,7 @@ class CaptureActivity : Activity() {
             check("snap: the strip ends centred on that frame", stripCentred(),
                 "${stripScroll.scrollX} vs ${(reviewIndex - stripFrom) * stripPitch()}")
             openFrameMenu()
-            check("panel: the frame menu opened in the bar", inBarPanelOpen())
+            check("panel: More opened in the bar", inBarPanelOpen())
             check("panel: the button row made way for it",
                 reviewControlsHost.visibility == View.GONE, "${reviewControlsHost.visibility}")
             // The whole point of the change: a dialog covered the picture AND the strip.
@@ -2601,6 +2601,87 @@ class CaptureActivity : Activity() {
                 reviewControlsHost.visibility == View.VISIBLE, "${reviewControlsHost.visibility}")
             check("panel: and leaves nothing behind", !inBarPanelOpen())
             closeReview()
+        })
+
+        // ---- the action row, More and Move ----
+        //
+        // In steps of their own, with Review opened one step earlier: the buttons are
+        // sized and placed by a layout pass, and a check made in the same step that
+        // opened Review would be reading views that have not been laid out yet.
+        fun texts(v: View): List<String> = when (v) {
+            is TextView -> listOf(v.text.toString())
+            is ViewGroup -> (0 until v.childCount).flatMap { texts(v.getChildAt(it)) }
+            else -> emptyList()
+        }
+        steps.add("open Review for the action row" to {
+            openReview()
+            val fs = frames()
+            reviewIndex = (fs.size / 2).coerceIn(0, maxOf(fs.lastIndex, 0))
+            showReviewFrame()
+        })
+        steps.add("check the action row, More and Move hold every action" to {
+            val row = ReviewActions.row.map { reviewUi.button(it) }
+            check("row: every row action has a button", row.size == 5 && row.all { it != null },
+                "${row.count { it != null }} of ${row.size}")
+            val shown = reviewUi.labels()
+            val wanted = listOf("Prev", "Play", "Next") + ReviewActions.row.map { reviewAct(it).first }
+            check("row: the transport and the actions are all labelled", shown == wanted,
+                "$shown vs $wanted")
+            // Whole and on the screen: a button the bar's edge cuts is a button that
+            // cannot be read, and on a narrow screen that is the failure to expect.
+            val clipped = (row.filterNotNull() + playButton).filter { b ->
+                val r = android.graphics.Rect()
+                val visible = b.getGlobalVisibleRect(r)
+                !b.isShown || !visible || b.width <= 0 || r.width() < b.width || r.height() < b.height
+            }
+            check("row: no button is clipped or off the screen", clipped.isEmpty(),
+                clipped.joinToString(",") { it.text })
+            check("chrome: Close and the film's length are over the picture",
+                reviewUi.close.isShown && reviewUi.summary.isShown &&
+                    reviewUi.summary.text.contains("fps"), reviewUi.summary.text.toString())
+            // The point of the table: what left the row is under More, all of it.
+            openFrameMenu()
+            val more = texts(reviewPanel)
+            val missing = ReviewActions.more.map { reviewAct(it).first }.filter { it !in more }
+            check("more: every action that is not on the row is listed under More",
+                inBarPanelOpen() && missing.isEmpty(), "missing $missing from $more")
+            closeInBar()
+            reviewUi.button(ReviewAction.MOVE)?.performClick()
+            val move = texts(reviewPanel)
+            val missingMove = ReviewActions.moveMenu.map { reviewAct(it).first }.filter { it !in move }
+            check("move: the Move button opens its choices in the bar",
+                inBarPanelOpen() && missingMove.isEmpty(), "missing $missingMove from $move")
+            closeInBar()
+            reviewUi.timing.performClick()
+            check("timing: the link on the label line opens Timing",
+                inBarPanelOpen() && panelTitle?.text?.startsWith("Timing") == true,
+                "${panelTitle?.text}")
+            closeInBar()
+        })
+        steps.add("delete from the row, and take it back from the bar that offers to" to {
+            // Lengths, as the take-back step below uses: no two frames off this camera
+            // come out the same size, so the list says which frame went and came back.
+            val before = frames().map { it.length() }
+            val at = reviewIndex
+            reviewUi.button(ReviewAction.DELETE)?.performClick()
+            check("undo bar: Delete on the row removes the frame it was on",
+                frames().map { it.length() } == before.filterIndexed { i, _ -> i != at },
+                "${frames().size} vs ${before.size - 1}")
+            check("undo bar: and offers to undo it, by number",
+                reviewUi.undoShowing && texts(reviewUi.undoBar).any { it.contains("${at + 1}") },
+                texts(reviewUi.undoBar).toString())
+            (reviewUi.undoBar.getChildAt(1) as? TextView)?.performClick()
+            check("undo bar: Undo puts the same frame back where it was",
+                frames().map { it.length() } == before, "${frames().size} vs ${before.size}")
+            check("undo bar: and the bar goes away", !reviewUi.undoShowing)
+            reviewImage.performLongClick()
+            check("chrome: bare takes Close and the length away with the bar",
+                reviewUi.close.visibility == View.GONE && reviewUi.summary.visibility == View.GONE)
+            reviewImage.performClick()
+            closeReview()
+            check("chrome: nothing of Review is left over the viewfinder",
+                reviewUi.close.visibility == View.GONE && reviewUi.summary.visibility == View.GONE &&
+                    !reviewUi.undoShowing)
         })
 
         steps.add("clear everything but the picture, then bring it back" to {
@@ -2716,8 +2797,10 @@ class CaptureActivity : Activity() {
             val fs = frames()
             reviewIndex = (fs.size / 2).coerceIn(0, maxOf(fs.lastIndex, 0))
             showReviewFrame()
-            val prev = dimWhilePlaying.firstOrNull { it is Button && it.text == "Prev" }
-            val edit = dimWhilePlaying.firstOrNull { it is Button && it.text == "Edit" }
+            val prev = dimWhilePlaying.firstOrNull { it is TextView && it.text.toString() == "Prev" }
+            // More now, where this looked for Edit: the last button on the action row,
+            // so both lines of buttons are held to it.
+            val edit = reviewUi.button(ReviewAction.MORE)
             check("row: the buttons are findable", prev != null && edit != null)
             val prevBefore = prev?.left ?: -1
             val editBefore = edit?.left ?: -1
@@ -2732,7 +2815,7 @@ class CaptureActivity : Activity() {
                     reviewBar.top + reviewBar.measuredHeight)
                 check("row: \"${m.take(18)}…\" leaves Prev where it was",
                     prev?.left == prevBefore, "${prev?.left} vs $prevBefore")
-                check("row: and leaves Edit where it was",
+                check("row: and leaves More where it was",
                     edit?.left == editBefore, "${edit?.left} vs $editBefore")
             }
             showReviewFrame()
@@ -2744,8 +2827,8 @@ class CaptureActivity : Activity() {
             val fs = frames()
             reviewIndex = (fs.size / 2).coerceIn(0, maxOf(fs.lastIndex, 0))
             showReviewFrame()
-            val prev = dimWhilePlaying.firstOrNull { it is Button && it.text == "Prev" }
-            val next = dimWhilePlaying.firstOrNull { it is Button && it.text == "Next" }
+            val prev = dimWhilePlaying.firstOrNull { it is TextView && it.text.toString() == "Prev" }
+            val next = dimWhilePlaying.firstOrNull { it is TextView && it.text.toString() == "Next" }
             check("jump: the buttons are findable", prev != null && next != null)
             prev?.performLongClick()
             check("jump: holding Prev reaches the first frame", reviewIndex == 0, "$reviewIndex")
@@ -3753,26 +3836,27 @@ class CaptureActivity : Activity() {
             // six actions to say two numbers, for a feature an animator asked for.
             setOnClickListener { toggleMarking() }
         }
-        playButton = button("Play") { togglePlay() }
-        val reviewControls = FlowRow(this).apply {
-            // Hold either one to go all the way. Stop Motion Studio floats skip-to-first
-            // and skip-to-last over the picture when you tap it, but that tap is already
-            // spent here on pixel peek -- which is worth more on a camera shooting
-            // 4096x3072 than it is there -- and two more chips is furniture over a
-            // photograph. The buttons that already mean "one frame that way" are the
-            // honest place for "all the way that way".
-            addView(button("Prev", onLong = { jumpTo(0) }) { step(-1) }
-                .also { dimWhilePlaying.add(it) })
-            addView(button("Next", onLong = { jumpTo(frames().lastIndex) }) { step(1) }
-                .also { dimWhilePlaying.add(it) })
-            addView(playButton)
-            addView(button("Edit") { openFrameMenu() }.also { dimWhilePlaying.add(it) })
-            addView(button("Timing") { openTimingPanel() }.also { dimWhilePlaying.add(it) })
-            addView(button("Close") { closeReview() }.also { dimWhilePlaying.add(it) })
-        }
+        // The buttons under the strip (ReviewControls.kt): one transport line, and a
+        // labelled row for the five things done most to a frame, one tap each. Holding
+        // Prev or Next still goes all the way. Stop Motion Studio floats skip-to-first
+        // and skip-to-last over the picture when you tap it, but that tap is already
+        // spent here on pixel peek -- which is worth more on a camera shooting
+        // 4096x3072 than it is there -- so the buttons that already mean "one frame
+        // that way" are the honest place for "all the way that way".
+        reviewUi = ReviewControls(this, object : ReviewControls.Host {
+            override fun step(by: Int) { haltPlayback(); this@CaptureActivity.step(by) }
+            override fun jump(toEnd: Boolean) = jumpTo(if (toEnd) frames().lastIndex else 0)
+            override fun playPause() = togglePlay()
+            override fun act(a: ReviewAction) = reviewAct(a).second()
+            override fun label(a: ReviewAction) = reviewAct(a).first
+            override fun close() = closeReview()
+            override fun timing() { haltPlayback(); openTimingPanel() }
+            override fun undoDelete() = this@CaptureActivity.undoDelete()
+        })
+        playButton = reviewUi.play
+        dimWhilePlaying.addAll(reviewUi.dimmable)
         dimWhilePlaying.add(reviewLabel)
-        // Wraps rather than scrolls: see [FlowRow].
-        reviewControlsHost = reviewControls
+        reviewControlsHost = reviewUi.view
         // Where a panel opens instead of over the film.
         //
         // Every panel reachable from review used to be an AlertDialog, which covers
@@ -3903,11 +3987,39 @@ class CaptureActivity : Activity() {
             //
             // Its own line also gives a warning the full width instead of whatever the
             // buttons left over.
-            addView(reviewLabel)
+            //
+            // "Timing" sits at the end of that line as a link of its own, at a fixed
+            // place: whatever the line is saying, the way into Timing is still there.
+            addView(LinearLayout(this@CaptureActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                addView(reviewLabel, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(reviewUi.timing, LinearLayout.LayoutParams(-2, -1))
+            })
             addView(reviewControlsHost)
             addView(reviewPanel)
+            // Fitted to the bar's own width whenever that changes (a rotation), by
+            // ReviewLayout's rule: one line on a wide screen, two on a narrow one.
+            addOnLayoutChangeListener { v, l, _, r, _, ol, _, or_, _ ->
+                if (r - l != or_ - ol) v.post { fitReviewControls() }
+            }
         }
-        root.addView(reviewBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        // Close and the film's length sit over the picture's top corners; the bar that
+        // offers to undo a delete floats just above the review bar, so showing it
+        // moves nothing under a finger.
+        root.addView(reviewUi.close, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.START)
+            .apply { leftMargin = dp(12); topMargin = dp(12) })
+        root.addView(reviewUi.summary, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END)
+            .apply { rightMargin = dp(12); topMargin = dp(18) })
+        reviewFloat = FrameLayout(this).apply {
+            setPadding(dp(10), 0, dp(10), dp(6))
+            addView(reviewUi.undoBar, FrameLayout.LayoutParams(-1, -2))
+        }
+        root.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(reviewFloat, LinearLayout.LayoutParams(-1, -2))
+            addView(reviewBar, LinearLayout.LayoutParams(-1, -2))
+        }, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
 
         return root
     }
@@ -6687,6 +6799,8 @@ class CaptureActivity : Activity() {
         setScreenRest(false)
         ui.removeCallbacks(restNow)
         reviewBar.visibility = View.VISIBLE
+        fitReviewControls()
+        setReviewChrome(true)
         strip.visibility = View.GONE
         status.visibility = View.GONE
         lensRow.visibility = View.GONE
@@ -6712,6 +6826,7 @@ class CaptureActivity : Activity() {
         ui.removeCallbacks(snapStrip)
         reviewImage.visibility = View.GONE
         reviewBar.visibility = View.GONE
+        setReviewChrome(false)
         strip.visibility = View.VISIBLE
         status.visibility = View.VISIBLE
         lensRow.visibility = View.VISIBLE
@@ -6964,7 +7079,47 @@ class CaptureActivity : Activity() {
     private var stripFrom = 0
 
     /** The Play/Pause button, kept so it can say which of the two it currently is. */
-    private lateinit var playButton: Button
+    private lateinit var playButton: TextView
+
+    /** Review's buttons, its close mark and its undo bar (ReviewControls.kt). */
+    private lateinit var reviewUi: ReviewControls
+
+    /** What floats just above the review bar, over the picture: the undo bar. */
+    private lateinit var reviewFloat: FrameLayout
+
+    /** Size the review buttons for the bar's width, by ReviewLayout's rule. */
+    private fun fitReviewControls() {
+        if (!::reviewUi.isInitialized) return
+        // The bar's parent, not the bar: a view that is GONE keeps the width it had
+        // when it was last shown, which after a rotation is the other orientation's.
+        val w = (reviewBar.parent as? View)?.width?.takeIf { it > 0 }
+            ?: reviewBar.width.takeIf { it > 0 }
+            ?: resources.displayMetrics.widthPixels
+        reviewUi.fitTo(w - reviewBar.paddingLeft - reviewBar.paddingRight)
+    }
+
+    /** Close and the film's length, over the picture's top corners while Review is up. */
+    private fun setReviewChrome(on: Boolean) {
+        if (!::reviewUi.isInitialized) return
+        val v = if (on) View.VISIBLE else View.GONE
+        reviewUi.close.visibility = v
+        reviewUi.summary.visibility = v
+        if (!on) reviewUi.hideUndo()
+    }
+
+    /**
+     * Stop playback properly before an action taken from the review buttons.
+     *
+     * The buttons are dimmed while a film plays, not disabled, so any of them can be
+     * the thing that stops it. Setting `playing = false` alone left Play reading
+     * "Pause" over a film that had stopped, and the strip in its timeline form.
+     */
+    private fun haltPlayback() {
+        if (!playing) return
+        stopPlayback()
+        setPlayingChrome(false)
+        if (!stripCompactByHand) setStripCompact(false)
+    }
 
     /** The row of review buttons, hidden while an in-bar panel stands in its place. */
     private lateinit var reviewControlsHost: View
@@ -7150,7 +7305,7 @@ class CaptureActivity : Activity() {
         reviewIndex = fs.lastIndex
         val n = fs.size
         deleteCurrent()
-        if (frames().size < n) say("Took back frame $n — Undo delete in the frame menu puts it back")
+        if (frames().size < n) say(getString(R.string.undo_shot_done, n))
     }
 
     /** The last frame, shown over the live view while Compare is held. */
@@ -7261,6 +7416,8 @@ class CaptureActivity : Activity() {
     private fun setBare(on: Boolean) {
         bare = on
         reviewBar.visibility = if (on) View.GONE else View.VISIBLE
+        // Close and the length go with the bar: bare means the picture and nothing else.
+        setReviewChrome(!on)
         if (!on) showReviewFrame()
     }
 
@@ -7376,8 +7533,9 @@ class CaptureActivity : Activity() {
         // tile and nowhere else, and it is right: the number belongs to the picture it
         // counts, not to a line of settings at the other end of the screen. Moved
         // rather than duplicated -- two places showing one number is how they drift.
-        reviewLabel.text = "${baseFps}fps$held  ·  $what$mark  ·  " +
-            "${"%.1f".format(totalSeconds())}s"
+        val seconds = "%.1f".format(totalSeconds())
+        reviewLabel.text = "${baseFps}fps$held  ·  $what$mark  ·  ${seconds}s"
+        if (::reviewUi.isInitialized) reviewUi.summary.text = getString(R.string.review_summary, baseFps, seconds)
         stripCount.text = "${reviewIndex + 1} / ${fs.size}"
         stripCount.setBackgroundColor(if (marking) Tint.MARKED else Color.argb(170, 0, 0, 0))
         if (::stripClock.isInitialized && stripCompact) stripClock.text = elapsedLabel()
@@ -7466,7 +7624,7 @@ class CaptureActivity : Activity() {
      */
     private fun setPlayingChrome(on: Boolean) {
         if (!::playButton.isInitialized) return
-        playButton.text = if (on) "Pause" else "Play"
+        playButton.text = getString(if (on) R.string.review_pause else R.string.review_play)
         for (v in dimWhilePlaying) v.alpha = if (on) 0.35f else 1f
     }
 
@@ -7966,7 +8124,7 @@ class CaptureActivity : Activity() {
         acts += MenuItem("Clear marks") {
             markIn = null; markOut = null; scope = Scope.FRAME; showReviewFrame()
         }
-        acts += MenuItem("← Back to frame actions") { openFrameMenu() }
+        acts += MenuItem(getString(R.string.review_back_to_more)) { openFrameMenu() }
         showMenuInBar("Range  ·  ${if (range == null) "none" else
             "${range.first + 1}-${range.last + 1} of $n"}", acts)
     }
@@ -7984,32 +8142,72 @@ class CaptureActivity : Activity() {
             .setNegativeButton("Cancel", null))
     }
 
-    private fun openFrameMenu() {
-        playing = false
-        data class Act(val label: String, val run: () -> Unit)
-        val acts = listOf(
-            Act("Delete this frame") { deleteCurrent() },
-            Act("Undo delete") { undoDelete() },
-            Act("Move earlier") { moveFrame(-1) },
-            Act("Move later") { moveFrame(1) },
-            Act("Range: copy, cut, paste, move…") { openRangeMenu() },
-            Act("Reshoot this frame") { armAim(Aim.REPLACE) },
-            Act("Insert a frame after this") { armAim(Aim.INSERT_AFTER) },
-            Act("Match exposure to neighbours") { matchNeighbours() },
-            Act("Restore original exposure") { restoreOriginal() },
-            Act("Check drift across the sequence") { reportDrift() },
-            Act(getString(R.string.flicker_menu)) { reportFlicker() },
-            Act("Check for camera movement") { reportMovement() },
-            Act(getString(R.string.menu_dope)) { openDope() },
-            Act("Export") { writeExportList() },
-            Act(getString(R.string.menu_export_mp4)) { startMp4Export() },
-            Act(getString(if (metaAt(reviewIndex).card != null) R.string.menu_card_edit
-                else R.string.menu_card)) { openCardDialog() },
-            Act(getString(R.string.menu_adjust)) { openAdjustDialog() },
-            Act("Just the picture (long-press it to come back)") { setBare(true) },
-        )
-        showMenuInBar("Frame ${reviewIndex + 1} of ${frames().size}",
-            acts.map { MenuItem(it.label) { it.run() } })
+    /**
+     * What each review action is called on screen, and what it does.
+     *
+     * ⚠ Exhaustive on purpose, with no `else`: ReviewAction is the one list of what
+     * Review can do to a frame, the row and the menus are built from it, and an entry
+     * added there without a branch here does not compile. That is what stops an
+     * action being lost when the screen is rearranged -- the last rearrangement moved
+     * sixteen entries between three places by hand.
+     */
+    private fun reviewAct(a: ReviewAction): Pair<String, () -> Unit> = when (a) {
+        ReviewAction.DELETE -> named(R.string.review_delete) { deleteWithUndo() }
+        ReviewAction.MOVE -> named(R.string.review_move) { openMoveMenu() }
+        ReviewAction.RESHOOT -> named(R.string.review_reshoot) { haltPlayback(); armAim(Aim.REPLACE) }
+        ReviewAction.INSERT -> named(R.string.review_insert) { haltPlayback(); armAim(Aim.INSERT_AFTER) }
+        ReviewAction.MORE -> named(R.string.review_more) { openFrameMenu() }
+        ReviewAction.MOVE_EARLIER -> named(R.string.review_move_earlier) { moveFrame(-1) }
+        ReviewAction.MOVE_LATER -> named(R.string.review_move_later) { moveFrame(1) }
+        ReviewAction.UNDO_DELETE -> named(R.string.review_undo_delete) { reviewUi.hideUndo(); undoDelete() }
+        ReviewAction.RANGE -> named(R.string.review_range) { openRangeMenu() }
+        ReviewAction.MATCH_EXPOSURE -> named(R.string.review_match) { matchNeighbours() }
+        ReviewAction.RESTORE_EXPOSURE -> named(R.string.review_restore) { restoreOriginal() }
+        ReviewAction.CHECK_DRIFT -> named(R.string.review_drift) { reportDrift() }
+        ReviewAction.FLICKER -> named(R.string.flicker_menu) { reportFlicker() }
+        ReviewAction.CHECK_MOVEMENT -> named(R.string.review_movement) { reportMovement() }
+        ReviewAction.DOPE_SHEET -> named(R.string.menu_dope) { openDope() }
+        ReviewAction.CARD -> named(if (metaAt(reviewIndex).card != null) R.string.menu_card_edit
+            else R.string.menu_card) { openCardDialog() }
+        ReviewAction.ADJUST -> named(R.string.menu_adjust) { openAdjustDialog() }
+        ReviewAction.PICTURE_ONLY -> named(R.string.review_picture_only) { setBare(true) }
+        ReviewAction.EXPORT_LIST -> named(R.string.review_export_list) { writeExportList() }
+        ReviewAction.EXPORT_MP4 -> named(R.string.menu_export_mp4) { startMp4Export() }
+    }
+
+    private fun named(label: Int, run: () -> Unit): Pair<String, () -> Unit> = getString(label) to run
+
+    /** A menu in the bar, made of review actions. */
+    private fun showActions(title: String, actions: List<ReviewAction>) {
+        haltPlayback()
+        showMenuInBar(title, actions.map { a -> reviewAct(a).let { (label, run) -> MenuItem(label, run) } })
+    }
+
+    /** More: everything that is not on the row. Still called the frame menu in code. */
+    private fun openFrameMenu() =
+        showActions(getString(R.string.review_more_title, reviewIndex + 1, frames().size), ReviewActions.more)
+
+    /** Move: one place earlier or later. */
+    private fun openMoveMenu() =
+        showActions(getString(R.string.review_move_title, reviewIndex + 1, frames().size), ReviewActions.moveMenu)
+
+    /**
+     * Delete the frame being looked at, and offer to take it back.
+     *
+     * The delete is the one it always was -- the frame goes to the trash, where Undo
+     * delete finds it -- and so is the undo. What is new is that the offer is on
+     * screen for a few seconds, instead of thirteen entries down a list: Delete is one
+     * tap now, so the way back has to be one tap too. Shown only when a frame really
+     * went: a delete that was refused, or put back, has nothing to undo and has
+     * already said why.
+     */
+    private fun deleteWithUndo() {
+        haltPlayback()
+        val before = frames().size
+        val number = reviewIndex + 1
+        deleteCurrent()
+        if (frames().size == before - 1 && reviewBar.visibility == View.VISIBLE && !bare)
+            reviewUi.showUndo(getString(R.string.review_deleted, number))
     }
 
     /**
@@ -10131,7 +10329,7 @@ class CaptureActivity : Activity() {
             intent.removeExtra("menu")
             ui.postDelayed({ openMenu() }, 2500)
         }
-        // --es panel timing|interval|range|sequences opens one of the panels, so a
+        // --es panel timing|interval|range|sequences|more|move opens one of the panels, so a
         // screen this phone will not let a workstation tap can still be looked at.
         // --es open "<sequence name>" switches to an existing sequence. Switching is
         // where the size is derived, where an interrupted range edit is finished and
@@ -10296,8 +10494,10 @@ class CaptureActivity : Activity() {
             ui.postDelayed({
                 // timing and range are in-bar panels now, and the bar only exists on
                 // the review screen -- so open that first or they have nowhere to go.
-                if (panel == "timing" || panel == "range") openReview()
+                if (panel in setOf("timing", "range", "more", "move")) openReview()
                 when (panel) {
+                    "more" -> openFrameMenu()
+                    "move" -> openMoveMenu()
                     "timing" -> openTimingPanel()
                     "interval" -> openIntervalPanel()
                     "range" -> openRangeMenu()
