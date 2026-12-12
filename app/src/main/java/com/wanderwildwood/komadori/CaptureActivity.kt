@@ -7541,7 +7541,11 @@ class CaptureActivity : Activity() {
         val marker = File(td, "index")
         val restored = File(td, "frame.jpg")
         if (!marker.exists() || !restored.exists()) { reviewLabel.text = "Nothing to undo"; return }
-        val at = marker.readText().trim().toIntOrNull() ?: return
+        val recorded = marker.readText().trim().toIntOrNull() ?: return
+        // The trash outlives a range cut, which can leave the film shorter than the
+        // position recorded. Restored past the end, the frame left a gap that the
+        // appends reaching that number then overwrote.
+        val at = Projects.undoSlot(recorded, frames().size)
 
         // shiftUp takes a 0-based index and opens the gap AT it. Passing at+1 put
         // the gap one slot too high, and the restored frame then landed on top of a

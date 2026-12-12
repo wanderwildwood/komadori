@@ -202,4 +202,24 @@ class FrameOrderTest {
     fun `nothing to resume is null`() {
         assertEquals(null, Projects.resumeTarget(emptyList(), "x", ::hasFrames))
     }
+
+    // ---------------------------------------------------------------- undo slot
+
+    @Test
+    fun `an undone delete goes back where it was`() {
+        assertEquals(3, Projects.undoSlot(3, 9))
+        assertEquals(9, Projects.undoSlot(9, 9))   // the last frame, back at the end
+    }
+
+    /**
+     * The bug: delete frame 10 of 10, cut frames 1-5, undo the delete. The frame came
+     * back as frame_0010 beside frames 1-4, and the fifth append after that was named
+     * frame_0010 too and replaced it.
+     */
+    @Test
+    fun `an undone delete never lands past the end of a film that has shrunk`() {
+        assertEquals(4, Projects.undoSlot(9, 4))
+        assertEquals(0, Projects.undoSlot(5, 0))
+        assertEquals(0, Projects.undoSlot(-1, 4))
+    }
 }

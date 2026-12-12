@@ -64,6 +64,13 @@ object Projects {
         candidates.firstOrNull { remembered != null && it.name == remembered && usable(it) }
             ?: candidates.firstOrNull(usable)
 
+    /**
+     * Where an undone delete goes back: where it was, or the end if the film has
+     * since become shorter than that. Past the end it left a gap in the numbering,
+     * and the append that later reached that number overwrote the restored frame.
+     */
+    fun undoSlot(at: Int, count: Int): Int = at.coerceIn(0, maxOf(0, count))
+
     fun freeDir(root: File, stamp: String): File {
         var d = File(root, stamp)
         var n = 2
