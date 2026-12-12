@@ -1,6 +1,7 @@
 package com.wanderwildwood.komadori
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class FilmsTest {
@@ -33,7 +34,16 @@ class FilmsTest {
 
     @Test fun `title splits stamp and name`() {
         assertEquals("Tea Party" to "20261201-0930", Films.title("20261201-0930 Tea Party"))
-        assertEquals("20261201-0930" to "", Films.title("20261201-0930"))
+        assertEquals("" to "20261201-0930", Films.title("20261201-0930"))
+    }
+
+    @Test fun `date line from stamp`() {
+        assertEquals("Dec 12, 11:41", Films.dateLine("20261212-1141", java.util.Locale.US))
+        assertEquals("junk", Films.dateLine("junk", java.util.Locale.US))
+    }
+
+    @Test fun `back target is at least 48dp`() {
+        assertTrue(Films.BACK_DP >= Films.MIN_TOUCH_DP)
     }
 
     @Test fun `rows chunk`() {

@@ -38,16 +38,22 @@ object Films {
         else -> 4
     }
 
+    /** The touch target of the page's back control; never below [MIN_TOUCH_DP]. */
+    const val MIN_TOUCH_DP = 48
+    const val BACK_DP = 52
+
     /**
      * A film directory name is "yyyyMMdd-HHmm" plus an optional name. Returns the
-     * title to show (the name, or the stamp when there is none) and the stamp to show
-     * beneath it, which is empty when the stamp is already the title.
+     * name ("" when the film was never named) and the stamp.
      */
-    fun title(dirName: String): Pair<String, String> {
-        val stamp = dirName.take(13)
-        val rest = dirName.drop(13).trim()
-        return if (rest.isEmpty()) stamp to "" else rest to stamp
-    }
+    fun title(dirName: String): Pair<String, String> =
+        dirName.drop(13).trim() to dirName.take(13)
+
+    /** "Dec 12, 11:41" from a "yyyyMMdd-HHmm" stamp; the raw stamp if it does not parse. */
+    fun dateLine(stamp: String, locale: Locale = Locale.getDefault()): String = try {
+        java.time.LocalDateTime.parse(stamp, java.time.format.DateTimeFormatter.ofPattern("yyyyMMdd-HHmm"))
+            .format(java.time.format.DateTimeFormatter.ofPattern("MMM d, HH:mm", locale))
+    } catch (e: java.time.format.DateTimeParseException) { stamp }
 
     /** Films split into rows of [across]; the last row is shorter, never padded here. */
     fun <T> rows(items: List<T>, across: Int): List<List<T>> = items.chunked(across.coerceAtLeast(1))

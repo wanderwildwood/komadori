@@ -116,7 +116,7 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
             setTextColor(Color.WHITE)
             gravity = Gravity.CENTER
             setOnClickListener { close() }
-        }, LinearLayout.LayoutParams(dp(52), dp(52)))
+        }, LinearLayout.LayoutParams(dp(Films.BACK_DP), dp(Films.BACK_DP)))
         header.addView(TextView(act).apply {
             text = act.getString(R.string.films_title)
             textSize = 18f
@@ -228,7 +228,8 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
 
     private fun card(info: Info): View {
         val here = info.dir == host.current()
-        val (title, stamp) = Films.title(info.dir.name)
+        val (named, stamp) = Films.title(info.dir.name)
+        val title = named.ifEmpty { act.getString(R.string.films_untitled) }
         val card = LinearLayout(act).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
@@ -294,8 +295,8 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
-        if (stamp.isNotEmpty()) text.addView(TextView(act).apply {
-            this.text = stamp
+        text.addView(TextView(act).apply {
+            this.text = Films.dateLine(stamp)
             textSize = 11f
             setTextColor(grey)
         })
@@ -322,7 +323,7 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
             act.getString(R.string.films_delete),
         )
         AlertDialog.Builder(act)
-            .setTitle(Films.title(info.dir.name).first)
+            .setTitle(Films.title(info.dir.name).first.ifEmpty { act.getString(R.string.films_untitled) })
             .setItems(labels) { _, which ->
                 when (which) {
                     0 -> host.rename(info.dir)

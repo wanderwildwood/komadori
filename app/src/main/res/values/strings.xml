@@ -5,6 +5,7 @@
     <string name="films_back">Back</string>
     <string name="films_back_glyph">‹</string>
     <string name="films_new">+ New film</string>
+    <string name="films_untitled">Untitled</string>
     <string name="films_open_tag">open</string>
     <string name="films_more">⋯</string>
     <string name="films_more_desc">More</string>
