@@ -4039,6 +4039,8 @@ class CaptureActivity : Activity() {
 
             MenuItem("Import images") { pickImages() },
 
+            MenuItem(soundMenuLabel()) { openSoundMenu() },
+
             MenuItem("Films") { openSequenceCatalog() },
         MenuItem("Focus…") { showMenu("Focus", focusMenu(), ::openMenu) },
         MenuItem("Marks…") { showMenu("Marks", marksMenu(), ::openMenu) },
@@ -5985,6 +5987,11 @@ class CaptureActivity : Activity() {
         // Keying goes in the export rather than the capture: the frames stay exactly
         // as shot, and the key can be re-run with different tolerances without
         // reshooting anything.
+        // The sound track, cut at the film's end. From the pre-pass's subdirectory
+        // when there is one, since the command then runs from there.
+        val (soundIn, soundOut) = Soundtrack.find(dir)?.let {
+            Soundtrack.commandArgs(it.name, Mp4Plan.durationUs(holds, baseFps), preamble.isNotEmpty())
+        } ?: ("" to "")
         // Same guard as export.txt: this is written on the same full card.
         runCatching {
         if (chromaKey) {
@@ -5992,7 +5999,7 @@ class CaptureActivity : Activity() {
                 preamble +
                 "# Green screen. 0.08/0.05 are the tolerances that held on this\n" +
                 "# practice's own footage; 0.25 keys out the puppet as well.\n" +
-                "ffmpeg -noautorotate -f concat -safe 0 -i export.txt -r $baseFps " +
+                "ffmpeg -noautorotate -f concat -safe 0 -i export.txt " + soundIn + "-r $baseFps " +
                 "-vf \"${cropFilter?.plus(",") ?: ""}" +
                 // ffmpeg's chromakey refuses a similarity of zero, and the slider
                 // reaches it -- writing a command that fails at render time with the
@@ -6002,7 +6009,7 @@ class CaptureActivity : Activity() {
                 "${String.format(java.util.Locale.US, "%.3f", keySmoothness)}," +
                 "despill=type=green:mix=${String.format(java.util.Locale.US, "%.2f", keySpill)}:expand=0" +
                 eqs.joinToString("") { ",$it" } + "\" " +
-                "-c:v qtrle -movflags +faststart \"${dir.name}-keyed.mov\"\n" +
+                soundOut + "-c:v qtrle -movflags +faststart \"${dir.name}-keyed.mov\"\n" +
                 "\n# Over a background instead, keeping it all in one pass:\n" +
                 "# ffmpeg -i BACKGROUND -f concat -safe 0 -i export.txt -r $baseFps \\\n" +
                 "#   -filter_complex \"[1:v]chromakey=0x00B140:0.08:0.05,despill=type=green[k];" +
@@ -6014,10 +6021,10 @@ class CaptureActivity : Activity() {
                 // EXIF tag that rotates an already-upright picture. The pixels are
                 // what was composed against, so they are what should be exported; on
                 // frames written since, the tag is 0 and this changes nothing.
-                "ffmpeg -noautorotate -f concat -safe 0 -i export.txt -r $baseFps " +
+                "ffmpeg -noautorotate -f concat -safe 0 -i export.txt " + soundIn + "-r $baseFps " +
                 (listOfNotNull(cropFilter).plus(eqs).takeIf { it.isNotEmpty() }
                     ?.let { "-vf \"${it.joinToString(",")}\" " } ?: "") +
-                "-pix_fmt yuv420p -c:v libx264 -crf 18 -movflags +faststart " +
+                soundOut + "-pix_fmt yuv420p -c:v libx264 -crf 18 -movflags +faststart " +
                 "\"${dir.name}.mp4\"\n")
         }
         }.onFailure {
@@ -6073,6 +6080,10 @@ class CaptureActivity : Activity() {
                 val uri = data?.data
                 if (resultCode == RESULT_OK && uri != null) runMp4Export(uri)
             }
+            Pickers.REQ_SOUND -> {
+                val uri = data?.data
+                if (resultCode == RESULT_OK && uri != null) importSound(uri)
+            }
             else -> return false
         }
         return true
@@ -6097,11 +6108,71 @@ class CaptureActivity : Activity() {
         val size = Mp4Plan.deliverySize(Mp4Plan.Dims(common.w, common.h), ratio)
         val holdList = fs.indices.map { holdAt(it) }
         val adjusts = fs.indices.map { metaAt(it).adjust }
+        val sound = projectDir?.let { Soundtrack.find(it) }
         val fps = baseFps
         mp4Flow.start({ out ->
             Mp4Encoder.Job(fs, holdList, fps, size, out,
-                filterFor = { i -> ColorAdjust.colorFilter(adjusts.getOrElse(i) { Adjust.NONE }) })
+                filterFor = { i -> ColorAdjust.colorFilter(adjusts.getOrElse(i) { Adjust.NONE }) },
+                sound = sound)
         }, target)
+    }
+
+    // ------------------------------------------------------- sound track
+
+    private val soundImport by lazy { SoundImport(this) }
+
+    private fun soundMenuLabel(): String =
+        if (projectDir?.let { Soundtrack.find(it) } != null) getString(R.string.menu_sound_on)
+        else getString(R.string.menu_sound_off)
+
+    /** No track yet: pick one. A track already: say what it is, replace or remove it. */
+    private fun openSoundMenu() {
+        val dir = projectDir
+        val track = dir?.let { Soundtrack.find(it) }
+        if (dir == null || track == null) { pickSound(); return }
+        val film = Mp4Plan.durationUs(frames().indices.map { holdAt(it) }, baseFps)
+        show(AlertDialog.Builder(this)
+            .setTitle(R.string.sound_title)
+            .setMessage(getString(R.string.sound_summary, track.name, String.format(Locale.US, "%.1f", film / 1e6)))
+            .setPositiveButton(R.string.sound_replace) { _, _ -> pickSound() }
+            .setNeutralButton(R.string.sound_remove) { _, _ -> removeSound(dir, track) }
+            .setNegativeButton(R.string.close, null))
+    }
+
+    private fun pickSound() {
+        if (blockedByWork("add sound")) return
+        runCatching { startActivityForResult(Pickers.openAudio(), Pickers.REQ_SOUND) }
+            .onFailure { say(getString(R.string.no_picker)) }
+    }
+
+    /** Copy, decode and (when it is not AAC) convert, off the main thread. */
+    private fun importSound(uri: android.net.Uri) {
+        if (blockedByWork("add sound")) return
+        val dir = requireProjectDir()
+        busy = true
+        say(getString(R.string.sound_importing))
+        Thread {
+            val r = soundImport.run(uri, dir)
+            runOnUiThread {
+                busy = false
+                when (r) {
+                    is SoundImport.Result.Done -> say(getString(
+                        if (r.converted) R.string.sound_added_converted else R.string.sound_added,
+                        String.format(Locale.US, "%.1f", r.peaks.durationUs / 1e6)))
+                    is SoundImport.Result.Cancelled -> say(getString(R.string.sound_cancelled))
+                    is SoundImport.Result.Failed -> say(getString(R.string.sound_failed, r.why), true)
+                }
+            }
+        }.start()
+    }
+
+    /** Set aside in .trash rather than erased; it is a copy, but a copy the film was timed to. */
+    private fun removeSound(dir: File, track: File) {
+        if (blockedByWork("remove the sound")) return
+        val moved = trashDir()?.let { track.renameTo(File(it, track.name)) } ?: false
+        if (!moved) track.delete()
+        File(dir, Soundtrack.PEAKS).delete()
+        say(getString(R.string.sound_removed))
     }
 
     // ------------------------------------------------------- picture adjustment

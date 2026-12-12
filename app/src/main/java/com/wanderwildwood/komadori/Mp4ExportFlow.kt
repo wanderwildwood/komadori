@@ -96,7 +96,8 @@ class Mp4ExportFlow(
         val mb = r.bytes / (1024.0 * 1024.0)
         show(AlertDialog.Builder(activity)
             .setTitle(R.string.mp4_saved_title)
-            .setMessage(activity.getString(R.string.mp4_saved, r.size.toString(),
+            .setMessage(activity.getString(
+                if (r.withSound) R.string.mp4_saved_sound else R.string.mp4_saved, r.size.toString(),
                 String.format(java.util.Locale.US, "%.1f", mb)))
             .setPositiveButton(R.string.share) { _, _ ->
                 runCatching {

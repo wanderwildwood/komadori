@@ -66,10 +66,12 @@ class Mp4Encoder(private val job: Job) {
         val target: File,
         /** A colour adjustment per frame, or null for none. */
         val filterFor: (Int) -> ColorFilter? = { null },
+        /** An AAC track to carry across unchanged, or null for a silent film. */
+        val sound: File? = null,
     )
 
     sealed class Result {
-        data class Done(val size: Mp4Plan.Dims, val bytes: Long) : Result()
+        data class Done(val size: Mp4Plan.Dims, val bytes: Long, val withSound: Boolean) : Result()
         object Cancelled : Result()
         data class Failed(val why: String) : Result()
     }
@@ -90,6 +92,7 @@ class Mp4Encoder(private val job: Job) {
         var input: Surface? = null
         var egl: EglInput? = null
         var muxer: MediaMuxer? = null
+        val audio = job.sound?.let { AudioPassthrough.open(it) }
         var wroteAny = false
         try {
             val fmt = MediaFormat.createVideoFormat(MIME, size.w, size.h).apply {
@@ -107,7 +110,8 @@ class Mp4Encoder(private val job: Job) {
             val mux = MediaMuxer(job.target.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             muxer = mux
 
-            val drain = Drain(codec, mux)
+            val durationUs = Mp4Plan.durationUs(job.holds, job.fps)
+            val drain = Drain(codec, mux, audio, durationUs)
 
             val frameBmp = Bitmap.createBitmap(size.w, size.h, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(frameBmp)
@@ -142,10 +146,11 @@ class Mp4Encoder(private val job: Job) {
             frameBmp.recycle()
             codec.signalEndOfInputStream()
             drain.pump(true)
+            drain.finishAudio()
             wroteAny = drain.started
             if (!drain.started) return Result.Failed("the encoder produced nothing")
             mux.stop()
-            return Result.Done(size, job.target.length())
+            return Result.Done(size, job.target.length(), audio != null)
         } catch (t: Throwable) {
             android.util.Log.e("komadori", "mp4 export failed", t)
             return Result.Failed(t.message ?: t.javaClass.simpleName)
@@ -157,12 +162,18 @@ class Mp4Encoder(private val job: Job) {
             // A muxer that never started cannot be stopped, and one that was stopped
             // above must not be stopped twice; release covers both.
             runCatching { muxer?.release() }
+            runCatching { audio?.close() }
             if (!wroteAny || cancelled) runCatching { job.target.delete() }
         }
     }
 
-    /** Takes the encoder's output into the muxer. */
-    private class Drain(val codec: MediaCodec, val muxer: MediaMuxer) {
+    /** Takes the encoder's output into the muxer, and the sound along beside it. */
+    private class Drain(
+        val codec: MediaCodec,
+        val muxer: MediaMuxer,
+        val audio: AudioPassthrough?,
+        val durationUs: Long,
+    ) {
         var started = false
         private var videoTrack = -1
         private val info = MediaCodec.BufferInfo()
@@ -181,6 +192,7 @@ class Mp4Encoder(private val job: Job) {
                     idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         check(!started) { "the encoder changed format twice" }
                         videoTrack = muxer.addTrack(codec.outputFormat)
+                        audio?.addTrack(muxer)
                         muxer.start()
                         started = true
                     }
@@ -191,12 +203,19 @@ class Mp4Encoder(private val job: Job) {
                             buf.position(info.offset)
                             buf.limit(info.offset + info.size)
                             muxer.writeSampleData(videoTrack, buf, info)
+                            // Interleaved as the picture goes, so a player does not
+                            // have to seek to the far end of the file for the sound.
+                            audio?.writeUpTo(muxer, info.presentationTimeUs, durationUs)
                         }
                         codec.releaseOutputBuffer(idx, false)
                         if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
                     }
                 }
             }
+        }
+
+        fun finishAudio() {
+            if (started) audio?.writeUpTo(muxer, durationUs, durationUs)
         }
     }
 

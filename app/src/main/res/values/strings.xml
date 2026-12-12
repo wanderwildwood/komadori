@@ -88,11 +88,26 @@
     <string name="mp4_failed">⚠ The film could not be exported: %1$s</string>
     <string name="mp4_saved_title">Film saved</string>
     <string name="mp4_saved">%1$s, %2$s MB.</string>
+    <string name="mp4_saved_sound">%1$s with sound, %2$s MB.</string>
     <string name="mp4_no_frames">No frames to export.</string>
     <string name="mp4_no_size">⚠ No frame could be read, so the film has no size — nothing exported</string>
     <string name="share_film">Share the film</string>
     <string name="share_none">No app on this phone can take the film</string>
     <string name="no_picker">No file picker available</string>
+
+    <!-- Sound track -->
+    <string name="menu_sound_off">Sound track: none — add one…</string>
+    <string name="menu_sound_on">Sound track…</string>
+    <string name="sound_title">Sound track</string>
+    <string name="sound_summary">%1$s. The film runs %2$ss; the sound is cut at its end in the export.</string>
+    <string name="sound_replace">Replace…</string>
+    <string name="sound_remove">Remove</string>
+    <string name="sound_importing">Bringing in the sound…</string>
+    <string name="sound_added">Sound track added — %1$ss, kept as it came</string>
+    <string name="sound_added_converted">Sound track added — %1$ss, converted to AAC</string>
+    <string name="sound_cancelled">Sound import cancelled</string>
+    <string name="sound_failed">⚠ The sound could not be brought in: %1$s</string>
+    <string name="sound_removed">Sound track removed (set aside in .trash)</string>
 
     <!-- Picture adjustment, applied at export -->
     <string name="menu_adjust">Adjust picture…</string>

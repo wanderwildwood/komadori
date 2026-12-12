@@ -26,6 +26,12 @@ data class FrameMeta(
     val card: Card? = null,
     /** Brightness, contrast and saturation, applied at export only. */
     val adjust: Adjust = Adjust.NONE,
+    /**
+     * A mark laid against the sound track -- a mouth shape, a beat -- on the frame it
+     * was animated on. Empty for none. A frame index, not a time, so it moves with
+     * the drawing; Soundtrack.marks gives it a time through the holds.
+     */
+    val label: String = "",
 ) {
     val isDefault get() = this == NONE
 
@@ -55,6 +61,7 @@ object FrameData {
         if (m.isDefault) return null
         val parts = mutableListOf("$KEY$index")
         m.card?.let { parts += "card=" + (if (it.dark) "d:" else "l:") + enc(it.text) }
+        if (m.label.isNotEmpty()) parts += "label=" + enc(m.label)
         if (!m.adjust.isIdentity) parts += "adj=" + listOf(
             m.adjust.brightness, m.adjust.contrast, m.adjust.saturation,
         ).joinToString(",") { java.lang.String.format(java.util.Locale.US, "%.3f", it) }
@@ -90,6 +97,7 @@ object FrameData {
                     val text = dec(v.substring(2)) ?: return null
                     m = m.copy(card = Card(text, dark))
                 }
+                "label" -> m = m.copy(label = dec(v) ?: return null)
                 "adj" -> {
                     // Parsed with toFloatOrNull, which reads only a point, and written
                     // in Locale.US for the same reason the export durations are.
