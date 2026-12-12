@@ -65,6 +65,17 @@ object Projects {
             ?: candidates.firstOrNull(usable)
 
     /**
+     * The number an appended frame takes.
+     *
+     * Past the highest number on disk as well as past the count. They are the same
+     * for a contiguous film; for one carrying a gap -- an insert interrupted between
+     * opening its slot and filling it -- the count is one short of the last name, and
+     * appending at count + 1 renamed the new picture over the film's last frame.
+     */
+    fun appendNumber(names: List<String>, count: Int): Int =
+        maxOf(count, names.maxOfOrNull { frameIndex(it) } ?: 0) + 1
+
+    /**
      * Where an undone delete goes back: where it was, or the end if the film has
      * since become shorter than that. Past the end it left a gap in the numbering,
      * and the append that later reached that number overwrote the restored frame.

@@ -222,4 +222,32 @@ class FrameOrderTest {
         assertEquals(0, Projects.undoSlot(5, 0))
         assertEquals(0, Projects.undoSlot(-1, 4))
     }
+
+    // ------------------------------------------------------------ append number
+
+    @Test
+    fun `an append to a contiguous film takes the next number`() {
+        val names = (1..5).map { "frame_%04d.jpg".format(it) }
+        assertEquals(6, Projects.appendNumber(names, 5))
+        assertEquals(1, Projects.appendNumber(emptyList(), 0))
+    }
+
+    /**
+     * The bug: an insert killed after opening its slot and before filling it leaves
+     * frames 1-3 and 5-11. Reopened, that counts as 10 frames, and an append at
+     * count + 1 was named frame_0011 -- renamed over the film's last frame.
+     */
+    @Test
+    fun `an append never takes the name of a frame already on disk`() {
+        val names = ((1..3) + (5..11)).map { "frame_%04d.jpg".format(it) }
+        val n = Projects.appendNumber(names, names.size)
+        assertEquals(12, n)
+        assertTrue("frame_%04d.jpg".format(n) !in names)
+    }
+
+    @Test
+    fun `a count ahead of the names on disk still wins`() {
+        // A frame counted in this session whose file has not been listed yet.
+        assertEquals(7, Projects.appendNumber(listOf("frame_0001.jpg"), 6))
+    }
 }

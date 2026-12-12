@@ -7773,7 +7773,8 @@ class CaptureActivity : Activity() {
             // at all -- left a zero-length frame_XXXX.jpg in the sequence, counted by
             // frames() and handed to ffmpeg. The capture path already stages for this
             // reason; the import path did not.
-            val f = File(dir, "frame_%04d.jpg".format(frameCount + 1))
+            val f = File(dir, "frame_%04d.jpg".format(
+                Projects.appendNumber(frames().map { it.name }, frameCount)))
             val staged = File(dir, ".pending-import.jpg")
             if (runCatching { staged.writeBytes(out) }.isFailure) {
                 runCatching { staged.delete() }; failed++; continue
@@ -9252,9 +9253,13 @@ class CaptureActivity : Activity() {
             val aimTaken = useAim
             val index: Int = when (useAim) {
                 Aim.APPEND -> {
+                    // Past the last name on disk as well as past the count, so a gap
+                    // left by an interrupted insert cannot put this frame over the
+                    // film's last one.
+                    val number = Projects.appendNumber(frames().map { it.name }, frameCount)
                     frameCount++
                     holds.add(1)
-                    frameCount
+                    number
                 }
                 Aim.REPLACE -> {
                     // The frame's own files are about to change underneath anything
