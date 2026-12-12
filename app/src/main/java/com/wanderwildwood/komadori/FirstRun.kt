@@ -1,0 +1,128 @@
+package com.wanderwildwood.komadori
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.View
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+
+/**
+ * Two pieces of help on the viewfinder, neither of which may get in the way of the
+ * shutter or tap-to-focus (nothing here except Got it takes touches):
+ *
+ *  - D2, a card over an empty film that says what to do, gone for good once frame 1
+ *    lands. It waits while D1 is showing.
+ *  - D1, three amber callouts on the very first launch, dismissed with Got it.
+ *
+ * [firstLaunch] is decided by the caller from one stored flag; [markSeen] stores it.
+ */
+class FirstRun(
+    private val ctx: Context,
+    private val host: FrameLayout,
+    firstLaunch: Boolean,
+    private val markSeen: () -> Unit,
+) {
+    private var d1Showing = firstLaunch
+    private var frames = 0
+
+    private val card = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        setPadding(ctx.dpPx(14f), ctx.dpPx(10f), ctx.dpPx(14f), ctx.dpPx(10f))
+        background = GradientDrawable().apply {
+            setColor(Color.argb(190, 0, 0, 0)); cornerRadius = ctx.dpPx(10f).toFloat()
+            setStroke(ctx.dpPx(1f), Color.argb(120, 255, 200, 80))
+        }
+        fun line(res: Int, amber: Boolean = false, size: Float = 14f) = addView(TextView(ctx).apply {
+            text = ctx.getString(res)
+            textSize = size
+            setTextColor(if (amber) AMBER else Color.WHITE)
+        }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = ctx.dpPx(4f) })
+        line(R.string.empty_title, amber = true, size = 15f)
+        line(R.string.empty_1)
+        line(R.string.empty_2)
+        line(R.string.empty_3)
+        line(R.string.empty_foot, size = 12f)
+        visibility = View.GONE
+    }
+
+    private val panel = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    private val overlay = FrameLayout(ctx).apply { visibility = View.GONE }
+    private val badges = List(3) { i ->
+        TextView(ctx).apply {
+            text = "${i + 1}"; gravity = Gravity.CENTER; textSize = 13f
+            setTextColor(Color.BLACK)
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(AMBER) }
+        }
+    }
+
+    init {
+        host.addView(card, FrameLayout.LayoutParams(ctx.dpPx(300f), -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = ctx.dpPx(96f)
+        })
+        for (res in listOf(R.string.first_1, R.string.first_2, R.string.first_3)) {
+            panel.addView(TextView(ctx).apply {
+                text = ctx.getString(res); textSize = 14f
+                setTextColor(Color.BLACK)
+                setPadding(ctx.dpPx(10f), ctx.dpPx(6f), ctx.dpPx(10f), ctx.dpPx(6f))
+                background = GradientDrawable().apply { setColor(AMBER); cornerRadius = ctx.dpPx(8f).toFloat() }
+            }, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = ctx.dpPx(6f) })
+        }
+        panel.addView(Button(ctx).apply {
+            isAllCaps = false
+            text = ctx.getString(R.string.first_got_it)
+            setOnClickListener { dismiss() }
+        }, LinearLayout.LayoutParams(-2, ctx.dpPx(40f)))
+        overlay.addView(panel, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+        for (b in badges) overlay.addView(b, FrameLayout.LayoutParams(ctx.dpPx(22f), ctx.dpPx(22f), Gravity.TOP or Gravity.START))
+        host.addView(overlay, FrameLayout.LayoutParams(-1, -1))
+        overlay.visibility = if (d1Showing) View.VISIBLE else View.GONE
+    }
+
+    /** Called whenever the frame count may have changed. */
+    fun sync(frameCount: Int) {
+        frames = frameCount
+        if (frameCount > 0 && d1Showing) dismiss()
+        card.visibility = if (frameCount == 0 && !d1Showing) View.VISIBLE else View.GONE
+    }
+
+    private fun dismiss() {
+        d1Showing = false
+        overlay.visibility = View.GONE
+        markSeen()
+        sync(frames)
+    }
+
+    /**
+     * Put the callouts next to the bar. [barW] and [barH] are the bar's size in
+     * pixels; targets are in shutter, thumbnail, Settings order.
+     */
+    fun place(landscape: Boolean, barW: Int, barH: Int, shutter: View, thumb: View, settings: View) {
+        val hostW = host.width
+        val lp = panel.layoutParams as FrameLayout.LayoutParams
+        if (landscape) {
+            lp.gravity = Gravity.END or Gravity.CENTER_VERTICAL
+            lp.width = minOf(ctx.dpPx(260f), hostW - barW - ctx.dpPx(80f))
+            lp.rightMargin = barW + ctx.dpPx(12f); lp.bottomMargin = 0
+        } else {
+            lp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            lp.width = minOf(ctx.dpPx(340f), hostW - ctx.dpPx(24f))
+            lp.rightMargin = 0; lp.bottomMargin = barH + ctx.dpPx(12f)
+        }
+        panel.layoutParams = lp
+        val h = IntArray(2); host.getLocationInWindow(h)
+        listOf(shutter, thumb, settings).forEachIndexed { i, v ->
+            val p = IntArray(2); v.getLocationInWindow(p)
+            val blp = badges[i].layoutParams as FrameLayout.LayoutParams
+            val l = p[0] - h[0] + v.width - ctx.dpPx(16f)
+            val t = p[1] - h[1] - ctx.dpPx(4f)
+            if (blp.leftMargin != l || blp.topMargin != t) {
+                blp.leftMargin = l; blp.topMargin = t; badges[i].layoutParams = blp
+            }
+        }
+        // Badges 1..3 in the callout order: shutter, thumbnail, Settings.
+    }
+}

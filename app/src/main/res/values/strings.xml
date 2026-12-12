@@ -54,4 +54,22 @@
     <string name="privacy_rights_title">Your rights</string>
     <string name="privacy_rights">Under the GDPR you can ask to see the data held about you, to have it corrected or deleted, to limit or object to its use, to take a copy with you, to withdraw consent, and to complain to a data protection authority. Since the app keeps what it stores only on your phone, you can do most of this yourself: delete any sequence in the app, clear the app\'s data in Android\'s settings, or uninstall the app.</string>
     <!-- /shared-about -->
+    <string name="bar_review">Review</string>
+    <string name="bar_no_frames">no frames yet</string>
+    <string name="bar_settings">Settings</string>
+    <string name="bar_undo">Undo shot</string>
+    <string name="bar_compare">Compare (hold)</string>
+    <string name="bar_lock">Lock</string>
+    <string name="bar_mm">mm</string>
+    <string name="bar_onion">Onion</string>
+    <string name="status_not_locked">Not locked · exposure may drift</string>
+    <string name="empty_title">New film · 0 frames</string>
+    <string name="empty_1">1. Set the scene and tap the shutter.</string>
+    <string name="empty_2">2. Move the puppet a little. Tap again. The ghost of the last frame shows through.</string>
+    <string name="empty_3">3. Tap the thumbnail to play it back, edit and export.</string>
+    <string name="empty_foot">This note goes away after frame 1.</string>
+    <string name="first_1">1 · Tap to take frame 1. Volume keys work too.</string>
+    <string name="first_2">2 · Frames collect here. Tap to review, edit and export.</string>
+    <string name="first_3">3 · Everything else</string>
+    <string name="first_got_it">Got it</string>
 </resources>
