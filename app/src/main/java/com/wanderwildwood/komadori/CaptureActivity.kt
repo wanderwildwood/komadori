@@ -60,7 +60,9 @@ class CaptureActivity : Activity() {
     private lateinit var onion: OnionView
     private lateinit var status: TextView
     private lateinit var strip: LinearLayout
-    private lateinit var lensButton: Button
+    private lateinit var lensRow: LensRow
+    private lateinit var bar: ViewfinderBar
+    private lateinit var firstRun: FirstRun
     private lateinit var shutter: View
     private lateinit var counter: TextView
     private lateinit var manualPanel: LinearLayout
@@ -2163,7 +2165,7 @@ class CaptureActivity : Activity() {
             check("lock: controller holds a lock", held)
             check("lock: the chip says so", chip("Lock").contains("on"), chip("Lock"))
             check("lock: the status line does not still say 'not locked'",
-                !statusText().contains("not locked"), statusText())
+                !statusText().contains("ot locked"), statusText())
         })
         steps.add("unlock" to { toggleLock() })
         steps.add("check nothing still claims a lock" to {
@@ -3347,34 +3349,10 @@ class CaptureActivity : Activity() {
         // Above the picture and the guides, below the controls.
         root.addView(focusRing, FrameLayout.LayoutParams(dp(74), dp(74)))
 
-        // Shaped after Stop Motion Studio's capture screen: the picture fills the
-        // frame, a narrow strip on one edge carries the shutter and the frame count,
-        // and the onion-skin weight lives on the opposite edge under a thumb. Every
-        // other control is one tap away behind Settings rather than surrounding the
-        // thing being looked at.
-        strip = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            // A scrim, not a panel. At 82% black this was an opaque bar with the
-            // picture stopping dead against it, so the right-hand edge of the frame
-            // -- which is being composed, and is inside what the sensor captures --
-            // could not be seen at all. Fading in from fully clear keeps the buttons
-            // legible over a bright set without cutting a black band through the shot.
-            background = android.graphics.drawable.GradientDrawable(
-                android.graphics.drawable.GradientDrawable.Orientation.LEFT_RIGHT,
-                intArrayOf(Color.TRANSPARENT, Color.argb(110, 0, 0, 0), Color.argb(170, 0, 0, 0)))
-            setPadding(dp(8), dp(10), dp(8), dp(10))
-        }
-
-        // The lens picker — the one thing this app has that SMS cannot.
-        lensButton = Button(this).apply {
-            isAllCaps = false
-            textSize = 15f
-            text = "lens"
-            setOnClickListener { cycleLens() }
-        }
-        strip.addView(lensButton, LinearLayout.LayoutParams(-1, dp(40)).apply { bottomMargin = dp(10) })
-
+        // The control bar: bottom of the screen in portrait, down the right-hand edge
+        // in landscape (ViewfinderBar, sized by BarSizing). Lens pill and Lock sit
+        // top-left under the headroom line. `strip` stays the name of the bar so Review
+        // can hide and show it.
         shutter = View(this).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
                 shape = android.graphics.drawable.GradientDrawable.OVAL
@@ -3384,32 +3362,10 @@ class CaptureActivity : Activity() {
             setOnClickListener { shutterPressed() }
         }
         paintShutter()
-        strip.addView(shutter, LinearLayout.LayoutParams(dp(65), dp(65)).apply {
-            topMargin = dp(10); bottomMargin = dp(20)
-        })
-
-        strip.addView(button("Review") { openReview() }, LinearLayout.LayoutParams(-1, dp(45)).apply {
-            bottomMargin = dp(5)
-        })
-        strip.addView(button("Settings") { openMenu() }, LinearLayout.LayoutParams(-1, dp(45)))
-
-        counter = TextView(this).apply {
-            setTextColor(Color.WHITE); textSize = 13f; text = "0"
-            gravity = Gravity.CENTER
-            // The picture runs behind the controls now, so bare white text can land
-            // on a white wall. A shadow costs nothing and works over any set.
-            setShadowLayer(4f, 0f, 1f, Color.BLACK)
-        }
-        strip.addView(counter, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
-
-        // Lock is the other thing done constantly while shooting, so it stays out.
-        strip.addView(
-            stateButton("Lock", { if (controller.locked != null) "on" else null }) { toggleLock() },
-            LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(14) })
 
         // Held, not clicked -- so a touch listener rather than a click listener. The
         // whole point is that the comparison lasts exactly as long as the finger does.
-        compareButton = button("Compare") { }.apply {
+        compareButton = button(getString(R.string.bar_compare)) { }.apply {
             setOnTouchListener { v, e ->
                 when (e.actionMasked) {
                     MotionEvent.ACTION_DOWN -> { v.isPressed = true; showCompare(true) }
@@ -3426,19 +3382,26 @@ class CaptureActivity : Activity() {
                 true
             }
         }
-        strip.addView(compareButton, LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(8) })
-
-        // SMS keeps an undo in its capture rail, and this is the same idea in words:
-        // the frame just taken, taken back, without leaving the screen being worked on.
-        strip.addView(button("Undo shot") { undoLastShot() },
-            LinearLayout.LayoutParams(-1, dp(40)).apply { topMargin = dp(8) })
-
+        bar = ViewfinderBar(this, shutter, { openReview() }, { openMenu() },
+            button(getString(R.string.bar_undo)) { undoLastShot() }, compareButton as Button)
+        strip = bar
+        counter = bar.counter
         // Hard against the edge: a margin here left a black gutter down the side of
         // the picture.
-        root.addView(strip, FrameLayout.LayoutParams(dp(110), -1, Gravity.END))
-        strip.addOnLayoutChangeListener { _, _, t, _, b, _, ot, _, ob ->
-            if (b - t != ob - ot) strip.post { fitStrip() }
+        root.addView(bar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        bar.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
+            if (r - l != or_ - ol || b - t != ob - ot) bar.post { applyBarInsets() }
         }
+        root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
+            if (r - l != or_ - ol || b - t != ob - ot) root.post { fitBar() }
+        }
+
+        // The lens picker -- every lens visible, one tap to choose -- and Lock beside it.
+        lensRow = LensRow(this,
+            stateButton(getString(R.string.bar_lock), { if (controller.locked != null) "on" else null }) { toggleLock() })
+        root.addView(lensRow, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+            leftMargin = dp(14); topMargin = dp(42)
+        })
 
         // Onion weight on the opposite edge, vertical, where a thumb rests.
         val onionSlider = SeekBar(this).apply {
@@ -3478,6 +3441,13 @@ class CaptureActivity : Activity() {
         // ends up.
         root.addView(FrameLayout(this).apply {
             addView(onionSlider, FrameLayout.LayoutParams(dp(280), dp(40), Gravity.CENTER))
+            addView(TextView(this@CaptureActivity).apply {
+                text = getString(R.string.bar_onion); textSize = 10f
+                setTextColor(Color.argb(210, 255, 255, 255))
+                setShadowLayer(4f, 0f, 1f, Color.BLACK)
+                gravity = Gravity.CENTER
+                translationY = dp(150).toFloat()
+            }, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
             addView(onionBadge, FrameLayout.LayoutParams(dp(38), dp(38),
                 Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
                     // Clear of the storage line, which runs along the top edge and
@@ -3509,6 +3479,15 @@ class CaptureActivity : Activity() {
         }
         buildManualSliders()
         root.addView(manualPanel, FrameLayout.LayoutParams(dp(240), -2, Gravity.START or Gravity.BOTTOM))
+
+        // Empty-film card and the first-launch callouts. A new user only: someone who
+        // already has frames never sees the callouts, and the flag is set for them.
+        val prefs = getPreferences(MODE_PRIVATE)
+        val firstLaunch = prefs.getInt("firstRunSeen", 0) == 0 &&
+            allProjects().none { frameCountIn(it) > 0 }
+        if (!firstLaunch && prefs.getInt("firstRunSeen", 0) == 0) remember("firstRunSeen", 1)
+        firstRun = FirstRun(this, root, firstLaunch) { remember("firstRunSeen", 1) }
+        firstRun.sync(frameCount)
 
         // ---- review, drawn over everything while it is open ----
         reviewImage = ImageView(this).apply {
@@ -4121,57 +4100,50 @@ class CaptureActivity : Activity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
-    /** The strip's children as built: height, top and bottom margin, in pixels. */
-    private var stripBase: List<IntArray>? = null
-
     /**
-     * Shrink the capture strip until every control on it is on the screen.
-     *
-     * Built for a tall phone, the strip needs about 440dp. A phone on its side has
-     * 360 to 410, and the Kompakt 360, so Undo shot -- last in the column -- was
-     * simply below the edge of the screen. Everything is scaled by the same factor,
-     * so the column keeps its proportions; nothing changes where it already fits.
+     * Size the control bar for this screen and orientation: bottom bar in portrait,
+     * right-hand column in landscape, scaled by BarSizing so every control is on the
+     * screen (the job fitStrip did for the old strip).
      */
-    private fun fitStrip() {
-        val avail = strip.height - strip.paddingTop - strip.paddingBottom
-        if (avail <= 0) return
-        val base = stripBase ?: List(strip.childCount) { i ->
-            val c = strip.getChildAt(i)
-            val lp = c.layoutParams as LinearLayout.LayoutParams
-            intArrayOf(lp.height, lp.topMargin, lp.bottomMargin, lp.width,
-                c.paddingTop, c.paddingBottom)
-        }.also { stripBase = it }
-        var need = 0
-        for (i in 0 until strip.childCount) {
-            val c = strip.getChildAt(i)
-            if (c.visibility == View.GONE) continue
-            val h = base[i][0].takeIf { it >= 0 } ?: c.measuredHeight
-            need += h + base[i][1] + base[i][2]
-        }
-        if (need <= 0) return
-        // Not below 0.6: past that a button is smaller than a fingertip, and a screen
-        // that short is better served by the controls running off than by all of
-        // them being too small to press.
-        val f = (avail.toFloat() / need).coerceIn(0.6f, 1f)
-        for (i in 0 until strip.childCount) {
-            val c = strip.getChildAt(i)
-            val lp = c.layoutParams as LinearLayout.LayoutParams
-            val b = base[i]
-            if (b[0] >= 0) lp.height = (b[0] * f).toInt()
-            // The shutter is a circle, so it shrinks both ways.
-            if (c === shutter && b[3] >= 0) lp.width = (b[3] * f).toInt()
-            lp.topMargin = (b[1] * f).toInt()
-            lp.bottomMargin = (b[2] * f).toInt()
-            // A button's own vertical padding is what clips its label when it gets
-            // shorter, so it gives way first.
-            if (c is Button) {
-                c.minHeight = 0; c.minimumHeight = 0
-                c.setPadding(c.paddingLeft, (b[4] * f * f).toInt(), c.paddingRight, (b[5] * f * f).toInt())
-            }
-            c.layoutParams = lp
-        }
+    private fun fitBar() {
+        val host = bar.parent as? View ?: return
+        if (host.width <= 0 || host.height <= 0) return
+        val d = resources.displayMetrics.density
+        val land = BarSizing.isLandscape(host.width, host.height)
+        val f = BarSizing.scale(land, host.width / d, host.height / d)
+        val lp = bar.layoutParams as FrameLayout.LayoutParams
+        if (land) { lp.width = (BarSizing.wantedDp(true).first * f * d).toInt(); lp.height = -1; lp.gravity = Gravity.END }
+        else { lp.width = -1; lp.height = -2; lp.gravity = Gravity.BOTTOM }
+        bar.layoutParams = lp
+        bar.layoutFor(land, f)
+        val barW = if (land) lp.width else 0
+        lensRow.fit(f, host.width - dp(14) - dp(8) - barW)
         if (BuildConfig.DEBUG) android.util.Log.i("komadori.layout",
-            "strip: ${avail}px free, ${need}px wanted -> x${"%.2f".format(f)}")
+            "bar: ${host.width}x${host.height}px land=$land -> x${"%.2f".format(f)}")
+        bar.post { applyBarInsets() }
+    }
+
+    /** Keep the status line, scopes and manual sliders clear of the bar. */
+    private fun applyBarInsets() {
+        val host = bar.parent as? View ?: return
+        if (bar.width <= 0 || bar.height <= 0) return
+        val land = BarSizing.isLandscape(host.width, host.height)
+        val rightClear = if (land) bar.width else 0
+        val bottomClear = if (land) 0 else bar.height
+        fun FrameLayout.LayoutParams.set(r: Int, b: Int): Boolean {
+            if (rightMargin == r && bottomMargin == b) return false
+            rightMargin = r; bottomMargin = b; return true
+        }
+        (status.layoutParams as FrameLayout.LayoutParams).let {
+            if (it.set(rightClear + dp(14), bottomClear + dp(10))) status.layoutParams = it
+        }
+        (histogram.layoutParams as FrameLayout.LayoutParams).let {
+            if (it.set(rightClear + dp(10), bottomClear + dp(52))) histogram.layoutParams = it
+        }
+        (manualPanel.layoutParams as FrameLayout.LayoutParams).let {
+            if (it.set(0, bottomClear)) manualPanel.layoutParams = it
+        }
+        firstRun.place(land, bar.width, bar.height, bar.shutterTarget, bar.thumbTarget, bar.settingsTarget)
     }
 
     /** Step to the next lens, wrapping. One control instead of one button per lens. */
@@ -8707,7 +8679,7 @@ class CaptureActivity : Activity() {
         lenses = Lenses.discoverRear(cm)
         if (lenses.isEmpty()) { status.text = "No rear lens available."; return }
 
-        lensButton.text = lenses.firstOrNull()?.label ?: "lens"
+        lensRow.pill.setLenses(lenses) { select(it) }
 
         preview.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(st: SurfaceTexture, w: Int, h: Int) {
@@ -8735,6 +8707,7 @@ class CaptureActivity : Activity() {
             pullFrom = null; pullTo = null
         }
         current = lens
+        lensRow.pill.setCurrent(lens.id)
         val st = preview.surfaceTexture ?: return
         val size = controller.previewSizeFor(lens)
         bufferSize = size
@@ -8931,14 +8904,17 @@ class CaptureActivity : Activity() {
 
     private fun describe(lens: Lens): String {
         val l = controller.effective()
-        val lockPart = if (l == null) "not locked"
+        val lockPart = if (l == null) getString(R.string.status_not_locked)
             else "${l.shutterLabel} · ISO ${l.iso} · focus ${l.focusLabel()} · " +
                  "${controller.pinnedStageNames().size} stages pinned"
         val version = runCatching {
             packageManager.getPackageInfo(packageName, 0).versionName
         }.getOrNull() ?: "?"
-        if (::lensButton.isInitialized) lensButton.text = lens.label
-        if (::counter.isInitialized) counter.text = "$frameCount"
+        if (::lensRow.isInitialized) lensRow.pill.setCurrent(lens.id)
+        if (::bar.isInitialized) {
+            bar.showFrames(frames().lastOrNull(), frameCount)
+            firstRun.sync(frameCount)
+        }
         // busy repaints through its own setter; isCapturing belongs to the controller
         // and changes without passing through here, so the routine refresh carries it.
         paintShutter()
