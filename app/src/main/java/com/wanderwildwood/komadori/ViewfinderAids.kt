@@ -27,7 +27,6 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
         fun frames(): List<File>
         fun holdAt(i: Int): Int
         fun baseFps(): Int
-        fun backAndForth(): Boolean
         fun projectDir(): File?
         fun requireProjectDir(): File
         fun say(msg: String)
@@ -73,6 +72,9 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
     /** Frames the Play chip covers: 6, 12, 24, or 0 for all. */
     var quickCount: Int = QuickPlay.DEFAULT_COUNT
 
+    /** How the Play chip plays them: in a loop until stopped (the default), once, or back and forth. */
+    var quickMode: QuickPlay.Mode = QuickPlay.DEFAULT_MODE
+
     val playView = ImageView(ctx).apply {
         scaleType = ImageView.ScaleType.FIT_XY
         setBackgroundColor(Earth.GROUND)
@@ -81,6 +83,7 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
 
     private val player = QuickPlayer(playView)
 
+    /** Play; while it plays it reads Stop and is moss, the way anything switched on is. */
     val playChip = TextView(ctx).apply {
         text = ctx.getString(R.string.bar_play)
         setOnClickListener { togglePlay() }
@@ -88,21 +91,44 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
 
     val isPlaying: Boolean get() = player.isPlaying
 
+    /** How many times the frames have been shown right through since Play was pressed. */
+    val playPasses: Int get() = player.passes
+
+    /** How long one pass of the frames last played takes, in milliseconds. */
+    var playPassMillis = 0L
+        private set
+
     fun quickLabel(): String =
         if (quickCount == 0) ctx.getString(R.string.quickplay_all)
         else ctx.getString(R.string.quickplay_last, quickCount)
 
-    fun styleLabel(): String =
-        ctx.getString(if (host.backAndForth()) R.string.quickplay_back_forth else R.string.quickplay_loop)
-
-    fun menuLabel(): String = ctx.getString(R.string.quickplay_menu, quickLabel(), styleLabel())
+    fun styleLabel(): String = ctx.getString(when (quickMode) {
+        QuickPlay.Mode.LOOP -> R.string.quickplay_loop
+        QuickPlay.Mode.ONCE -> R.string.quickplay_once
+        QuickPlay.Mode.BACK_FORTH -> R.string.quickplay_back_forth
+    })
 
     fun cycleCount() {
+        stopPlay()
         quickCount = QuickPlay.nextCount(quickCount)
         host.remember("quickPlayCount", quickCount)
     }
 
+    fun cycleMode() {
+        stopPlay()
+        quickMode = QuickPlay.nextMode(quickMode)
+        host.remember(MODE_KEY, quickMode.stored)
+    }
+
     fun stopPlay() { if (player.isPlaying) player.stop() }
+
+    /** The chip as it stands: Stop and lit while playing, Play and plain otherwise. */
+    private fun paintPlayChip() {
+        val on = player.isPlaying
+        playChip.text = ctx.getString(if (on) R.string.bar_play_stop else R.string.bar_play)
+        playChip.dress(if (on) EarthViews.Look.ON else EarthViews.Look.PLAIN)
+        playChip.isSelected = on
+    }
 
     private fun togglePlay() {
         if (player.isPlaying) { player.stop(); return }
@@ -112,10 +138,14 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
             QuickPlay.Refusal.ONE_FRAME -> { host.say(ctx.getString(R.string.quickplay_one)); return }
             null -> {}
         }
-        val plan = QuickPlay.plan(fs.size, quickCount, host.backAndForth(), host.baseFps()) { host.holdAt(it) }
-        playChip.text = ctx.getString(R.string.bar_play_stop)
-        host.say(ctx.getString(R.string.quickplay_hint, quickLabel()))
-        player.start(fs, plan) { playChip.text = ctx.getString(R.string.bar_play) }
+        val plan = QuickPlay.plan(fs.size, quickCount, quickMode, host.baseFps()) { host.holdAt(it) }
+        val loop = QuickPlay.repeats(quickMode)
+        playPassMillis = QuickPlay.totalMillis(plan)
+        host.say(ctx.getString(if (loop) R.string.quickplay_hint_loop else R.string.quickplay_hint, quickLabel()))
+        // The callback is the one way back to "Play": a tap on Stop, the shutter, a
+        // frame taken, Review opening and the end of a single pass all come through it.
+        player.start(fs, plan, loop) { paintPlayChip() }
+        paintPlayChip()
     }
 
     // ----------------------------------------------------- reference still
@@ -226,4 +256,9 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
     }
 
     private fun dp(v: Float) = (v * ctx.resources.displayMetrics.density + 0.5f).toInt()
+
+    companion object {
+        /** The preference that holds [quickMode], as [QuickPlay.Mode.stored]. */
+        const val MODE_KEY = "quickPlayMode"
+    }
 }

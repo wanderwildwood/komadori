@@ -6,9 +6,41 @@ package com.wanderwildwood.komadori
  *
  * The run itself is [Play.lastRun] and the rate and holds are the film's own, so a
  * quick play shows exactly what Review would show for the same frames. This file
- * only adds the one-pass order and the durations.
+ * adds the order of one pass, the durations, and how the chip plays ([Mode]).
  */
 object QuickPlay {
+
+    /**
+     * How the chip plays its frames. [stored] is what the preference holds, so the
+     * names can change without moving anyone's choice.
+     */
+    enum class Mode(val stored: Int) {
+        /** First to last, over and over, until it is stopped. The default. */
+        LOOP(0),
+        /** First to last, once, then the live view again. */
+        ONCE(1),
+        /** First to last and back to the first, once. */
+        BACK_FORTH(2),
+    }
+
+    val DEFAULT_MODE = Mode.LOOP
+
+    /** What the preference reads as while nothing has been stored in it. */
+    const val MODE_NOT_SET = -1
+
+    /**
+     * The mode a stored value means. Nothing stored is the default: the chip's way of
+     * playing was never a stored choice before it had one of its own (it followed
+     * Review's), so everyone who has not chosen gets the loop. A value this build does
+     * not know is the default too.
+     */
+    fun modeFrom(stored: Int): Mode = Mode.values().firstOrNull { it.stored == stored } ?: DEFAULT_MODE
+
+    /** The next mode after [m], wrapping: loop, once, back and forth. */
+    fun nextMode(m: Mode): Mode = Mode.values().let { it[(it.indexOf(m) + 1) % it.size] }
+
+    /** Whether [m] starts over at the end of a pass instead of ending. */
+    fun repeats(m: Mode): Boolean = m == Mode.LOOP
 
     /** One frame on screen: its index in the film and how long it stays. */
     data class Step(val index: Int, val millis: Long)
@@ -41,9 +73,9 @@ object QuickPlay {
     /**
      * The frame indexes in the order they are shown, once through.
      *
-     * Loop: first to last. Back and forth: first to last and back to the first, with
+     * Forward: first to last. Back and forth: first to last and back to the first, with
      * the last frame shown once rather than twice at the turn, as Review's ping-pong
-     * does. Playback then ends, so a loop is one pass here, not a repeat.
+     * does. One pass either way; whether it starts over is [repeats].
      */
     fun order(count: Int, n: Int, backAndForth: Boolean): List<Int> {
         if (count < 2) return emptyList()
@@ -63,6 +95,10 @@ object QuickPlay {
             Step(i, (1000L * hold(i).coerceAtLeast(1)) / rate)
         }
     }
+
+    /** One pass of [mode]: a loop and a single play run forward, back and forth turns round. */
+    fun plan(count: Int, n: Int, mode: Mode, fps: Int, hold: (Int) -> Int): List<Step> =
+        plan(count, n, mode == Mode.BACK_FORTH, fps, hold)
 
     fun totalMillis(steps: List<Step>): Long = steps.sumOf { it.millis }
 }

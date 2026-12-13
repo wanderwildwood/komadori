@@ -1,13 +1,14 @@
 package com.wanderwildwood.komadori
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QuickPlayTest {
 
-    @Test fun `loop is the last n frames once, in order`() {
+    @Test fun `a forward pass is the last n frames once, in order`() {
         assertEquals(listOf(14, 15, 16, 17, 18, 19), QuickPlay.order(20, 6, false))
     }
 
@@ -58,5 +59,48 @@ class QuickPlayTest {
     @Test fun `a stored value that is not on offer falls back to 12`() {
         assertEquals(12, QuickPlay.sanitize(7))
         assertEquals(0, QuickPlay.sanitize(0))
+    }
+
+    @Test fun `the chip loops by default`() {
+        assertEquals(QuickPlay.Mode.LOOP, QuickPlay.DEFAULT_MODE)
+        assertTrue(QuickPlay.repeats(QuickPlay.DEFAULT_MODE))
+    }
+
+    @Test fun `someone who never chose how it plays gets the loop`() {
+        // Before the chip had a mode of its own nothing was stored for it, so every
+        // phone that updates reads as not set.
+        assertEquals(QuickPlay.Mode.LOOP, QuickPlay.modeFrom(QuickPlay.MODE_NOT_SET))
+        assertTrue(QuickPlay.Mode.values().none { it.stored == QuickPlay.MODE_NOT_SET })
+    }
+
+    @Test fun `a stored choice is kept, and one this build does not know is the loop`() {
+        for (m in QuickPlay.Mode.values()) assertEquals(m, QuickPlay.modeFrom(m.stored))
+        assertEquals(QuickPlay.Mode.LOOP, QuickPlay.modeFrom(99))
+        // The numbers are what phones have stored: they do not move.
+        assertEquals(listOf(0, 1, 2), QuickPlay.Mode.values().map { it.stored })
+    }
+
+    @Test fun `the mode choice cycles loop, once, back and forth and wraps`() {
+        assertEquals(QuickPlay.Mode.ONCE, QuickPlay.nextMode(QuickPlay.Mode.LOOP))
+        assertEquals(QuickPlay.Mode.BACK_FORTH, QuickPlay.nextMode(QuickPlay.Mode.ONCE))
+        assertEquals(QuickPlay.Mode.LOOP, QuickPlay.nextMode(QuickPlay.Mode.BACK_FORTH))
+    }
+
+    @Test fun `only the loop starts over, and once and back and forth still end`() {
+        assertTrue(QuickPlay.repeats(QuickPlay.Mode.LOOP))
+        assertFalse(QuickPlay.repeats(QuickPlay.Mode.ONCE))
+        assertFalse(QuickPlay.repeats(QuickPlay.Mode.BACK_FORTH))
+    }
+
+    @Test fun `one pass of each mode is the frames it had before`() {
+        val hold = { _: Int -> 1 }
+        val forward = QuickPlay.plan(20, 3, false, 10, hold)
+        assertEquals(forward, QuickPlay.plan(20, 3, QuickPlay.Mode.LOOP, 10, hold))
+        assertEquals(forward, QuickPlay.plan(20, 3, QuickPlay.Mode.ONCE, 10, hold))
+        assertEquals(listOf(17, 18, 19, 18, 17),
+            QuickPlay.plan(20, 3, QuickPlay.Mode.BACK_FORTH, 10, hold).map { it.index })
+        // A loop's pass ends on the last frame, so starting over shows the first again
+        // without a frame shown twice at the join.
+        assertEquals(19, QuickPlay.plan(20, 3, QuickPlay.Mode.LOOP, 10, hold).last().index)
     }
 }

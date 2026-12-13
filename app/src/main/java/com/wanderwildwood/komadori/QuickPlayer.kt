@@ -10,7 +10,8 @@ import java.io.File
 import java.util.concurrent.ArrayBlockingQueue
 
 /**
- * Plays a [QuickPlay] plan over the live view, once, then calls back.
+ * Plays a [QuickPlay] plan over the live view: once, then it calls back, or over and
+ * over until it is stopped.
  *
  * Frames are decoded on a worker a few steps ahead of the clock (a quarter-size
  * decode of a 12-megapixel frame is too slow to do on the UI thread at film rate),
@@ -35,13 +36,26 @@ class QuickPlayer(private val view: ImageView) {
     private var shown: Bitmap? = null
     private var gen = 0
 
+    private var looping = false
+
     var isPlaying = false
         private set
 
-    fun start(files: List<File>, plan: List<QuickPlay.Step>, finished: () -> Unit) {
+    /** How many times the plan has been shown through to its end since [start]. */
+    var passes = 0
+        private set
+
+    /**
+     * Show [plan]. With [loop] it starts over at its end and goes on until [stop];
+     * without, it ends after one pass. [finished] is called either way, once, when the
+     * live view is back.
+     */
+    fun start(files: List<File>, plan: List<QuickPlay.Step>, loop: Boolean = false, finished: () -> Unit) {
         stop(notify = false)
         if (plan.isEmpty()) { finished(); return }
         isPlaying = true
+        looping = loop
+        passes = 0
         steps = plan
         next = 0
         onDone = finished
@@ -50,15 +64,19 @@ class QuickPlayer(private val view: ImageView) {
         val mine = ++gen
         worker = Thread {
             try {
-                for (st in plan) {
-                    if (mine != gen) return@Thread
-                    val bmp = files.getOrNull(st.index)?.let {
-                        BitmapFactory.decodeFile(it.absolutePath,
-                            BitmapFactory.Options().apply { inSampleSize = 4 })
+                // The same order the clock takes them in, pass after pass while looping,
+                // so the queue's head is always the frame the next step is waiting for.
+                do {
+                    for (st in plan) {
+                        if (mine != gen) return@Thread
+                        val bmp = files.getOrNull(st.index)?.let {
+                            BitmapFactory.decodeFile(it.absolutePath,
+                                BitmapFactory.Options().apply { inSampleSize = 4 })
+                        }
+                        // Blocks while three are ready; interrupted by stop().
+                        q.put(Slot(bmp))
                     }
-                    // Blocks while three are ready; interrupted by stop().
-                    q.put(Slot(bmp))
-                }
+                } while (loop && mine == gen)
             } catch (_: InterruptedException) {
             }
         }.also { it.isDaemon = true; it.start() }
@@ -71,7 +89,11 @@ class QuickPlayer(private val view: ImageView) {
         override fun run() {
             if (!isPlaying) return
             val q = queue ?: return
-            if (next >= steps.size) { finish(); return }
+            if (next >= steps.size) {
+                passes++
+                if (!looping) { finish(); return }
+                next = 0
+            }
             // Not decoded yet: look again shortly, and the frame on screen simply stays.
             if (q.isEmpty()) { ui.postDelayed(this, 8); return }
             val bmp = q.poll()?.bmp

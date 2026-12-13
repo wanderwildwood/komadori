@@ -94,6 +94,7 @@ enum class SettingId(val section: SettingSection, val kind: SettingKind, val lab
 
     ONION_MODE(SettingSection.SCREEN, SettingKind.CYCLE, R.string.set_onion_mode),
     PLAY_CHIP(SettingSection.SCREEN, SettingKind.CYCLE, R.string.set_play_chip),
+    PLAY_CHIP_MODE(SettingSection.SCREEN, SettingKind.CYCLE, R.string.set_play_chip_mode),
     REST_SCREEN(SettingSection.SCREEN, SettingKind.SWITCH, R.string.set_rest_screen),
 
     GESTURES(SettingSection.ABOUT, SettingKind.PAGE, R.string.set_gestures),

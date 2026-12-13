@@ -2634,7 +2634,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 265
+        val EXPECTED_CHECKS = 270
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -2754,6 +2754,60 @@ class CaptureActivity : Activity() {
             val band = onTheHoleBand(cameraControls())
             check("cutout: shown, no control is in the camera hole's band", band.isEmpty(), "$band in $cutoutPx")
         })
+        // ---- the Play chip: a loop until it is stopped ----
+        //
+        // Two frames, so one pass is short enough to have gone round by the next step
+        // at any rate a film is likely to have; the animator's own choices are put back.
+        val playCountBefore = aids.quickCount
+        val playModeBefore = aids.quickMode
+        fun chipReads(word: Int, lit: Boolean) =
+            aids.playChip.text.toString() == getString(word) && aids.playChip.isSelected == lit
+        steps.add("press Play on the camera, set to loop" to {
+            aids.stopPlay()
+            aids.quickCount = 2
+            aids.quickMode = QuickPlay.Mode.LOOP
+            aids.playChip.performClick()
+            check("play: while it plays the chip reads Stop and is lit",
+                aids.isPlaying && chipReads(R.string.bar_play_stop, true),
+                "playing=${aids.isPlaying} '${aids.playChip.text}' lit=${aids.playChip.isSelected}")
+        })
+        steps.add("check it is still going round, then tap Stop" to {
+            // Past the end of a pass and still playing is the loop. A film whose last
+            // two frames are held longer than a step has not come round yet, and then
+            // only "still playing" can be said of it.
+            check("play: it keeps looping until it is stopped",
+                aids.isPlaying && (aids.playPasses >= 1 || aids.playPassMillis > 1500L),
+                "playing=${aids.isPlaying} passes=${aids.playPasses} pass=${aids.playPassMillis}ms")
+            aids.playChip.performClick()
+            check("play: a tap on Stop ends it, and the chip reads Play again, unlit",
+                !aids.isPlaying && chipReads(R.string.bar_play, false),
+                "playing=${aids.isPlaying} '${aids.playChip.text}' lit=${aids.playChip.isSelected}")
+        })
+        steps.add("loop again, and press the shutter" to {
+            val before = frameCount
+            aids.playChip.performClick()
+            val started = aids.isPlaying
+            // Only while it plays: with nothing playing the press would take a frame.
+            if (started) shutterPressed()
+            check("play: the shutter stops the loop, takes no frame, and the chip reads Play",
+                started && !aids.isPlaying && chipReads(R.string.bar_play, false) &&
+                    frameCount == before && !controller.isCapturing,
+                "started=$started playing=${aids.isPlaying} frames $frameCount vs $before")
+        })
+        steps.add("play once" to {
+            aids.quickMode = QuickPlay.Mode.ONCE
+            aids.playChip.performClick()
+        })
+        steps.add("check a single play ended by itself" to {
+            check("play: set to once, it ends by itself and the chip reads Play",
+                (!aids.isPlaying && aids.playPasses == 1 && chipReads(R.string.bar_play, false)) ||
+                    aids.playPassMillis > 1500L,
+                "playing=${aids.isPlaying} passes=${aids.playPasses} pass=${aids.playPassMillis}ms")
+            aids.stopPlay()
+            aids.quickCount = playCountBefore
+            aids.quickMode = playModeBefore
+        })
+
         steps.add("lock exposure" to { lock() })
         steps.add("check the lock is claimed only if held" to {
             val held = controller.locked != null
@@ -4411,7 +4465,6 @@ class CaptureActivity : Activity() {
             override fun frames() = this@CaptureActivity.frames()
             override fun holdAt(i: Int) = this@CaptureActivity.holdAt(i)
             override fun baseFps() = this@CaptureActivity.baseFps
-            override fun backAndForth() = playMode == PlayMode.PINGPONG
             override fun projectDir() = this@CaptureActivity.projectDir
             override fun requireProjectDir() = this@CaptureActivity.requireProjectDir()
             override fun say(msg: String) = this@CaptureActivity.say(msg)
@@ -4424,6 +4477,9 @@ class CaptureActivity : Activity() {
             override fun runOnUi(r: Runnable) { runOnUiThread(r) }
         })
         aids.quickCount = QuickPlay.sanitize(getPreferences(MODE_PRIVATE).getInt("quickPlayCount", QuickPlay.DEFAULT_COUNT))
+        // Nothing stored is the loop: how the chip plays was never a stored choice before.
+        aids.quickMode = QuickPlay.modeFrom(
+            getPreferences(MODE_PRIVATE).getInt(ViewfinderAids.MODE_KEY, QuickPlay.MODE_NOT_SET))
         root.addView(aids.layer, FrameLayout.LayoutParams(-1, -1))
 
         preview = TextureView(this)
@@ -5349,8 +5405,8 @@ class CaptureActivity : Activity() {
                 if (intervalMs == 0L) getString(R.string.set_off) else intervalLabel(intervalMs))
             SettingId.TEST_SHOTS -> SettingRow(id, on = testMode)
             SettingId.MANUAL_CONTROLS -> SettingRow(id, on = manualPanel.visibility == View.VISIBLE)
-            SettingId.PLAY_CHIP -> SettingRow(id, value =
-                getString(R.string.set_play_value, aids.quickLabel(), aids.styleLabel()))
+            SettingId.PLAY_CHIP -> SettingRow(id, value = aids.quickLabel())
+            SettingId.PLAY_CHIP_MODE -> SettingRow(id, value = aids.styleLabel())
             SettingId.REST_SCREEN -> SettingRow(id, on = restEnabled)
 
             SettingId.PEAKING -> SettingRow(id, on = peaking)
@@ -5456,6 +5512,7 @@ class CaptureActivity : Activity() {
                     else R.string.set_manual_msg_off))
             }
             SettingId.PLAY_CHIP -> aids.cycleCount()
+            SettingId.PLAY_CHIP_MODE -> aids.cycleMode()
             SettingId.REST_SCREEN -> {
                 restEnabled = !restEnabled
                 remember("restEnabled", if (restEnabled) 1 else 0)
@@ -11948,6 +12005,10 @@ class CaptureActivity : Activity() {
         // "0 missed" -- the one piece of accounting the animator has for a run they
         // did not watch.
         if (blockedByWork("shoot", evenWhileLanding = aim != Aim.APPEND)) return false
+        // A frame being taken ends quick play: the loop runs until it is stopped, and a
+        // frame from the interval or the self-timer would otherwise land behind a
+        // picture that is still playing the film as it was.
+        aids.stopPlay()
         // Snapshot the aim HERE, at the press, not where the frame lands.
         //
         // onFrameCaptured runs on the UI thread after the JPEG has been encoded and

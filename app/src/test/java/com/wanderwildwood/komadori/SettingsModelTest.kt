@@ -48,7 +48,7 @@ class SettingsModelTest {
         val film = setOf("FILM_NAME", "FILM_NOTE", "SOUND_TRACK", "IMPORT_IMAGES", "ASPECT",
             "GREEN_EXPORT", "LIVE_MATTE", "TUNE_GREEN", "FILMS")
         val settings = setOf("RESOLUTION", "DNG", "SHUTTER_SOUND", "REST_SCREEN", "RIG_WARNING",
-            "ONION_MODE", "PLAY_CHIP", "ROTATE_PREVIEW", "GESTURES", "ABOUT")
+            "ONION_MODE", "PLAY_CHIP", "PLAY_CHIP_MODE", "ROTATE_PREVIEW", "GESTURES", "ABOUT")
         for (id in SettingId.values()) {
             val want = when (id.name) {
                 in tools -> SettingPlace.TOOLS
