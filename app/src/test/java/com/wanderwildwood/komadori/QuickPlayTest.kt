@@ -12,8 +12,12 @@ class QuickPlayTest {
         assertEquals(listOf(14, 15, 16, 17, 18, 19), QuickPlay.order(20, 6, false))
     }
 
-    @Test fun `back and forth shows the last frame once at the turn and ends on the first`() {
-        assertEquals(listOf(17, 18, 19, 18, 17), QuickPlay.order(20, 3, true))
+    @Test fun `back and forth shows each end once at its turn, pass after pass`() {
+        assertEquals(listOf(17, 18, 19, 18), QuickPlay.order(20, 3, true))
+        // Two passes end to end: no frame is shown twice running.
+        val twice = QuickPlay.order(20, 3, true) + QuickPlay.order(20, 3, true)
+        assertTrue(twice.zipWithNext().none { (a, b) -> a == b })
+        assertEquals(listOf(17, 18, 19, 18, 17, 18, 19, 18), twice)
     }
 
     @Test fun `n larger than the film plays the whole film`() {
@@ -32,8 +36,8 @@ class QuickPlayTest {
         assertNull(QuickPlay.refusal(2))
     }
 
-    @Test fun `two frames back and forth is there and back`() {
-        assertEquals(listOf(0, 1, 0), QuickPlay.order(2, 12, true))
+    @Test fun `two frames back and forth is there and back, over and over`() {
+        assertEquals(listOf(0, 1), QuickPlay.order(2, 12, true))
     }
 
     @Test fun `durations follow the rate and honour holds`() {
@@ -86,10 +90,10 @@ class QuickPlayTest {
         assertEquals(QuickPlay.Mode.LOOP, QuickPlay.nextMode(QuickPlay.Mode.BACK_FORTH))
     }
 
-    @Test fun `only the loop starts over, and once and back and forth still end`() {
+    @Test fun `the loop and back and forth start over, and only once ends by itself`() {
         assertTrue(QuickPlay.repeats(QuickPlay.Mode.LOOP))
         assertFalse(QuickPlay.repeats(QuickPlay.Mode.ONCE))
-        assertFalse(QuickPlay.repeats(QuickPlay.Mode.BACK_FORTH))
+        assertTrue(QuickPlay.repeats(QuickPlay.Mode.BACK_FORTH))
     }
 
     @Test fun `one pass of each mode is the frames it had before`() {
@@ -97,7 +101,7 @@ class QuickPlayTest {
         val forward = QuickPlay.plan(20, 3, false, 10, hold)
         assertEquals(forward, QuickPlay.plan(20, 3, QuickPlay.Mode.LOOP, 10, hold))
         assertEquals(forward, QuickPlay.plan(20, 3, QuickPlay.Mode.ONCE, 10, hold))
-        assertEquals(listOf(17, 18, 19, 18, 17),
+        assertEquals(listOf(17, 18, 19, 18),
             QuickPlay.plan(20, 3, QuickPlay.Mode.BACK_FORTH, 10, hold).map { it.index })
         // A loop's pass ends on the last frame, so starting over shows the first again
         // without a frame shown twice at the join.

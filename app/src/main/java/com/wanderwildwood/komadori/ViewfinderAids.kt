@@ -72,7 +72,7 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
     /** Frames the Play chip covers: 6, 12, 24, or 0 for all. */
     var quickCount: Int = QuickPlay.DEFAULT_COUNT
 
-    /** How the Play chip plays them: in a loop until stopped (the default), once, or back and forth. */
+    /** How the Play chip plays them: in a loop (the default) or back and forth, until stopped, or once. */
     var quickMode: QuickPlay.Mode = QuickPlay.DEFAULT_MODE
 
     val playView = ImageView(ctx).apply {

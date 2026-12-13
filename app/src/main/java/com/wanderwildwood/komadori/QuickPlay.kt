@@ -19,7 +19,7 @@ object QuickPlay {
         LOOP(0),
         /** First to last, once, then the live view again. */
         ONCE(1),
-        /** First to last and back to the first, once. */
+        /** First to last and back again, over and over, until it is stopped. */
         BACK_FORTH(2),
     }
 
@@ -39,8 +39,12 @@ object QuickPlay {
     /** The next mode after [m], wrapping: loop, once, back and forth. */
     fun nextMode(m: Mode): Mode = Mode.values().let { it[(it.indexOf(m) + 1) % it.size] }
 
-    /** Whether [m] starts over at the end of a pass instead of ending. */
-    fun repeats(m: Mode): Boolean = m == Mode.LOOP
+    /**
+     * Whether [m] starts over at the end of a pass instead of ending. Everything but a
+     * single play does: back and forth went there and back once, which was over before a
+     * move could be judged, and reads as the loop's other way of going round.
+     */
+    fun repeats(m: Mode): Boolean = m != Mode.ONCE
 
     /** One frame on screen: its index in the film and how long it stays. */
     data class Step(val index: Int, val millis: Long)
@@ -73,8 +77,9 @@ object QuickPlay {
     /**
      * The frame indexes in the order they are shown, once through.
      *
-     * Forward: first to last. Back and forth: first to last and back to the first, with
-     * the last frame shown once rather than twice at the turn, as Review's ping-pong
+     * Forward: first to last. Back and forth: first to last and back as far as the
+     * second, so that a pass repeated turns round cleanly at both ends -- the last frame
+     * shown once at its turn, and the first once at the other, as Review's ping-pong
      * does. One pass either way; whether it starts over is [repeats].
      */
     fun order(count: Int, n: Int, backAndForth: Boolean): List<Int> {
@@ -82,7 +87,7 @@ object QuickPlay {
         val run = Play.lastRun(count, if (n <= 0) count else n)
         val forward = run.toList()
         if (!backAndForth || forward.size < 2) return forward
-        return forward + forward.dropLast(1).reversed()
+        return forward + forward.drop(1).dropLast(1).reversed()
     }
 
     /**

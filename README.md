@@ -104,8 +104,8 @@ E Ink screen too.
   magnified: what is captured does not change
 - **Play** under the picture (with the controls shown) plays the last 6, 12 or 24 frames (or all of them)
   over the live view at the film's own timing, in a loop until it is stopped. While it
-  plays the chip reads Stop; the shutter stops it too, without taking a frame. Settings
-  can have it play once, or back and forth, instead
+  plays the chip reads Stop; the shutter stops it too, and takes its frame with the same
+  press. Settings can have it go back and forth instead, or play once
 - **Reference picture** held faintly over the live view, with its strength set in Tools.
   It belongs to the film and is never part of a frame or an export
 - **Shoot-day safeguards.** Before an interval run the app estimates how long the battery

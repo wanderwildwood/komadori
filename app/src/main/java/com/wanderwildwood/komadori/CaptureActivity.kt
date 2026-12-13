@@ -2789,16 +2789,28 @@ class CaptureActivity : Activity() {
                 !aids.isPlaying && chipReads(R.string.bar_play, false),
                 "playing=${aids.isPlaying} '${aids.playChip.text}' lit=${aids.playChip.isSelected}")
         })
+        var playShotFrom = -1
         steps.add("loop again, and press the shutter" to {
-            val before = frameCount
+            clearAim()
+            playShotFrom = frameCount
+            // A plain press: no timer and no interval to take the press for themselves.
+            val timerWas = selfTimerSeconds
+            selfTimerSeconds = 0
+            stopInterval(); intervalMs = 0
             aids.playChip.performClick()
             val started = aids.isPlaying
-            // Only while it plays: with nothing playing the press would take a frame.
+            // Only while it plays, so the frame below is the one that same press took.
             if (started) shutterPressed()
-            check("play: the shutter stops the loop, takes no frame, and the chip reads Play",
-                started && !aids.isPlaying && chipReads(R.string.bar_play, false) &&
-                    frameCount == before && !controller.isCapturing,
-                "started=$started playing=${aids.isPlaying} frames $frameCount vs $before")
+            selfTimerSeconds = timerWas
+            check("play: the shutter stops the loop and the chip reads Play",
+                started && !aids.isPlaying && chipReads(R.string.bar_play, false),
+                "started=$started playing=${aids.isPlaying} '${aids.playChip.text}'")
+        })
+        steps.add("check the same press took its frame, and take it back" to {
+            check("play: and the same press took a frame", playShotFrom >= 0 && frameCount == playShotFrom + 1,
+                "frames $frameCount, were $playShotFrom")
+            // The test's own frame goes again, leaving the film as it was.
+            if (frameCount == playShotFrom + 1) undoLastShot()
         })
         steps.add("play once" to {
             aids.quickMode = QuickPlay.Mode.ONCE
@@ -12069,10 +12081,11 @@ class CaptureActivity : Activity() {
      * way back from having started one by mistake.
      */
     private fun shutterPressed() {
-        // A press during quick play stops the playback and takes NO frame: the animator
-        // is watching a move, not aiming, and a frame taken the instant they reach for
-        // the shutter to stop the clip would be the wrong one. Press again to shoot.
-        if (aids.isPlaying) { aids.stopPlay(); return }
+        // A press during quick play stops the playback and goes on to be the press it
+        // is. It used to stop and take nothing, so every frame after a look at the move
+        // cost two presses; the loop runs until it is stopped, and the hand that reaches
+        // for the shutter has seen what it wanted and is ready for the next frame.
+        if (aids.isPlaying) aids.stopPlay()
         // An interval: the press that starts it, and the press that stops it. Pressing
         // during a run used to add a stray frame and leave the run going.
         if (intervalRunning) { stopIntervalRun(); return }
