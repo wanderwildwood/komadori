@@ -3,9 +3,8 @@ package com.wanderwildwood.komadori
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Color
 import android.graphics.Insets
-import android.graphics.drawable.GradientDrawable
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
@@ -16,8 +15,6 @@ import java.io.File
 import kotlin.math.min
 
 internal fun Context.dpPx(v: Float): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
-
-internal const val AMBER = 0xFFFFC850.toInt()
 
 /**
  * How big the control bar is allowed to be, as a pure function so a short screen
@@ -31,17 +28,20 @@ object BarSizing {
     /** Below this a button is smaller than a fingertip; better to run off the edge. */
     const val MIN_SCALE = 0.6f
 
-    /** The bar's size at scale 1, in dp: width, height. */
+    /**
+     * The bar's size at scale 1, in dp: width, height. The same whether the controls are
+     * shown or hidden, so the picture above it (or beside it) never moves when they are.
+     */
     fun wantedDp(landscape: Boolean): Pair<Float, Float> =
         if (landscape) 116f to (LANDSCAPE_BASE_HEIGHT_DP + CHIPS * CHIP_PITCH_DP) else 300f to 140f
 
-    /** Chips under the shutter row: Undo shot, Compare, Play. */
-    const val CHIPS = 3
+    /** The row of chips the shown controls add: Play, Compare, Undo shot, Settings. */
+    const val CHIPS = 4
 
-    /** Each chip is 32dp high with a 4dp gap above it (landscape stacks them). */
+    /** Each chip is 32dp high with a 4dp gap above it (landscape stacks them; upright they are one row, 40dp). */
     const val CHIP_PITCH_DP = 36f
 
-    /** Everything in the landscape column except the chips. */
+    /** Everything in the landscape column except the chips: the Controls button, the shutter, Review. */
     const val LANDSCAPE_BASE_HEIGHT_DP = 244f
 
     /**
@@ -49,7 +49,7 @@ object BarSizing {
      * their labels at 12sp (about 6.5dp a letter) plus padding and margins. The row
      * must fit inside the bar's width less its padding.
      */
-    fun portraitChipRowDp(): Float = listOf("Undo shot", "Compare (hold)", "Play")
+    fun portraitChipRowDp(): Float = listOf("Play", "Compare", "Undo shot", "Settings")
         .sumOf { (it.length * 6.5 + 16 + 8).toDouble() }.toFloat()
 
     fun isLandscape(widthPx: Int, heightPx: Int) = widthPx > heightPx
@@ -67,9 +67,17 @@ object BarSizing {
 }
 
 /**
- * The capture screen's control bar: last-frame thumbnail with its count and the word
- * Review, the shutter, Settings, and three chips (Undo shot, Compare, Play). Bottom of the
- * screen in portrait, down the right-hand edge in landscape; [layoutFor] switches it.
+ * The capture screen's control bar, on the Earth ground, in two states.
+ *
+ *  - Hidden (the default): a Controls button, the shutter, and the frame count as quiet
+ *    words. Nothing else stands between the animator and the picture.
+ *  - Shown: a row of chips (Play, Compare, Undo shot, Settings), then Hide, the shutter,
+ *    and Review -- the last frame's thumbnail with the count.
+ *
+ * The bar is the same size either way ([BarSizing]): the chips' row is kept, empty, while
+ * the controls are hidden, so neither the picture nor the shutter moves when they change.
+ * Bottom of the screen in portrait, down the right-hand edge in landscape; [layoutFor]
+ * switches it.
  */
 class ViewfinderBar(
     ctx: Context,
@@ -79,112 +87,153 @@ class ViewfinderBar(
     private val undo: TextView,
     private val compare: TextView,
     private val play: TextView,
+    private val onToggle: () -> Unit,
 ) : LinearLayout(ctx) {
 
     private val main = LinearLayout(ctx)
     private val chips = LinearLayout(ctx)
-    private val thumbColumn = LinearLayout(ctx)
-    private val thumbFrame = FrameLayout(ctx)
-    private val thumbImage = ImageView(ctx)
-    private val thumbEmpty = TextView(ctx)
-    /** The frame count, as a badge on the thumbnail. */
-    val counter = TextView(ctx)
-    private val reviewLabel = TextView(ctx)
     private val settings = TextView(ctx)
     private val cells = List(3) { FrameLayout(ctx) }
 
+    /** Controls (while hidden) or Hide (while shown): the one way between the two. */
+    val toggle = TextView(ctx)
+
+    /** The count as quiet words, while the controls are hidden. */
+    private val countBox = LinearLayout(ctx)
+    /** The frame count: the number in the quiet count, and on Review. */
+    val counter = TextView(ctx)
+    private val countWord = TextView(ctx)
+
+    /** Review: the last frame's thumbnail, the count, the word. Shown with the controls. */
+    private val review = LinearLayout(ctx)
+    private val thumbFrame = FrameLayout(ctx)
+    private val thumbImage = ImageView(ctx)
+    private val reviewCount = TextView(ctx)
+    private val reviewLabel = TextView(ctx)
+
     /** The views the first-run callouts point at. */
-    val thumbTarget: View get() = thumbFrame
+    val thumbTarget: View get() = review
     val shutterTarget: View get() = shutter
     val settingsTarget: View get() = settings
+    val undoTarget: View get() = undo
+    /** The quiet count, which the callouts point at while the controls are hidden. */
+    val countTarget: View get() = countBox
+
+    /** Whether the controls are shown. */
+    var shown = false
+        private set
 
     private var shownKey: String? = null
     private var gen = 0
 
     init {
         orientation = VERTICAL
+        setBackgroundColor(Earth.GROUND)
         main.gravity = Gravity.CENTER
         chips.gravity = Gravity.CENTER
 
+        toggle.apply {
+            gravity = Gravity.CENTER
+            maxLines = 1
+            dress()
+            setOnClickListener { onToggle() }
+        }
+
+        counter.apply {
+            text = "0"
+            setTextColor(Earth.TEXT)
+            typeface = EarthViews.face(ctx, 500)
+            gravity = Gravity.END
+        }
+        countWord.apply {
+            quiet()
+            gravity = Gravity.END
+        }
+        countBox.orientation = VERTICAL
+        countBox.gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        countBox.addView(counter, LayoutParams(-2, -2))
+        countBox.addView(countWord, LayoutParams(-2, -2))
+
         thumbImage.scaleType = ImageView.ScaleType.CENTER_CROP
         thumbImage.visibility = View.GONE
-        thumbEmpty.apply {
-            text = ctx.getString(R.string.bar_no_frames)
-            setTextColor(Color.argb(200, 255, 255, 255))
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                setColor(Color.argb(90, 0, 0, 0))
-                setStroke(ctx.dpPx(1.5f), Color.argb(200, 255, 255, 255), ctx.dpPx(4f).toFloat(), ctx.dpPx(3f).toFloat())
-                cornerRadius = ctx.dpPx(4f).toFloat()
-            }
-        }
-        counter.apply {
-            setTextColor(Color.BLACK)
-            gravity = Gravity.CENTER
-            text = "0"
-            visibility = View.GONE
-            background = GradientDrawable().apply {
-                setColor(AMBER); cornerRadius = ctx.dpPx(9f).toFloat()
-            }
-        }
+        thumbFrame.background = EarthViews.surface(ctx, Earth.GROUND, Earth.EDGE, radiusDp = 4f)
+        thumbFrame.clipToOutline = true
         thumbFrame.addView(thumbImage, FrameLayout.LayoutParams(-1, -1))
-        thumbFrame.addView(thumbEmpty, FrameLayout.LayoutParams(-1, -1))
-        thumbFrame.addView(counter, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.BOTTOM))
-
+        reviewCount.apply {
+            text = "0"
+            setTextColor(Earth.TEXT)
+            typeface = EarthViews.face(ctx, 500)
+        }
         reviewLabel.apply {
             text = ctx.getString(R.string.bar_review)
-            setTextColor(Color.WHITE)
-            gravity = Gravity.CENTER
-            setShadowLayer(4f, 0f, 1f, Color.BLACK)
+            quiet()
         }
-        thumbColumn.orientation = VERTICAL
-        thumbColumn.gravity = Gravity.CENTER_HORIZONTAL
-        thumbColumn.addView(thumbFrame)
-        thumbColumn.addView(reviewLabel)
-        thumbColumn.setOnClickListener { onReview() }
+        val reviewWords = LinearLayout(ctx).apply {
+            orientation = VERTICAL
+            addView(reviewCount, LayoutParams(-2, -2))
+            addView(reviewLabel, LayoutParams(-2, -2))
+        }
+        review.apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = EarthViews.pressable(ctx, EarthViews.Look.PLAIN)
+            isClickable = true
+            setOnClickListener { onReview() }
+            addView(thumbFrame)
+            addView(reviewWords, LayoutParams(-2, -2))
+        }
 
         settings.apply {
             text = ctx.getString(R.string.bar_settings)
-            gravity = Gravity.CENTER
             setOnClickListener { onSettings() }
         }
-        for (c in listOf(settings, undo, compare, play)) styleChip(c, filled = c === settings)
+        for (c in listOf(play, compare, undo, settings)) styleChip(c)
 
-        cells[0].addView(thumbColumn, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        cells[0].addView(toggle, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         cells[1].addView(shutter, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
-        cells[2].addView(settings, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        cells[2].addView(countBox, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        cells[2].addView(review, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         for (c in cells) main.addView(c)
-        chips.addView(undo)
-        chips.addView(compare)
-        chips.addView(play)
-        addView(main)
+        for (c in listOf(play, compare, undo, settings)) chips.addView(c)
         addView(chips)
+        addView(main)
+        setShown(false)
         layoutFor(false, 1f)
     }
 
-    private fun styleChip(t: TextView, filled: Boolean) {
-        t.isAllCaps = false
-        t.setTextColor(Color.WHITE)
+    private fun styleChip(t: TextView) {
+        t.dress()
         t.gravity = Gravity.CENTER
         t.minHeight = 0; t.minimumHeight = 0; t.minWidth = 0; t.minimumWidth = 0
-        t.setPadding(context.dpPx(6f), 0, context.dpPx(6f), 0)
         t.maxLines = 1
-        t.background = GradientDrawable().apply {
-            setColor(Color.argb(if (filled) 190 else 150, 30, 30, 30))
-            setStroke(context.dpPx(1f), Color.argb(170, 255, 255, 255))
-            cornerRadius = context.dpPx(16f).toFloat()
-        }
+        t.includeFontPadding = false
     }
 
-    /** Show the last frame (or the empty box) and the count. */
+    /**
+     * Show or hide the controls. Hidden keeps the chips' row in place but empty, so the bar
+     * keeps its size; the count stands where Review is.
+     */
+    fun setShown(on: Boolean) {
+        shown = on
+        chips.visibility = if (on) View.VISIBLE else View.INVISIBLE
+        review.visibility = if (on) View.VISIBLE else View.GONE
+        countBox.visibility = if (on) View.GONE else View.VISIBLE
+        toggle.text = context.getString(if (on) R.string.bar_hide else R.string.bar_controls)
+        toggle.contentDescription = context.getString(if (on) R.string.bar_hide_desc else R.string.bar_controls_desc)
+        val icon = context.getDrawable(if (on) R.drawable.ic_hide else R.drawable.ic_controls)
+        toggle.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, null, null, null)
+    }
+
+    /** Show the last frame (or an empty box) and the count. */
     fun showFrames(last: File?, count: Int) {
         counter.text = "$count"
-        counter.visibility = if (count > 0) View.VISIBLE else View.GONE
+        reviewCount.text = "$count"
+        countWord.text = resources.getQuantityString(R.plurals.bar_frames_word, count)
+        review.contentDescription = resources.getQuantityString(R.plurals.bar_review_desc, count, count)
         if (last == null || count == 0) {
             shownKey = null; gen++
             thumbImage.setImageDrawable(null)
             thumbImage.visibility = View.GONE
-            thumbEmpty.visibility = View.VISIBLE
             return
         }
         val key = "${last.absolutePath}|${last.lastModified()}|${last.length()}"
@@ -197,7 +246,6 @@ class ViewfinderBar(
                 if (mine == gen && bmp != null) {
                     thumbImage.setImageBitmap(bmp)
                     thumbImage.visibility = View.VISIBLE
-                    thumbEmpty.visibility = View.GONE
                 }
             }
         }.start()
@@ -214,50 +262,61 @@ class ViewfinderBar(
     /**
      * Lay the bar out for this orientation at this scale (see [BarSizing]). [clear] is
      * extra padding, in pixels, that keeps the controls out of a camera hole on the
-     * bar's side of the screen while its shade still reaches the edge
+     * bar's side of the screen while its ground still reaches the edge
      * (ViewfinderLayout.Result.barPad).
      */
     fun layoutFor(landscape: Boolean, f: Float, clear: Insets = Insets.NONE) {
         val c = context
         fun px(v: Float) = c.dpPx(v * f)
 
-        background = GradientDrawable(
-            if (landscape) GradientDrawable.Orientation.LEFT_RIGHT else GradientDrawable.Orientation.TOP_BOTTOM,
-            intArrayOf(Color.TRANSPARENT, Color.argb(110, 0, 0, 0), Color.argb(170, 0, 0, 0)))
         setPadding(px(8f) + clear.left, px(8f) + clear.top, px(8f) + clear.right, px(8f) + clear.bottom)
         gravity = if (landscape) Gravity.CENTER_VERTICAL else Gravity.CENTER_HORIZONTAL
 
+        // Upright the chips sit over the shutter's row, under the picture; on its side the
+        // column carries them under the shutter.
+        removeAllViews()
+        if (landscape) { addView(main); addView(chips) } else { addView(chips); addView(main) }
+
         main.orientation = if (landscape) VERTICAL else HORIZONTAL
         chips.orientation = if (landscape) VERTICAL else HORIZONTAL
-        val mainLp = LayoutParams(if (landscape) -1 else -1, -2)
-        main.layoutParams = mainLp
-        chips.layoutParams = LayoutParams(-1, -2).apply { topMargin = px(6f) }
+        main.layoutParams = LayoutParams(-1, -2)
+        chips.layoutParams = LayoutParams(-1, -2).apply {
+            if (landscape) topMargin = px(6f) else bottomMargin = px(8f)
+        }
 
         for (cell in cells) {
             cell.layoutParams = if (landscape)
                 LayoutParams(-1, -2).apply { topMargin = px(4f); bottomMargin = px(4f) }
             else LayoutParams(0, -2, 1f)
         }
-        val thumb = px(56f)
-        thumbFrame.layoutParams = LinearLayout.LayoutParams(thumb, thumb)
-        thumbEmpty.textSize = 9f * f
-        thumbEmpty.setPadding(px(2f), 0, px(2f), 0)
-        counter.textSize = 12f * f
-        counter.setPadding(px(6f), px(1f), px(6f), px(1f))
-        reviewLabel.textSize = 12f * f
-        reviewLabel.layoutParams = LinearLayout.LayoutParams(-2, -2).apply { topMargin = px(2f) }
+
+        toggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f * f)
+        toggle.compoundDrawablePadding = px(8f)
+        toggle.setPadding(px(10f), 0, px(12f), 0)
+        toggle.layoutParams = FrameLayout.LayoutParams(px(96f), px(48f), Gravity.CENTER)
 
         shutter.layoutParams = FrameLayout.LayoutParams(px(76f), px(76f), Gravity.CENTER)
 
-        settings.textSize = 14f * f
-        settings.layoutParams = FrameLayout.LayoutParams(px(84f), px(44f), Gravity.CENTER)
+        counter.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f * f)
+        countWord.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * f)
+        countBox.layoutParams = FrameLayout.LayoutParams(px(96f), -2,
+            if (landscape) Gravity.CENTER else Gravity.CENTER_VERTICAL or Gravity.END)
+        for (t in listOf(counter, countWord)) t.gravity = if (landscape) Gravity.CENTER else Gravity.END
+        countBox.gravity = if (landscape) Gravity.CENTER else Gravity.END or Gravity.CENTER_VERTICAL
 
-        for (t in listOf(undo, compare, play)) {
-            t.textSize = (if (landscape) 11f else 12f) * f
-            t.layoutParams = LinearLayout.LayoutParams(if (landscape) -1 else -2, px(32f)).apply {
-                if (landscape) topMargin = px(4f) else leftMargin = px(4f) ; rightMargin = if (landscape) 0 else px(4f)
-            }
-            t.setPadding(px(8f), 0, px(8f), 0)
+        review.setPadding(px(6f), px(6f), px(6f), px(6f))
+        review.layoutParams = FrameLayout.LayoutParams(px(96f), px(64f), Gravity.CENTER)
+        thumbFrame.layoutParams = LinearLayout.LayoutParams(px(36f), px(48f)).apply { rightMargin = px(8f) }
+        reviewCount.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f * f)
+        reviewLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * f)
+
+        val chipList = listOf(play, compare, undo, settings)
+        chipList.forEachIndexed { i, t ->
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, (if (landscape) 12f else 13f) * f)
+            t.setPadding(px(4f), 0, px(4f), 0)
+            t.layoutParams = if (landscape)
+                LinearLayout.LayoutParams(-1, px(32f)).apply { topMargin = px(4f) }
+            else LinearLayout.LayoutParams(0, px(40f), 1f).apply { if (i > 0) leftMargin = px(8f) }
         }
     }
 }

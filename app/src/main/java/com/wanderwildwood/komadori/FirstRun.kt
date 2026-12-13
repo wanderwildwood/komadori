@@ -1,7 +1,6 @@
 package com.wanderwildwood.komadori
 
 import android.content.Context
-import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
@@ -16,7 +15,9 @@ import android.widget.TextView
  *
  *  - D2, a card over an empty film that says what to do, gone for good once frame 1
  *    lands. It waits while D1 is showing.
- *  - D1, three amber callouts on the very first launch, dismissed with Got it.
+ *  - D1, three numbered callouts on the very first launch, dismissed with Got it. They
+ *    point at the shutter, the count and Controls while the controls are hidden, and at
+ *    the shutter, Review and Settings while they are shown ([setHidden]).
  *
  * [firstLaunch] is decided by the caller from one stored flag; [markSeen] stores it.
  */
@@ -32,20 +33,19 @@ class FirstRun(
     private val card = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
         setPadding(ctx.dpPx(14f), ctx.dpPx(10f), ctx.dpPx(14f), ctx.dpPx(10f))
-        background = GradientDrawable().apply {
-            setColor(Color.argb(190, 0, 0, 0)); cornerRadius = ctx.dpPx(10f).toFloat()
-            setStroke(ctx.dpPx(1f), Color.argb(120, 255, 200, 80))
-        }
-        fun line(res: Int, amber: Boolean = false, size: Float = 14f) = addView(TextView(ctx).apply {
+        background = EarthViews.surface(ctx, radiusDp = 10f)
+        fun line(res: Int, head: Boolean = false, size: Float = 14f) = addView(TextView(ctx).apply {
             text = ctx.getString(res)
             textSize = size
-            setTextColor(if (amber) AMBER else Color.WHITE)
+            setTextColor(Earth.TEXT)
+            if (head) typeface = EarthViews.face(ctx, 500)
         }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = ctx.dpPx(4f) })
-        line(R.string.empty_title, amber = true, size = 15f)
+        line(R.string.empty_title, head = true, size = 15f)
         line(R.string.empty_1)
         line(R.string.empty_2)
         line(R.string.empty_3)
         line(R.string.empty_foot, size = 12f)
+        (getChildAt(childCount - 1) as TextView).quiet()
         visibility = View.GONE
     }
 
@@ -54,26 +54,33 @@ class FirstRun(
     private val badges = List(3) { i ->
         TextView(ctx).apply {
             text = "${i + 1}"; gravity = Gravity.CENTER; textSize = 13f
-            setTextColor(Color.BLACK)
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(AMBER) }
+            setTextColor(Earth.INK)
+            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(Earth.TEXT) }
         }
     }
 
+    /** The three callouts' words, for the controls shown and for them hidden. */
+    private val shownWords = listOf(R.string.first_1, R.string.first_2, R.string.first_3)
+    private val hiddenWords = listOf(R.string.first_1, R.string.first_2_hidden, R.string.first_3_hidden)
+    private val callouts = ArrayList<TextView>()
+
     init {
         host.addView(card, FrameLayout.LayoutParams(ctx.dpPx(300f), -2, Gravity.TOP or Gravity.START))
-        for (res in listOf(R.string.first_1, R.string.first_2, R.string.first_3)) {
-            panel.addView(TextView(ctx).apply {
+        for (res in hiddenWords) {
+            val t = TextView(ctx).apply {
                 text = ctx.getString(res); textSize = 14f
-                setTextColor(Color.BLACK)
+                setTextColor(Earth.TEXT)
                 setPadding(ctx.dpPx(10f), ctx.dpPx(6f), ctx.dpPx(10f), ctx.dpPx(6f))
-                background = GradientDrawable().apply { setColor(AMBER); cornerRadius = ctx.dpPx(8f).toFloat() }
-            }, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = ctx.dpPx(6f) })
+                background = EarthViews.surface(ctx)
+            }
+            callouts.add(t)
+            panel.addView(t, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = ctx.dpPx(6f) })
         }
         panel.addView(Button(ctx).apply {
-            isAllCaps = false
             text = ctx.getString(R.string.first_got_it)
+            dress(EarthViews.Look.MAIN)
             setOnClickListener { dismiss() }
-        }, LinearLayout.LayoutParams(-2, ctx.dpPx(40f)))
+        }, LinearLayout.LayoutParams(-2, ctx.dpPx(44f)))
         overlay.addView(panel, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
         for (b in badges) overlay.addView(b, FrameLayout.LayoutParams(ctx.dpPx(22f), ctx.dpPx(22f), Gravity.TOP or Gravity.START))
         host.addView(overlay, FrameLayout.LayoutParams(-1, -1))
@@ -96,6 +103,11 @@ class FirstRun(
 
     private var inReview = false
 
+    /** Say what the callouts point at: the count and Controls while hidden, Review and Settings while shown. */
+    fun setHidden(hidden: Boolean) {
+        (if (hidden) hiddenWords else shownWords).forEachIndexed { i, res -> callouts[i].text = ctx.getString(res) }
+    }
+
     /** Review covers the picture; neither piece of help belongs over it. */
     fun hideForReview(on: Boolean) {
         inReview = on
@@ -105,7 +117,8 @@ class FirstRun(
 
     /**
      * Put the callouts where [lay] (ViewfinderLayout, dp) says: clear of the onion
-     * column, the lens row and the status line. Targets are shutter, thumbnail, Settings.
+     * column, the lens row and the status line. Targets are the shutter, then Review and
+     * Settings (controls shown) or the count and Controls (hidden).
      */
     fun place(lay: ViewfinderLayout.Result, shutter: View, thumb: View, settings: View) {
         val hostH = host.height / ctx.resources.displayMetrics.density

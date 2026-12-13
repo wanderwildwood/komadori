@@ -3,8 +3,6 @@ package com.wanderwildwood.komadori
 import android.app.AlertDialog
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.view.Gravity
 import android.view.View
@@ -47,15 +45,10 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
     /** Small "2.0x · tap to reset" chip, shown only while zoomed. Lives outside [layer]. */
     val zoomChip = TextView(ctx).apply {
         visibility = View.GONE
-        setTextColor(Color.WHITE)
         textSize = 12f
         gravity = Gravity.CENTER
+        dress()
         setPadding(dp(10f), dp(5f), dp(10f), dp(5f))
-        background = GradientDrawable().apply {
-            setColor(Color.argb(190, 30, 30, 30))
-            setStroke(dp(1f), Color.argb(170, 255, 255, 255))
-            cornerRadius = dp(16f).toFloat()
-        }
         setOnClickListener { layer.reset() }
     }
 
@@ -82,7 +75,7 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
 
     val playView = ImageView(ctx).apply {
         scaleType = ImageView.ScaleType.FIT_XY
-        setBackgroundColor(Color.BLACK)
+        setBackgroundColor(Earth.GROUND)
         visibility = View.GONE
     }
 
@@ -185,11 +178,10 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
         val dialog = arrayOfNulls<AlertDialog>(1)
         col.addView(TextView(ctx).apply {
             text = ctx.getString(if (has) R.string.ref_have else R.string.ref_none)
-            setTextColor(Color.WHITE)
+            setTextColor(Earth.TEXT)
             textSize = 14f
         })
         col.addView(Button(ctx).apply {
-            isAllCaps = false
             text = ctx.getString(R.string.ref_pick)
             setOnClickListener {
                 dialog[0]?.dismiss()
@@ -197,7 +189,7 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
             }
         })
         if (has && dir != null) {
-            val label = TextView(ctx).apply { setTextColor(Color.WHITE); textSize = 14f }
+            val label = TextView(ctx).apply { setTextColor(Earth.TEXT); textSize = 14f }
             fun paint(p: Int) { label.text = ctx.getString(R.string.ref_strength, p) }
             val start = ReferenceStill.readStrength(dir)
             paint(start)

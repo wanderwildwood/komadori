@@ -65,6 +65,15 @@ internal object EarthViews {
             addState(intArrayOf(), surface(ctx, fill, edge, radiusDp))
         }
     }
+
+    /**
+     * An entry in a menu or a list: no surface of its own, the edge's shade while pressed.
+     * Replaces the platform's list selector, which drew a bright blue-grey flash.
+     */
+    fun ghost(ctx: Context, radiusDp: Float = 6f): Drawable = StateListDrawable().apply {
+        addState(intArrayOf(android.R.attr.state_pressed), surface(ctx, Earth.EDGE, Earth.EDGE, radiusDp, 0f))
+        addState(intArrayOf(), android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+    }
 }
 
 /** Dress this as a control of [look]: its surface, its words' colour, sentence case, no raised shadow. */

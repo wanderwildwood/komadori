@@ -19,7 +19,8 @@ class BarSizingTest {
     }
 
     @Test fun `a normal landscape phone gets the full size bar`() {
-        assertEquals(1f, BarSizing.scale(true, 780f, 360f), 0.001f)
+        // 411dp tall on its side (a Pixel-sized phone); the four-chip column wants 388.
+        assertEquals(1f, BarSizing.scale(true, 891f, 411f), 0.001f)
     }
 
     @Test fun `a narrow portrait screen shrinks the bar to fit its width`() {
@@ -57,19 +58,22 @@ class BarSizingTest {
         assertTrue(!BarSizing.isLandscape(1000, 1000))
     }
 
-    @Test fun `the landscape column is sized for three chips`() {
-        assertEquals(BarSizing.LANDSCAPE_BASE_HEIGHT_DP + 3 * BarSizing.CHIP_PITCH_DP,
+    @Test fun `the landscape column is sized for four chips`() {
+        assertEquals(BarSizing.LANDSCAPE_BASE_HEIGHT_DP + 4 * BarSizing.CHIP_PITCH_DP,
             BarSizing.wantedDp(true).second, 0f)
-        assertEquals(3, BarSizing.CHIPS)
+        assertEquals(4, BarSizing.CHIPS)
     }
 
-    @Test fun `the portrait chip row of three fits the bar's width`() {
+    @Test fun `the portrait chip row of four fits the bar's width`() {
         // 16dp of bar padding either side of the row at scale 1.
         assertTrue(BarSizing.portraitChipRowDp() <= BarSizing.wantedDp(false).first - 16f)
     }
 
-    @Test fun `a 360dp-tall landscape screen shows the three-chip column at full size`() {
-        assertEquals(1f, BarSizing.scale(true, 760f, 360f), 0f)
+    @Test fun `a 360dp-tall landscape screen shows the four-chip column nearly full size`() {
+        // Settings joined the chips in the new look: 388dp at full size, so a 360dp screen
+        // draws it at 0.93 and the Kompakt's 320dp at 0.82, well above the floor.
+        assertEquals(360f / 388f, BarSizing.scale(true, 760f, 360f), 0.001f)
+        assertTrue(BarSizing.scale(true, 533f, 320f) > 0.8f)
         assertTrue(fits(true, 760f, 360f))
         assertTrue(fits(true, 760f, 320f))
     }

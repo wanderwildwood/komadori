@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A chevron pointing down: the Hide button (put the controls away). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="16dp" android:height="16dp" android:viewportWidth="16" android:viewportHeight="16">
+    <path android:pathData="M3,6l5,5l5,-5"
+        android:strokeColor="@color/earth_text" android:strokeWidth="1.5" android:fillColor="#00000000" />
+</vector>

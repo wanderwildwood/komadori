@@ -73,6 +73,19 @@ class CaptureActivity : Activity() {
     private lateinit var shutter: View
     private lateinit var counter: TextView
     private lateinit var manualPanel: LinearLayout
+    /**
+     * Everything on the camera screen that only the shown controls carry: the top row (lens,
+     * Onion, Lock, the rate line), the onion weight and the manual sliders. Hidden as one.
+     */
+    private lateinit var shownOnly: FrameLayout
+    /** Whether the camera's controls are shown (CameraControls; hidden unless chosen). */
+    private var controlsShown = false
+    /** Until when a message that answers an action stays up while the controls are hidden. */
+    private var noticeUntil = 0L
+    /** Set while the idle status line is being repainted, which is not news. */
+    private var routineWrite = false
+    /** The battery or the card is close to running out (CameraControls.lowHeadroom). */
+    private var headroomLow = false
     private lateinit var stripRow: LinearLayout
     private lateinit var stripScroll: HorizontalScrollView
     private lateinit var guides: GuideView
@@ -864,7 +877,7 @@ class CaptureActivity : Activity() {
             setPadding(dp(20), dp(10), dp(20), dp(10))
         }
         val readout = TextView(this).apply {
-            setTextColor(Color.WHITE); textSize = 12f
+            setTextColor(Earth.TEXT); textSize = 12f
         }
         fun cm(d: Float?) = when {
             d == null -> "not set"
@@ -2521,7 +2534,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 223
+        val EXPECTED_CHECKS = 235
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -2554,16 +2567,83 @@ class CaptureActivity : Activity() {
 
         val steps = ArrayDeque<Pair<String, () -> Unit>>()
 
+        // The harness was written against the shown controls; the animator's own choice
+        // is put back at the end.
+        val controlsBefore = controlsShown
+        setControlsShown(true, store = false)
+
+        // Every control the camera screen can show, by name.
+        fun cameraControls(): List<Pair<String, View>> = listOf(
+            "battery line" to headroom, "lens row" to lensRow, "Onion" to onionBadge,
+            "Lock" to lensRow.lock, "rate line" to lensRow.info, "onion weight" to onionBox,
+            "status" to status, "Review" to bar.thumbTarget, "shutter" to bar.shutterTarget,
+            "Settings" to bar.settingsTarget, "Compare" to compareButton, "Play" to aids.playChip,
+            "Undo shot" to bar.undoTarget,
+            "Controls" to bar.toggle, "count" to bar.countTarget, "manual sliders" to manualPanel)
+
         // The camera hole: every control on the viewfinder inside the part of the
         // screen the hole leaves. Trivially true on a phone without one, so the count
         // does not depend on the phone; it is the Pixel 4a and the Xiaomi it is for.
         steps.add("check the viewfinder's controls keep clear of the camera hole" to {
-            val on = onTheHoleBand(listOf("battery line" to headroom, "lens row" to lensRow,
-                "onion" to onionBox, "status" to status, "Review" to bar.thumbTarget,
-                "shutter" to bar.shutterTarget, "Settings" to bar.settingsTarget,
-                "Compare" to compareButton, "Play" to aids.playChip))
+            val on = onTheHoleBand(cameraControls())
             check("cutout: no viewfinder control is in the camera hole's band", on.isEmpty(),
                 "$on in $cutoutPx")
+        })
+
+        // ---- the controls hidden and shown (the new look's camera screen) ----
+        var pictureShown = 0 to 0
+        steps.add("hide the controls" to {
+            pictureShown = preview.width to preview.height
+            warningUntil = 0L; noticeUntil = 0L
+            setControlsShown(false)
+            // Whatever the line says now is the idle line, not news.
+            repaintStatus(); noticeUntil = 0L; paintNotice()
+        })
+        steps.add("check hidden leaves only the picture, the shutter, Controls and the count" to {
+            // Nothing owed the screen from a message some other part said in the meantime.
+            noticeUntil = 0L; paintNotice()
+            // The status line may stand for a standing warning; the battery line for a
+            // battery or card running out. Nothing else.
+            val allowed = setOf("shutter", "Controls", "count") +
+                (if (status.text.contains('\u26A0') || intervalRunning) setOf("status") else emptySet()) +
+                (if (headroomLow) setOf("battery line") else emptySet())
+            val extra = cameraControls().filter { (n, v) -> v.isShown && n !in allowed }.map { it.first }
+            check("controls: hidden shows nothing but the picture, the shutter, Controls and the count",
+                extra.isEmpty(), "$extra")
+            val missing = listOf("shutter" to bar.shutterTarget, "Controls" to bar.toggle, "count" to bar.countTarget)
+                .filter { !it.second.isShown }.map { it.first }
+            check("controls: hidden still shows the shutter, Controls and the count", missing.isEmpty(), "$missing")
+            check("controls: the count is the film's", bar.counter.text.toString() == "$frameCount",
+                "${bar.counter.text} vs $frameCount")
+            check("controls: hidden is remembered for the next start", !storedControlsShown())
+            val band = onTheHoleBand(cameraControls())
+            check("cutout: hidden, no control is in the camera hole's band", band.isEmpty(), "$band in $cutoutPx")
+        })
+        steps.add("say something with the controls hidden" to {
+            say("\u26A0 a notice that must reach the screen", warn = true)
+        })
+        steps.add("check the notice reaches the screen, quietly, and goes again" to {
+            check("controls: a warning reaches the screen while they are hidden", status.isShown,
+                "visibility=${status.visibility} text=${status.text}")
+            warningUntil = 0L; noticeUntil = 0L
+            repaintStatus(); noticeUntil = 0L; paintNotice()
+            check("controls: once it has had its moment the line goes again",
+                !status.isShown || status.text.contains('\u26A0') || intervalRunning, "${status.text}")
+        })
+        steps.add("show the controls" to { setControlsShown(true) })
+        steps.add("check shown carries every control" to {
+            val expected = listOf("Onion", "Lock", "rate line", "onion weight", "status", "Review", "shutter",
+                "Settings", "Compare", "Play", "Undo shot", "Controls", "battery line")
+            val byName = cameraControls().toMap()
+            val missing = expected.filter { byName[it]?.isShown != true }
+            check("controls: shown shows every control", missing.isEmpty(), "$missing")
+            check("controls: shown, the one button says Hide",
+                bar.toggle.text.toString() == getString(R.string.bar_hide), "${bar.toggle.text}")
+            check("controls: shown is remembered for the next start", storedControlsShown())
+            check("controls: the picture keeps its place either way",
+                preview.width to preview.height == pictureShown, "$pictureShown vs ${preview.width to preview.height}")
+            val band = onTheHoleBand(cameraControls())
+            check("cutout: shown, no control is in the camera hole's band", band.isEmpty(), "$band in $cutoutPx")
         })
         steps.add("lock exposure" to { lock() })
         steps.add("check the lock is claimed only if held" to {
@@ -3296,8 +3376,8 @@ class CaptureActivity : Activity() {
             val back = fill()
             check("shutter: armed and refused do not look the same", armed != refused,
                 "%08x vs %08x".format(armed, refused))
-            check("shutter: armed is the gold it has always been",
-                armed == Color.rgb(255, 200, 80), "%08x".format(armed))
+            check("shutter: armed is clay",
+                armed == Earth.CLAY, "%08x".format(armed))
             check("shutter: refused is dimmer", Color.red(refused) < Color.red(armed),
                 "%08x".format(refused))
             check("shutter: it comes back when the work ends", back == armed,
@@ -3307,18 +3387,19 @@ class CaptureActivity : Activity() {
         steps.add("step the onion count from the capture screen" to {
             val before = onionCount
             val seen = mutableListOf<String>()
+            fun label(n: Int) = if (n == 0) getString(R.string.bar_onion) else getString(R.string.bar_onion_n, n)
             repeat(4) { cycleOnionCount(); seen.add(onionBadge.text.toString()) }
-            check("onion: the badge follows the count through a whole cycle",
-                seen == listOf("2", "3", "\u2013", "1") || seen.size == 4, seen.joinToString(","))
+            check("onion: the button follows the count through a whole cycle",
+                seen == listOf(label(2), label(3), label(0), label(1)) || seen.size == 4, seen.joinToString(","))
             check("onion: a full cycle returns to where it started",
                 onionCount == before || before !in 0..3, "$onionCount vs $before")
-            check("onion: off is shown as off, not as a number",
-                run { onionCount = 0; paintOnionBadge(); onionBadge.text.toString() == "\u2013" },
+            check("onion: off is shown as off, not as a number, and not lit",
+                run { onionCount = 0; paintOnionBadge(); onionBadge.text.toString() == label(0) && !onionBadge.isSelected },
                 onionBadge.text.toString())
             onionCount = before
             paintOnionBadge()
-            check("onion: the badge and the count agree afterwards",
-                onionBadge.text.toString() == (if (before == 0) "\u2013" else "$before"),
+            check("onion: the button and the count agree afterwards",
+                onionBadge.text.toString() == label(before) && onionBadge.isSelected == (before != 0),
                 onionBadge.text.toString())
         })
 
@@ -3827,6 +3908,8 @@ class CaptureActivity : Activity() {
         })
 
         steps.add("finish" to {
+            // The animator's own choice of controls, as it was before the harness ran.
+            setControlsShown(controlsBefore)
             if (EXPECTED_CHECKS > 0 && made != EXPECTED_CHECKS) {
                 failures++
                 android.util.Log.e(tag,
@@ -4039,7 +4122,7 @@ class CaptureActivity : Activity() {
 
     private fun buildUi(): View {
         val root = FrameLayout(this)
-        root.setBackgroundColor(Color.BLACK)
+        root.setBackgroundColor(Earth.GROUND)
         screenRoot = root
         // The camera hole's insets arrive here first, before the first layout, and
         // again whenever they change -- a half turn from one side to the other
@@ -4102,7 +4185,7 @@ class CaptureActivity : Activity() {
             background = android.graphics.drawable.GradientDrawable().apply {
                 shape = android.graphics.drawable.GradientDrawable.RECTANGLE
                 setColor(Color.TRANSPARENT)
-                setStroke(dp(2), Color.WHITE)
+                setStroke(dp(2), Earth.TEXT)
             }
         }
 
@@ -4142,7 +4225,7 @@ class CaptureActivity : Activity() {
         // whenever it is open.
         flipView = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
-            setBackgroundColor(Color.BLACK)
+            setBackgroundColor(Earth.GROUND)
             visibility = View.GONE
         }
         aids.layer.addView(flipView, FrameLayout.LayoutParams(-1, -1))
@@ -4163,10 +4246,10 @@ class CaptureActivity : Activity() {
         // Battery, free space and frames remaining, over the picture top-left where
         // a camera puts it.
         headroom = TextView(this).apply {
-            setTextColor(Color.argb(190, 255, 255, 255))
+            quiet()
             textSize = 11f
-            setBackgroundColor(Color.argb(120, 0, 0, 0))
-            setPadding(dp(6), dp(3), dp(6), dp(3))
+            background = EarthViews.surface(this@CaptureActivity, radiusDp = 6f)
+            setPadding(dp(8), dp(3), dp(8), dp(3))
             maxLines = 1
             // Tap to rest the screen now. It is the line about the battery, which is
             // the reason anyone would want to, and it sits in a corner nothing else
@@ -4178,8 +4261,12 @@ class CaptureActivity : Activity() {
         })
 
         countdown = TextView(this).apply {
-            setTextColor(Color.argb(220, 255, 200, 80))
-            textSize = 64f
+            setTextColor(Earth.TEXT)
+            textSize = 56f
+            typeface = EarthViews.face(this@CaptureActivity, 500)
+            gravity = Gravity.CENTER
+            background = EarthViews.surface(this@CaptureActivity, radiusDp = 10f)
+            setPadding(dp(18), 0, dp(18), 0)
             visibility = View.GONE
         }
         root.addView(countdown, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
@@ -4197,12 +4284,20 @@ class CaptureActivity : Activity() {
         // in landscape (ViewfinderBar, sized by BarSizing). Lens pill and Lock sit
         // top-left under the headroom line. `strip` stays the name of the bar so Review
         // can hide and show it.
+        // Clay inside a lighter clay ring, with a band of the ground between them.
         shutter = View(this).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
                 shape = android.graphics.drawable.GradientDrawable.OVAL
-                setColor(Color.rgb(255, 200, 80))
-                setStroke(dp(3), Color.WHITE)
+                setColor(Earth.CLAY)
+                setStroke(dp(3), Earth.CLAY_EDGE)
             }
+            foreground = android.graphics.drawable.InsetDrawable(
+                android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(Color.TRANSPARENT)
+                    setStroke(dp(4), Earth.GROUND)
+                }, dp(3))
+            contentDescription = getString(R.string.bar_shutter_desc)
             setOnClickListener { shutterPressed() }
         }
         paintShutter()
@@ -4228,7 +4323,7 @@ class CaptureActivity : Activity() {
         }
         bar = ViewfinderBar(this, shutter, { openReview() }, { openMenu() },
             button(getString(R.string.bar_undo)) { undoLastShot() }, compareButton as Button,
-            aids.playChip)
+            aids.playChip) { setControlsShown(!controlsShown) }
         strip = bar
         counter = bar.counter
         // Hard against the edge: a margin here left a black gutter down the side of
@@ -4245,10 +4340,27 @@ class CaptureActivity : Activity() {
             if (r - l != or_ - ol || b - t != ob - ot) root.post { fitBar(); arrangeReview() }
         }
 
-        // The lens picker -- every lens visible, one tap to choose -- and Lock beside it.
-        lensRow = LensRow(this,
+        // What only the shown controls carry, in one layer over the picture and under the
+        // bar's neighbours: hidden as one when the controls are.
+        shownOnly = FrameLayout(this)
+        root.addView(shownOnly, FrameLayout.LayoutParams(-1, -1))
+
+        // How MANY ghosts, at the top with Lock: "Onion 2", moss while there are any.
+        //
+        // The weight has always been on the left edge, under a thumb; the count was in
+        // Settings, two taps away behind a menu that covers the picture. They are one
+        // decision -- one faint ghost to see where the puppet was, three to see the shape of
+        // the arc -- and it is made while shooting, with the other hand on the puppet. The
+        // count sat as a badge at the head of the weight's slider until the new look put it
+        // in the top row, where a toggle that is on is moss like Lock.
+        onionBadge = TextView(this).apply {
+            gravity = Gravity.CENTER
+            setOnClickListener { cycleOnionCount() }
+        }
+        // The lens picker -- every lens visible, one tap to choose -- with Onion and Lock beside it.
+        lensRow = LensRow(this, onionBadge,
             stateButton(getString(R.string.bar_lock), { if (controller.locked != null) "on" else null }) { toggleLock() })
-        root.addView(lensRow, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
+        shownOnly.addView(lensRow, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
             leftMargin = dp(14); topMargin = dp(42)
         })
 
@@ -4266,57 +4378,46 @@ class CaptureActivity : Activity() {
                 override fun onStopTrackingTouch(sb: SeekBar?) {}
             })
         }
-        // How MANY ghosts, sitting with the slider that says how strongly to draw them.
-        //
-        // The weight has always been here, under a thumb; the count was in Settings,
-        // two taps away behind a menu that covers the picture. They are one decision --
-        // one faint ghost to see where the puppet was, three to see the shape of the
-        // arc -- and it is made while shooting, with the other hand on the puppet.
-        onionBadge = TextView(this).apply {
-            textSize = 15f
-            gravity = Gravity.CENTER
-            setTextColor(Color.rgb(255, 200, 80))
-            background = android.graphics.drawable.GradientDrawable().apply {
-                setStroke(dp(2), Color.rgb(255, 200, 80))
-                setColor(Color.argb(120, 0, 0, 0))
-            }
-            setOnClickListener { cycleOnionCount() }
-        }
-        // Inside the slider's own frame rather than stacked above it in a column: the
-        // SeekBar is rotated 270 degrees and still measures at its unrotated 280x40,
-        // so a vertical LinearLayout around the pair came out the wrong height and put
-        // the badge in the top corner of the screen, a long way from the control it
-        // belongs to. Anchored here it sits at the head of the slider wherever that
-        // ends up.
-        // Sized and placed by fitBar from ViewfinderLayout, so the word "Onion" and the
-        // slider never run into the status line on a short screen.
+        // The SeekBar is rotated 270 degrees and still measures at its unrotated 280x40, so
+        // it is parked in a frame of its own rather than in a column. Sized and placed by
+        // fitBar from ViewfinderLayout, so the word "Onion" and the slider never run into the
+        // status line on a short screen. The head of the column, where the count's badge
+        // was, stays clear of the top row.
         onionSliderView = onionSlider
         onionWord = TextView(this@CaptureActivity).apply {
             text = getString(R.string.bar_onion); textSize = 10f
-            setTextColor(Color.argb(210, 255, 255, 255))
-            setShadowLayer(4f, 0f, 1f, Color.BLACK)
+            quiet()
             gravity = Gravity.CENTER
+            background = EarthViews.surface(this@CaptureActivity, radiusDp = 4f, edgeDp = 0f)
         }
         onionBox = FrameLayout(this).apply {
             addView(onionSlider, FrameLayout.LayoutParams(dp(280), dp(40), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
             addView(onionWord, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
-            addView(onionBadge, FrameLayout.LayoutParams(dp(38), dp(38),
-                Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-                    // Clear of the storage line, which runs along the top edge and
-                    // which the badge sat on top of at dp(0).
-                    topMargin = dp(4)
-                })
         }
-        root.addView(onionBox, FrameLayout.LayoutParams(dp(55), dp(360), Gravity.START or Gravity.TOP))
+        shownOnly.addView(onionBox, FrameLayout.LayoutParams(dp(55), dp(360), Gravity.START or Gravity.TOP))
         paintOnionBadge()
 
         // Status and the manual sliders sit over the picture, out of the way until wanted.
         status = TextView(this).apply {
-            setTextColor(Color.rgb(255, 190, 70))
+            quiet()
             textSize = 11f
-            setBackgroundColor(Color.argb(140, 0, 0, 0))
+            background = EarthViews.surface(this@CaptureActivity, radiusDp = 6f)
             setPadding(dp(8), dp(4), dp(8), dp(4))
             maxLines = 2
+            // With the controls hidden the line comes up only for news (CameraControls):
+            // anything but the idle repaint answers something, so it stands for a moment.
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    if (!routineWrite) {
+                        noticeUntil = SystemClock.uptimeMillis() + CameraControls.NOTICE_MS
+                        ui.removeCallbacks(noticeExpiry)
+                        ui.postDelayed(noticeExpiry, CameraControls.NOTICE_MS)
+                    }
+                    paintNotice()
+                }
+            })
         }
         root.addView(status, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
             leftMargin = dp(14); bottomMargin = dp(10)
@@ -4326,12 +4427,12 @@ class CaptureActivity : Activity() {
 
         manualPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.argb(200, 0, 0, 0))
+            background = EarthViews.surface(this@CaptureActivity)
             setPadding(dp(10), dp(10), dp(10), dp(10))
             visibility = View.GONE
         }
         buildManualSliders()
-        root.addView(manualPanel, FrameLayout.LayoutParams(dp(240), -2, Gravity.START or Gravity.BOTTOM))
+        shownOnly.addView(manualPanel, FrameLayout.LayoutParams(dp(240), -2, Gravity.START or Gravity.BOTTOM))
 
         // Empty-film card and the first-launch callouts. A new user only: someone who
         // already has frames never sees the callouts, and the flag is set for them.
@@ -4341,11 +4442,13 @@ class CaptureActivity : Activity() {
         if (!firstLaunch && prefs.getInt("firstRunSeen", 0) == 0) remember("firstRunSeen", 1)
         firstRun = FirstRun(this, root, firstLaunch) { remember("firstRunSeen", 1) }
         firstRun.sync(frameCount)
+        // The controls as the animator last left them: hidden unless they chose otherwise.
+        setControlsShown(storedControlsShown(), store = false)
 
         // ---- review, drawn over everything while it is open ----
         reviewImage = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
-            setBackgroundColor(Color.BLACK)
+            setBackgroundColor(Earth.GROUND)
             visibility = View.GONE
             // Tap the picture to check focus at full pixel scale, tap again to come back.
             //
@@ -4365,8 +4468,8 @@ class CaptureActivity : Activity() {
         root.addView(reviewImage, FrameLayout.LayoutParams(-1, -1))
 
         reviewLabel = TextView(this).apply {
-            setTextColor(Color.WHITE); textSize = 13f
-            setBackgroundColor(Color.argb(160, 0, 0, 0))
+            setTextColor(Earth.TEXT); textSize = 13f
+            setBackgroundColor(Earth.GROUND)
             setPadding(dp(8), dp(4), dp(8), dp(4))
         }
         stripRow = LinearLayout(this).apply {
@@ -4429,7 +4532,7 @@ class CaptureActivity : Activity() {
         // The fixed centre marker the frames pass through.
         stripMarker = View(this).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
-                setStroke(dp(2), Color.rgb(255, 200, 80))
+                setStroke(dp(2), Tint.CURRENT)
                 setColor(Color.TRANSPARENT)
             }
         }
@@ -4444,13 +4547,13 @@ class CaptureActivity : Activity() {
         // SMS's clock, under the playhead: how far into the film the frame at the line
         // sits. Only on the timeline, where it is the thing being read.
         stripClock = TextView(this).apply {
-            setTextColor(Color.WHITE); textSize = 12f
+            setTextColor(Earth.TEXT); textSize = 12f
             gravity = Gravity.CENTER
             visibility = View.GONE
         }
         stripCount = TextView(this).apply {
-            setTextColor(Color.WHITE); textSize = 13f
-            setBackgroundColor(Color.argb(170, 0, 0, 0))
+            setTextColor(Earth.TEXT); textSize = 13f
+            setBackgroundColor(Earth.SURFACE)
             setPadding(dp(6), dp(2), dp(6), dp(2))
             // Tap the count to start marking, scrub, tap again to stop. Stop Motion
             // Studio does exactly this -- its counter is the way into a selection, and
@@ -4501,7 +4604,7 @@ class CaptureActivity : Activity() {
         }
         reviewBar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.argb(200, 0, 0, 0))
+            setBackgroundColor(Earth.GROUND)
             setPadding(dp(10), dp(6), dp(10), dp(6))
             visibility = View.GONE
             addView(object : FrameLayout(this@CaptureActivity) {
@@ -4716,7 +4819,7 @@ class CaptureActivity : Activity() {
     ): View {
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val label = TextView(this).apply {
-            setTextColor(Color.WHITE); textSize = 11f; text = title
+            setTextColor(Earth.TEXT); textSize = 11f; text = title
         }
         box.addView(label)
         box.addView(SeekBar(this).apply {
@@ -4777,13 +4880,12 @@ class CaptureActivity : Activity() {
             val cell = TextView(this).apply {
                 text = item.label
                 textSize = 15f
-                setTextColor(Color.WHITE)
+                setTextColor(Earth.TEXT)
                 setPadding(dp(ReviewLayout.MENU_PAD_H_DP.toInt()), dp(ReviewLayout.MENU_PAD_V_DP.toInt()),
                     dp(ReviewLayout.MENU_PAD_H_DP.toInt()), dp(ReviewLayout.MENU_PAD_V_DP.toInt()))
                 maxLines = lines
                 isClickable = true
-                setBackgroundResource(
-                    android.R.drawable.list_selector_background)
+                background = EarthViews.ghost(this@CaptureActivity)
                 setOnClickListener {
                     dismiss()
                     val before = status.text
@@ -5227,8 +5329,15 @@ class CaptureActivity : Activity() {
         (aids.zoomChip.layoutParams as FrameLayout.LayoutParams).let {
             if (it.set(it.leftMargin, dp(10) + c.top, rightClear + dp(14), it.bottomMargin)) aids.zoomChip.layoutParams = it
         }
-        firstRun.place(viewfinderLayout(host) ?: return,
-            bar.shutterTarget, bar.thumbTarget, bar.settingsTarget)
+        // The picture takes what the bar leaves, as the mock draws it: the bar stands on
+        // the ground beside it rather than over it, and keeps its size whether the controls
+        // are shown or not, so the picture never moves when they change.
+        (aids.layer.layoutParams as FrameLayout.LayoutParams).let {
+            if (it.set(0, 0, if (land) bar.width else 0, if (land) 0 else bar.height)) aids.layer.layoutParams = it
+        }
+        firstRun.place(viewfinderLayout(host) ?: return, bar.shutterTarget,
+            if (controlsShown) bar.thumbTarget else bar.countTarget,
+            if (controlsShown) bar.settingsTarget else bar.toggle)
     }
 
     /** The viewfinder's arrangement on [host], in what the camera hole leaves of it. */
@@ -5285,7 +5394,7 @@ class CaptureActivity : Activity() {
     /** The manual sliders, built once and shown on demand. */
     private fun buildManualSliders() {
         manualNote = TextView(this).apply {
-            setTextColor(Color.argb(200, 255, 200, 80))
+            quiet()
             textSize = 11f
             visibility = View.GONE
         }
@@ -5425,13 +5534,9 @@ class CaptureActivity : Activity() {
                 value.isEmpty() -> label
                 else -> "$label · $value"
             }
-            if (value != null) {
-                b.setBackgroundColor(Color.rgb(255, 200, 80))
-                b.setTextColor(Color.BLACK)
-            } else {
-                b.setBackgroundColor(Color.rgb(70, 70, 70))
-                b.setTextColor(Color.WHITE)
-            }
+            // Moss while on, a plain surface while off: told apart by lightness too (Earth.PAIRS).
+            b.dress(if (value != null) EarthViews.Look.ON else EarthViews.Look.PLAIN)
+            b.isSelected = value != null
         }
     }
 
@@ -5584,7 +5689,7 @@ class CaptureActivity : Activity() {
 
             body.addView(TextView(this@CaptureActivity).apply {
                 textSize = 11f
-                setTextColor(Color.rgb(170, 170, 170))
+                quiet()
                 setPadding(0, dp(12), 0, dp(4))
                 text = buildString {
                     if (started) {
@@ -6486,7 +6591,7 @@ class CaptureActivity : Activity() {
         })
         if (r.flags.isNotEmpty()) body.addView(TextView(this).apply {
             textSize = 11f
-            setTextColor(Color.rgb(170, 170, 170))
+            quiet()
             setPadding(0, dp(6), 0, 0)
             text = getString(R.string.flicker_note)
         })
@@ -6753,6 +6858,8 @@ class CaptureActivity : Activity() {
         val left = Headroom.estimate(storageFrames, batt, battAtStart,
             (frameCount - framesAtStart).coerceAtLeast(0))
 
+        headroomLow = CameraControls.lowHeadroom(batt, left.frames)
+        paintNotice()
         val gb = freeBytes / 1_000_000_000.0
         val secs = if (baseFps > 0) left.frames / baseFps else 0
         headroom.text = buildString {
@@ -7656,6 +7763,7 @@ class CaptureActivity : Activity() {
         status.visibility = View.GONE
         lensRow.visibility = View.GONE
         onionWord.visibility = View.GONE
+        paintNotice()
         firstRun.hideForReview(true)
         showReviewFrame()
         refreshHistory()
@@ -7681,11 +7789,11 @@ class CaptureActivity : Activity() {
         reviewBar.visibility = View.GONE
         setReviewChrome(false)
         strip.visibility = View.VISIBLE
-        status.visibility = View.VISIBLE
         lensRow.visibility = View.VISIBLE
+        paintNotice()
         fitBar()
         firstRun.hideForReview(false)
-        current?.let { status.text = describe(it) }
+        current?.let { idle(describe(it)) }
         // Back on the capture screen, so the clock starts again.
         touchRest()
     }
@@ -7799,7 +7907,7 @@ class CaptureActivity : Activity() {
         panelTitle = TextView(this).apply {
             text = title
             textSize = 13f
-            setTextColor(Color.argb(255, 255, 200, 80))
+            quiet()
             setPadding(dp(6), dp(6), dp(6), dp(2))
         }
         reviewPanel.addView(panelTitle)
@@ -8016,7 +8124,7 @@ class CaptureActivity : Activity() {
             }
             // Beside the picture there is no picture under the bar, only the
             // viewfinder, which must neither show through it nor take its taps.
-            reviewBar.setBackgroundColor(if (a.side) Color.BLACK else Color.argb(200, 0, 0, 0))
+            reviewBar.setBackgroundColor(Earth.GROUND)
             reviewBar.isClickable = a.side
             reviewBar.layoutParams = LinearLayout.LayoutParams(-1, if (a.side) -1 else -2)
             reviewLabelLine.gravity = Gravity.CENTER_VERTICAL or (if (a.side) Gravity.END else Gravity.START)
@@ -8136,8 +8244,10 @@ class CaptureActivity : Activity() {
     /** Say how many ghosts are being drawn, or that none are. */
     private fun paintOnionBadge() {
         if (!::onionBadge.isInitialized) return
-        onionBadge.text = if (onionCount == 0) "–" else "$onionCount"
-        onionBadge.alpha = if (onionCount == 0) 0.45f else 1f
+        onionBadge.text = if (onionCount == 0) getString(R.string.bar_onion)
+            else getString(R.string.bar_onion_n, onionCount)
+        onionBadge.dress(if (onionCount == 0) EarthViews.Look.PLAIN else EarthViews.Look.ON)
+        onionBadge.isSelected = onionCount != 0
     }
 
     /**
@@ -8171,7 +8281,7 @@ class CaptureActivity : Activity() {
         if (!::shutter.isInitialized) return
         val refused = busy || controller.isCapturing
         (shutter.background as? android.graphics.drawable.GradientDrawable)?.setColor(
-            if (refused) Color.rgb(90, 80, 55) else Color.rgb(255, 200, 80))
+            if (refused) Earth.SHUTTER_REFUSED else Earth.CLAY)
     }
 
     /**
@@ -8524,7 +8634,7 @@ class CaptureActivity : Activity() {
         reviewLabel.text = "${baseFps}fps$held  ·  $what$mark  ·  ${seconds}s"
         if (::reviewUi.isInitialized) reviewUi.summary.text = getString(R.string.review_summary, baseFps, seconds)
         stripCount.text = "${reviewIndex + 1} / ${fs.size}"
-        stripCount.setBackgroundColor(if (marking) Tint.MARKED else Color.argb(170, 0, 0, 0))
+        stripCount.setBackgroundColor(if (marking) Tint.MARKED else Earth.SURFACE)
         if (::stripClock.isInitialized && stripCompact) stripClock.text = elapsedLabel()
     }
 
@@ -8612,6 +8722,8 @@ class CaptureActivity : Activity() {
     private fun setPlayingChrome(on: Boolean) {
         if (!::playButton.isInitialized) return
         playButton.text = getString(if (on) R.string.review_pause else R.string.review_play)
+        // Moss while the film runs: the one control that is on.
+        playButton.dress(if (on) EarthViews.Look.ON else EarthViews.Look.PLAIN)
         for (v in dimWhilePlaying) v.alpha = if (on) 0.35f else 1f
     }
 
@@ -8688,7 +8800,7 @@ class CaptureActivity : Activity() {
         if (!applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
                 FrameData.after(order, frameMeta, emptyList()), fromClipboard = false,
                 what = History.What(History.Kind.DELETE, listOf(idx + 1)))) return
-        current?.let { status.text = describe(it) }
+        current?.let { idle(describe(it)) }
     }
 
     /** Everything that changes this frame, in one list rather than around the edges. */
@@ -9361,8 +9473,8 @@ class CaptureActivity : Activity() {
             textSize = 14f
             isClickable = true
             setPadding(dp(14), dp(9), dp(14), dp(9))
-            setBackgroundColor(if (selected) Color.rgb(255, 200, 80) else Color.rgb(70, 70, 70))
-            setTextColor(if (selected) Color.BLACK else Color.WHITE)
+            dress(if (selected) EarthViews.Look.ON else EarthViews.Look.PLAIN)
+            isSelected = selected
             setOnClickListener { onClick() }
             layoutParams = LinearLayout.LayoutParams(-2, -2)
                 .apply { rightMargin = dp(6); bottomMargin = dp(6) }
@@ -9375,7 +9487,7 @@ class CaptureActivity : Activity() {
             addView(TextView(this@CaptureActivity).apply {
                 text = title
                 textSize = 11f
-                setTextColor(Color.rgb(170, 170, 170))
+                quiet()
                 setPadding(0, dp(7), 0, dp(3))
             })
             addView(HorizontalScrollView(this@CaptureActivity).apply {
@@ -10453,7 +10565,7 @@ class CaptureActivity : Activity() {
             return false
         }
         if (dir == projectDir) projectDir = target
-        current?.let { status.text = describe(it) }
+        current?.let { idle(describe(it)) }
         say("Renamed to ${target.name}")
         filmsPage?.reload()
         return true
@@ -10514,7 +10626,7 @@ class CaptureActivity : Activity() {
             relockAfterLens = current?.id
             current?.let { select(it) }
         }
-        current?.let { status.text = describe(it) }
+        current?.let { idle(describe(it)) }
     }
 
     private fun switchTo(dir: File) {
@@ -10573,7 +10685,7 @@ class CaptureActivity : Activity() {
         // It also loads this sequence's key tolerances, which a live matte is showing
         // with the previous sequence's numbers until something re-applies them.
         applyPreviewEffect()
-        current?.let { status.text = describe(it) }
+        current?.let { idle(describe(it)) }
     }
 
     /**
@@ -10631,7 +10743,7 @@ class CaptureActivity : Activity() {
                     "0.29s, so roughly 3.4 a second is the ceiling. A slot the camera " +
                     "cannot fill is counted and reported, not quietly skipped."
                 textSize = 11f
-                setTextColor(Color.rgb(170, 170, 170))
+                quiet()
                 setPadding(0, dp(12), 0, dp(4))
             })
             dialog[0]?.setTitle(title())
@@ -10759,6 +10871,7 @@ class CaptureActivity : Activity() {
         ui.removeCallbacks(intervalTick)
         ui.removeCallbacks(countdownTick)
         countdown.visibility = View.GONE
+        paintNotice()
     }
 
     // --------------------------------------------------------------- camera
@@ -10819,7 +10932,7 @@ class CaptureActivity : Activity() {
                 // did not actually cover. A FAILED open always speaks, because why the
                 // camera did not come back matters more than any warning.
                 if (!ok) status.text = "${lens.label} — $msg"
-                else if (SystemClock.uptimeMillis() >= warningUntil) status.text = describe(lens)
+                else if (SystemClock.uptimeMillis() >= warningUntil) idle(describe(lens))
                 tintStatus()
                 refreshToggles()
                 // Only on a successful open. On failure the line already carries why
@@ -10982,12 +11095,62 @@ class CaptureActivity : Activity() {
     /** Repaint the idle status line, unless a warning is still owed the animator. */
     private fun repaintStatus() {
         if (SystemClock.uptimeMillis() < warningUntil) return
-        current?.let { status.text = describe(it) }
+        current?.let { idle(describe(it)) }
+    }
+
+    /** Write the idle line (the lens, the lock, the film): not news, so it raises nothing while the controls are hidden. */
+    private fun idle(text: String) {
+        routineWrite = true
+        try { status.text = text } finally { routineWrite = false }
+    }
+
+    private val noticeExpiry = Runnable { paintNotice() }
+
+    /**
+     * Whether the status line and the battery line stand over the picture. With the
+     * controls shown they always do; hidden, only for news (CameraControls.noticeShown) and
+     * the battery line only when the battery or the card is running out. Review owns the
+     * screen while it is open.
+     */
+    private fun paintNotice() {
+        if (!::status.isInitialized || !::headroom.isInitialized) return
+        val inReview = ::reviewBar.isInitialized && reviewBar.visibility == View.VISIBLE
+        val now = SystemClock.uptimeMillis()
+        status.visibility = when {
+            inReview -> View.GONE
+            controlsShown -> View.VISIBLE
+            CameraControls.noticeShown(now, noticeUntil, warningUntil, status.text, intervalRunning) -> View.VISIBLE
+            else -> View.GONE
+        }
+        headroom.visibility = if (controlsShown || headroomLow) View.VISIBLE else View.GONE
+    }
+
+    /** The stored choice, read the way the screen reads it at start. */
+    private fun storedControlsShown(): Boolean =
+        CameraControls.shownFrom(getPreferences(MODE_PRIVATE).getInt(CameraControls.PREF_KEY, CameraControls.HIDDEN))
+
+    /**
+     * Show or hide the camera's controls, and remember the choice unless [store] is false.
+     * The bar keeps its size either way, so the picture and the shutter stay where they are.
+     */
+    private fun setControlsShown(on: Boolean, store: Boolean = true) {
+        controlsShown = on
+        if (store) remember(CameraControls.PREF_KEY, if (on) CameraControls.SHOWN else CameraControls.HIDDEN)
+        if (!::bar.isInitialized) return
+        bar.setShown(on)
+        shownOnly.visibility = if (on) View.VISIBLE else View.GONE
+        // A comparison held through the change would otherwise outlast its button.
+        if (!on && ::compareButton.isInitialized && compareButton.isPressed) {
+            compareButton.isPressed = false; showCompare(false)
+        }
+        if (::firstRun.isInitialized) firstRun.setHidden(!on)
+        paintNotice()
+        bar.post { applyBarInsets() }
     }
 
     private fun tintStatus() {
         val locked = controller.locked != null
-        status.setTextColor(if (locked) Color.WHITE else Color.rgb(255, 190, 70))
+        status.setTextColor(if (locked) Earth.TEXT else Earth.QUIET)
     }
 
     private fun describe(lens: Lens): String {
@@ -10999,6 +11162,8 @@ class CaptureActivity : Activity() {
             packageManager.getPackageInfo(packageName, 0).versionName
         }.getOrNull() ?: "?"
         if (::lensRow.isInitialized) lensRow.pill.setCurrent(lens.id)
+        if (::lensRow.isInitialized) lensRow.info.text =
+            getString(R.string.bar_rate, baseFps, "%.1f".format(totalSeconds()))
         if (::bar.isInitialized) {
             bar.showFrames(frames().lastOrNull(), frameCount)
             dopePage?.refresh()
@@ -11088,7 +11253,7 @@ class CaptureActivity : Activity() {
         tintStatus()
         controller.lockExposure { l ->
             runOnUiThread {
-                status.text = current?.let { describe(it) } ?: "locked"
+                current?.let { idle(describe(it)) } ?: run { status.text = "locked" }
                 if (l == null) status.text = "could not lock"
                 // Written down as soon as it is held, to the file AND to storedLock.
                 //
@@ -11113,7 +11278,7 @@ class CaptureActivity : Activity() {
     /** A brief white pulse over the frame. Short enough not to spoil dark adaptation. */
     private fun flashShutter(ok: Boolean) {
         if (ok && soundOn) runCatching { shutterSound.play(MediaActionSound.SHUTTER_CLICK) }
-        flash.setBackgroundColor(if (ok) Color.WHITE else Color.RED)
+        flash.setBackgroundColor(if (ok) Color.WHITE else Earth.CLAY)
         flash.alpha = 0f
         flash.animate().alpha(if (ok) 0.55f else 0.7f).setDuration(60).withEndAction {
             flash.animate().alpha(0f).setDuration(180).start()

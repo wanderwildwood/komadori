@@ -184,7 +184,7 @@ class CutoutLayoutTest {
 
     // ------------------------------------------- the rules as they were, to compare
 
-    /** ViewfinderLayout.compute before it took an inset, verbatim but for names. */
+    /** ViewfinderLayout.compute before it took an inset, verbatim but for names (and the new look's top row). */
     private fun legacyViewfinder(w: Float, h: Float, multiLens: Boolean): ViewfinderLayout.Result {
         fun rect(l: Float, t: Float, r: Float, b: Float) = ViewfinderLayout.R(l, t, r, b)
         val land = w > h
@@ -195,9 +195,11 @@ class CutoutLayoutTest {
         val bottomClear = if (land) 0f else bar.b - bar.t
 
         val headroom = rect(14f, 10f, 14f + 190f, 10f + 24f)
-        val lensW = 14f + 8f + 80f * f + if (multiLens) 8f + minOf(150f, w - rightClear - 120f) else 0f
+        // The top row as the new look made it (Onion and the rate line joined Lock, 40dp tall).
+        val lensW = 14f + 2 * (8f + 80f * f) + 10f + 90f * f +
+            if (multiLens) 8f + minOf(150f, w - rightClear - 120f) else 0f
         val lensRow = rect(14f, ViewfinderLayout.LENS_TOP, minOf(lensW, w - rightClear - 8f),
-            ViewfinderLayout.LENS_TOP + 32f * f)
+            ViewfinderLayout.LENS_TOP + 40f * f)
 
         val statusBottom = h - bottomClear - ViewfinderLayout.STATUS_MARGIN
         val status = rect(14f, statusBottom - ViewfinderLayout.STATUS_H, w - rightClear - 14f, statusBottom)

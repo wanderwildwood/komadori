@@ -32,6 +32,8 @@ object ViewfinderLayout {
     const val STATUS_H = 36f
     const val STATUS_MARGIN = 10f
     const val LENS_TOP = 42f
+    /** The top row's height at scale 1: its buttons are 40dp. */
+    const val LENS_H = 40f
     const val COLUMN_W = 55f
     /** Badge, gap, then slider, then the word. */
     const val ONION_HEAD = 44f
@@ -77,8 +79,11 @@ object ViewfinderLayout {
         val bottomClear = if (land) 0f else bar.b - bar.t
 
         val headroom = R(14f, 10f, 14f + 190f, 10f + 24f)
-        val lensW = 14f + 8f + 80f * f + if (multiLens) 8f + minOf(150f, w - rightClear - 120f) else 0f
-        val lensRow = R(14f, LENS_TOP, minOf(lensW, w - rightClear - 8f), LENS_TOP + 32f * f)
+        // The top row of the shown controls: the lens pill (several lenses only), Onion, Lock
+        // and the quiet rate line.
+        val lensW = 14f + 2 * (8f + 80f * f) + 10f + 90f * f +
+            if (multiLens) 8f + minOf(150f, w - rightClear - 120f) else 0f
+        val lensRow = R(14f, LENS_TOP, minOf(lensW, w - rightClear - 8f), LENS_TOP + LENS_H * f)
 
         val statusBottom = h - bottomClear - STATUS_MARGIN
         val status = R(14f, statusBottom - STATUS_H, w - rightClear - 14f, statusBottom)

@@ -1,8 +1,7 @@
 package com.wanderwildwood.komadori
 
 import android.content.Context
-import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
+import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.HorizontalScrollView
@@ -10,7 +9,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 
 /**
- * Every lens the phone has, side by side, the current one amber. Tapping one selects
+ * Every lens the phone has, side by side, the current one in moss. Tapping one selects
  * it. With fewer than two lenses it is hidden entirely. Scrolls sideways when it is
  * given less room than it wants.
  */
@@ -29,11 +28,7 @@ class LensPill(ctx: Context) : HorizontalScrollView(ctx) {
         overScrollMode = OVER_SCROLL_NEVER
         row.gravity = Gravity.CENTER_VERTICAL
         addView(row)
-        background = GradientDrawable().apply {
-            setColor(Color.argb(150, 20, 20, 20))
-            setStroke(ctx.dpPx(1f), Color.argb(170, 255, 255, 255))
-            cornerRadius = ctx.dpPx(16f).toFloat()
-        }
+        background = EarthViews.surface(ctx)
         visibility = View.GONE
     }
 
@@ -60,7 +55,7 @@ class LensPill(ctx: Context) : HorizontalScrollView(ctx) {
             row.addView(t)
         }
         unit.text = context.getString(R.string.bar_mm)
-        unit.setTextColor(Color.argb(200, 255, 255, 255))
+        unit.quiet()
         row.addView(unit)
         visibility = if (lenses.size >= 2) View.VISIBLE else View.GONE
         applyScale(scale)
@@ -84,10 +79,9 @@ class LensPill(ctx: Context) : HorizontalScrollView(ctx) {
     private fun paint() {
         for ((l, t) in segments) {
             val on = l.id == currentId
-            t.setTextColor(if (on) Color.BLACK else Color.WHITE)
-            t.background = if (on) GradientDrawable().apply {
-                setColor(AMBER); cornerRadius = context.dpPx(14f * scale).toFloat()
-            } else null
+            t.setTextColor(EarthViews.ink(if (on) EarthViews.Look.ON else EarthViews.Look.PLAIN))
+            t.background = if (on) EarthViews.surface(context, Earth.MOSS, Earth.MOSS, radiusDp = 6f * scale) else null
+            t.isSelected = on
         }
     }
 
@@ -95,44 +89,63 @@ class LensPill(ctx: Context) : HorizontalScrollView(ctx) {
         scale = f
         val c = context
         for ((_, t) in segments) {
-            t.textSize = 14f * f
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f * f)
             t.setPadding(c.dpPx(11f * f), 0, c.dpPx(11f * f), 0)
-            t.layoutParams = LinearLayout.LayoutParams(-2, c.dpPx(28f * f)).apply {
+            t.layoutParams = LinearLayout.LayoutParams(-2, c.dpPx(34f * f)).apply {
                 leftMargin = c.dpPx(2f); rightMargin = c.dpPx(2f)
             }
         }
-        unit.textSize = 12f * f
+        unit.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * f)
         unit.setPadding(c.dpPx(4f * f), 0, c.dpPx(10f * f), 0)
-        unit.layoutParams = LinearLayout.LayoutParams(-2, c.dpPx(28f * f))
+        unit.layoutParams = LinearLayout.LayoutParams(-2, c.dpPx(34f * f))
         unit.gravity = Gravity.CENTER
         setPadding(c.dpPx(2f), c.dpPx(2f), c.dpPx(2f), c.dpPx(2f))
         paint()
     }
 }
 
-/** The lens pill with the Lock chip beside it. */
-class LensRow(ctx: Context, val lock: TextView) : LinearLayout(ctx) {
+/**
+ * The top of the shown controls: the lens pill, Onion (how many ghosts, moss while there
+ * are any), Lock, and a quiet line with the film's rate and length. Hidden with the rest of
+ * the controls.
+ */
+class LensRow(ctx: Context, val onion: TextView, val lock: TextView) : LinearLayout(ctx) {
     val pill = LensPill(ctx)
+
+    /** "12 fps · 2.0 s": quiet words, not a control. */
+    val info = TextView(ctx).apply {
+        quiet()
+        maxLines = 1
+        gravity = Gravity.CENTER_VERTICAL
+    }
 
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         addView(pill, LayoutParams(-2, -2))
-        lock.isAllCaps = false
-        lock.minHeight = 0; lock.minimumHeight = 0; lock.minWidth = 0; lock.minimumWidth = 0
-        lock.maxLines = 1
-        addView(lock)
+        for (t in listOf(onion, lock)) {
+            t.isAllCaps = false
+            t.minHeight = 0; t.minimumHeight = 0; t.minWidth = 0; t.minimumWidth = 0
+            t.maxLines = 1
+            t.gravity = Gravity.CENTER
+            addView(t)
+        }
+        addView(info)
     }
 
     /** Size for scale [f]; the pill gets whatever width is left of [rowWidthPx]. */
     fun fit(f: Float, rowWidthPx: Int) {
         val c = context
         pill.applyScale(f)
-        lock.textSize = 13f * f
-        lock.setPadding(c.dpPx(12f * f), 0, c.dpPx(12f * f), 0)
-        lock.layoutParams = LayoutParams(-2, c.dpPx(32f * f)).apply { leftMargin = c.dpPx(8f) }
-        // Room for the chip at its widest ("Lock · on"), the rest is the pill's.
-        pill.maxWidthPx = maxOf(c.dpPx(90f), rowWidthPx - c.dpPx(100f * f))
+        for (t in listOf(onion, lock)) {
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f * f)
+            t.setPadding(c.dpPx(12f * f), 0, c.dpPx(12f * f), 0)
+            t.layoutParams = LayoutParams(-2, c.dpPx(40f * f)).apply { leftMargin = c.dpPx(8f) }
+        }
+        info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * f)
+        info.layoutParams = LayoutParams(-2, -2).apply { leftMargin = c.dpPx(10f) }
+        // Room for Onion and Lock at their widest ("Onion 3", "Lock · on"), the rest is the pill's.
+        pill.maxWidthPx = maxOf(c.dpPx(90f), rowWidthPx - c.dpPx(190f * f))
         pill.requestLayout()
     }
 }
