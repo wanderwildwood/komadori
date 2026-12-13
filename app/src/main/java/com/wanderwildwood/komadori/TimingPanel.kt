@@ -333,7 +333,7 @@ internal class TimingPanel(private val ctx: Context, private val host: Host) {
             made.add(cell)
         }
         (longer.parent as? android.view.ViewGroup)?.removeView(longer)
-        beatRow.addView(longer, LinearLayout.LayoutParams(dp(56f), dp(ReviewLayout.ROW_H_DP)).apply { leftMargin = dp(4f) })
+        beatRow.addView(longer, LinearLayout.LayoutParams(dp(LONGER_DP), dp(ReviewLayout.ROW_H_DP)).apply { leftMargin = dp(4f) })
         beats = made
         beatsHeld = held.coerceAtMost(count)
     }
@@ -390,11 +390,14 @@ internal class TimingPanel(private val ctx: Context, private val host: Host) {
             val radius = dp(2f).toFloat()
             val proud = dp(PROUD_DP).toFloat()
             val line = dp(1.5f).coerceAtLeast(2).toFloat()
+            // The blocks stand in the middle of a strip a finger's height tall.
+            val top = (height - dp(RULER_BLOCK_DP)) / 2f
+            val bottom = height - top
             for (i in TimingModel.visible(r, clip.left / density, clip.right / density)) {
                 val b = r.blocks[i]
                 val on = i == current
                 val card = isCard(i)
-                box.set(b.leftDp * density, if (on) 0f else proud, b.rightDp * density, height - (if (on) 0f else proud))
+                box.set(b.leftDp * density, top + (if (on) 0f else proud), b.rightDp * density, bottom - (if (on) 0f else proud))
                 when {
                     card -> {
                         // Hollow: the ground shows through, inside an edge.
@@ -414,7 +417,7 @@ internal class TimingPanel(private val ctx: Context, private val host: Host) {
                     // what an E Ink panel shows; the gold is for every other screen.
                     edge.color = Tint.CURRENT
                     edge.strokeWidth = line
-                    box.set(b.leftDp * density + line / 2, line / 2, b.rightDp * density - line / 2, height - line / 2)
+                    box.set(b.leftDp * density + line / 2, top + line / 2, b.rightDp * density - line / 2, bottom - line / 2)
                     canvas.drawRoundRect(box, radius, radius, edge)
                 }
             }
@@ -451,9 +454,15 @@ internal class TimingPanel(private val ctx: Context, private val host: Host) {
     companion object {
         /** A beat's square, and the cell that takes its tap. */
         const val BEAT_DP = 36f
-        const val BEAT_CELL_DP = 44f
-        /** The ruler's height, and how much shorter the blocks that are not the current one stand, top and bottom. */
-        const val RULER_DP = 36f
+        const val BEAT_CELL_DP = 48f
+        /** The + after the squares. Five cells, its margin and this are the Kompakt's line exactly. */
+        const val LONGER_DP = 52f
+        /**
+         * The ruler's height to a finger, the blocks' height inside it, and how much
+         * shorter the blocks that are not the current one stand, top and bottom.
+         */
+        const val RULER_DP = 48f
+        const val RULER_BLOCK_DP = 36f
         const val PROUD_DP = 4f
     }
 }

@@ -685,7 +685,6 @@
     <string name="frames_busy_delete">delete them</string>
     <string name="frames_busy_move">move them</string>
     <string name="frames_busy_hold">set the hold</string>
-    <string name="frames_busy_paste">paste</string>
     <string name="frames_busy_film">open another film</string>
     <string name="export_title">Export</string>
     <plurals name="export_frames">

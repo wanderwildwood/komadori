@@ -332,7 +332,7 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
         /** Play is this much wider than its word needs, and takes three shares of any spare width. */
         const val PLAY_EXTRA_DP = 24f
         const val PLAY_STRETCH = 3f
-        /** Close, Undo and Redo on the header line: a fingertip, inside the line's 48dp. */
-        const val HEADER_BUTTON_DP = 44f
+        /** Close, Undo and Redo on the header line: a fingertip high, which is the line's whole height. */
+        const val HEADER_BUTTON_DP = 48f
     }
 }

@@ -329,7 +329,7 @@ class ReviewLayoutTest {
     }
 
     @Test fun `the header's line has room for Close, a name, Undo and Redo`() {
-        // Close and the two words are buttons 44dp high; "Undo" and "Redo" at 13sp with
+        // Close and the two words are buttons 48dp high; "Undo" and "Redo" at 13sp with
         // 10dp either side, 4dp between things, 6dp at each end of the line.
         fun word(scale: Float) = 4 * ReviewLayout.EM * 13f * scale + 20f
         for (scale in listOf(1f, 1.3f)) for ((w, h) in landscape + upright + listOf(533f to 320f)) {
