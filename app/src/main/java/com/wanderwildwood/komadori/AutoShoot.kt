@@ -157,8 +157,9 @@ object AutoShoot {
      *
      * The largest stream of the film's own shape, up to about 4K, that the camera
      * delivers at [fps]. Only when none has that shape is one cut down to it from the
-     * middle -- never squeezed, never letterboxed -- and then the one that leaves the
-     * most picture. The list goes on down the sizes, because whether a phone will
+     * middle -- never squeezed, never letterboxed -- and then the one that loses
+     * least of its view to the cut, so the run is framed as the stills are; of two
+     * that lose the same, the larger. The list goes on down the sizes, because whether a phone will
      * really run a stream beside its preview is only known by asking it.
      */
     fun framings(filmW: Int, filmH: Int, streams: List<Stream>, fps: Int): List<Framing> {
@@ -180,11 +181,15 @@ object AutoShoot {
             val l = ((s.w - w) / 2) and 1.inv()
             val t = ((s.h - h) / 2) and 1.inv()
             Framing(s, Mp4Plan.Crop(l, t, l + w, t + h), false)
-        }.sortedWith(compareByDescending<Framing> { it.w.toLong() * it.h }
-            .thenBy { it.stream.w.toLong() * it.stream.h })
+        }.sortedWith(compareByDescending<Framing> { kept(it) }
+            .thenByDescending { it.w.toLong() * it.h })
     }
 
     /** The fastest any stream of the film's shape goes, or of any shape when none has it. */
+    /** How much of its stream a framing keeps, in hundredths: what is cut away is view the stills have. */
+    private fun kept(f: Framing): Int =
+        ((f.w.toLong() * f.h * 100) / (f.stream.w.toLong() * f.stream.h)).toInt()
+
     fun cameraMaxFps(filmW: Int, filmH: Int, streams: List<Stream>): Int =
         framings(filmW, filmH, streams, 1).maxOfOrNull { it.stream.maxFps } ?: 0
 
