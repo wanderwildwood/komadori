@@ -1,0 +1,672 @@
+package com.wanderwildwood.komadori
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
+import org.junit.Test
+
+/**
+ * The film's history: undo and redo over every kind of edit, a new edit clearing the
+ * redo side, the depth and the disk budget, what is parked where -- and every edit,
+ * undo and redo killed at every step, reopened (that reopen killed at every step
+ * too), and then walked all the way back and all the way forward again, to show the
+ * history still describes the film and nothing it can reach was lost.
+ */
+class HistoryTest {
+
+    private class Killed : RuntimeException()
+
+    /**
+     * A directory in memory that lists folders as well as files, as a real one does.
+     * Every change is one step a kill can land before.
+     */
+    private class MemFs(val files: MutableMap<String, String>) : Reorder.Fs {
+        var killAt = Int.MAX_VALUE
+        var steps = 0
+        /** Bytes per file, for the budget; zero unless a test says otherwise. */
+        var bytesPerFile = 0L
+
+        private fun step() {
+            if (steps >= killAt) throw Killed()
+            steps++
+        }
+
+        override fun list(sub: String): List<String> {
+            val prefix = if (sub.isEmpty()) "" else "$sub/"
+            return files.keys.filter { it.startsWith(prefix) }
+                .map { it.removePrefix(prefix).substringBefore('/') }.distinct()
+        }
+        override fun exists(path: String) = path in files
+        override fun rename(from: String, to: String): Boolean {
+            step()
+            val v = files.remove(from) ?: return false
+            files[to] = v
+            return true
+        }
+        override fun delete(path: String) { step(); files.remove(path) }
+        /** A path whose writes fail, as on a full card: the old contents stay. */
+        var failWrites: String? = null
+        override fun writeAtomic(path: String, text: String): Boolean {
+            step()
+            if (path == failWrites) return false
+            files[path] = text
+            return true
+        }
+        override fun read(path: String) = files[path]
+        override fun copy(from: String, to: String): Boolean {
+            step()
+            files[to] = files[from] ?: return false
+            return true
+        }
+        override fun size(path: String) = if (path in files) bytesPerFile else 0L
+    }
+
+    // A picture is a name: "P3" the film's third frame as shot, "N1" one brought in.
+    // Its raw and its backup say whose they are; its hold is in timing, labelled with
+    // the picture's name as its per-frame data, so data that strays is seen.
+    private fun holdOf(p: String) = 10 + p.drop(1).toInt() + (if (p.startsWith("N")) 80 else 0)
+
+    private fun hasRaw(p: String) = p.drop(1).toInt() % 2 == 1
+    private fun hasOrig(p: String) = p.drop(1).toInt() % 3 == 0
+
+    private fun addFrame(m: MutableMap<String, String>, stem: String, p: String) {
+        m["$stem.jpg"] = "jpg:$p"
+        if (hasRaw(p)) m["$stem.dng"] = "dng:$p"
+        m[".thumbs/$stem.jpg"] = "thumb:$p"
+        if (hasOrig(p)) m[".originals/$stem.jpg"] = "orig:$p"
+    }
+
+    private fun film(n: Int): MutableMap<String, String> {
+        val m = mutableMapOf<String, String>()
+        for (k in 1..n) addFrame(m, "frame_%04d".format(k), "P$k")
+        m["timing"] = (1..n).joinToString(",") { "P$it:${holdOf("P$it")}" }
+        m.putAll(BYSTANDERS)
+        return m
+    }
+
+    private val BYSTANDERS = mapOf(
+        DopePlan.FILE to "beats", "soundtrack.m4a" to "song", ".trash/soundtrack.wav" to "old song",
+        ".pending.jpg" to "landing",
+    )
+
+    private fun commitTo(fs: MemFs) = { holds: List<Int>, meta: List<FrameMeta> ->
+        fs.writeAtomic("timing", meta.zip(holds).joinToString(",") { (m, h) -> "${m.label}:$h" })
+    }
+
+    /** The film as timing.txt states it: "P3:13" for each frame. */
+    private fun stated(files: Map<String, String>): List<String> =
+        files["timing"]?.takeIf { it.isNotEmpty() }?.split(',') ?: emptyList()
+
+    private fun holdsOf(fs: MemFs) = stated(fs.files).map { it.substringAfter(':').toInt() }
+    private fun metaOf(fs: MemFs) = stated(fs.files).map { FrameMeta(label = it.substringBefore(':')) }
+
+    private fun picturesAt(files: Map<String, String>): List<String> =
+        files.keys.filter { it.startsWith("frame_") && it.endsWith(".jpg") }
+            .sortedBy { Projects.frameIndex(it) }
+            .map { files.getValue(it).removePrefix("jpg:") }
+
+    /** What a reopen does: Reorder's recovery, its timing, then the history's sync. */
+    private fun reopen(fs: MemFs) {
+        when (val r = Reorder.recover(fs)) {
+            is Reorder.Recovery.Finished -> {
+                commitTo(fs)(r.plan.holds, r.plan.meta)
+                Reorder.settle(fs)
+            }
+            Reorder.Recovery.Held -> fail("recovery held a film it should have finished")
+            else -> {}
+        }
+        History.sync(fs, holdsOf(fs), metaOf(fs))
+    }
+
+    /**
+     * The film is whole and agrees with itself: each picture with its own raw and
+     * backup, contiguous, the timing in the same order with the same names, nothing
+     * staged, no plan, the bystanders untouched.
+     */
+    private fun checkWhole(what: String, files: Map<String, String>) {
+        val pics = picturesAt(files)
+        pics.indices.forEach { assertTrue("$what: no frame_${it + 1}", Reorder.frameName(it + 1) in files) }
+        assertEquals("$what: timing names other pictures", pics, stated(files).map { it.substringBefore(':') })
+        pics.forEachIndexed { i, p ->
+            val stem = "frame_%04d".format(i + 1)
+            assertEquals("$what: raw of $stem", if (hasRaw(p)) "dng:$p" else null, files["$stem.dng"])
+            files[".thumbs/$stem.jpg"]?.let { assertEquals("$what: thumbnail of $stem", "thumb:$p", it) }
+            assertEquals("$what: backup of $stem", if (hasOrig(p)) "orig:$p" else null, files[".originals/$stem.jpg"])
+        }
+        val staging = files.keys.filter {
+            it.substringAfterLast('/').let { n -> n.startsWith("src_") || n.startsWith("new_") }
+        }
+        assertTrue("$what: staging left behind: $staging", staging.isEmpty())
+        assertTrue("$what: plan left behind", Reorder.PLAN !in files)
+        for ((k, v) in BYSTANDERS) assertEquals("$what: $k was touched", v, files[k])
+        val head = History.readHead(MemFs(files.toMutableMap()))
+        if (head != null) assertEquals("$what: the head describes a film of another length", pics.size, head.n)
+    }
+
+    // ------------------------------------------------------------- the edits, as the app makes them
+
+    private fun pics(fs: MemFs) = picturesAt(fs.files)
+
+    /** Bring [incoming] in under new_ names, as a paste, an insert or a shot does. */
+    private fun stage(fs: MemFs, incoming: List<String>) {
+        incoming.forEachIndexed { i, p ->
+            fs.files["new_%04d.jpg".format(i + 1)] = "jpg:$p"
+            if (hasRaw(p)) fs.files["new_%04d.dng".format(i + 1)] = "dng:$p"
+            if (hasOrig(p)) fs.files[".originals/new_%04d.jpg".format(i + 1)] = "orig:$p"
+        }
+    }
+
+    private fun edit(
+        fs: MemFs, order: List<Int>, incoming: List<String> = emptyList(),
+        kind: History.Kind = History.Kind.MOVE_FRAME, holds: List<Int>? = null,
+    ): Reorder.Outcome {
+        stage(fs, incoming)
+        val h = holdsOf(fs)
+        val m = metaOf(fs)
+        val newHolds = holds ?: Clip.holdsAfter(order, h, incoming.map { holdOf(it) })
+        val newMeta = FrameData.after(order, m, incoming.map { FrameMeta(label = it) })
+        return History.edit(fs, History.What(kind), order, h, m, newHolds, newMeta, commitTo(fs))
+    }
+
+    private fun delete(fs: MemFs, idx: Int) =
+        edit(fs, Clip.orderAfterDelete(pics(fs).size, idx, idx), kind = History.Kind.DELETE)
+
+    private fun cut(fs: MemFs, lo: Int, hi: Int) =
+        edit(fs, Clip.orderAfterDelete(pics(fs).size, lo, hi), kind = History.Kind.CUT)
+
+    private fun paste(fs: MemFs, at: Int, incoming: List<String>) =
+        edit(fs, Clip.orderAfterPaste(pics(fs).size, at, incoming.size), incoming, History.Kind.PASTE)
+
+    private fun moveRange(fs: MemFs, lo: Int, hi: Int, dest: Int) =
+        edit(fs, Clip.orderAfterMove(pics(fs).size, lo, hi, dest), kind = History.Kind.MOVE_RANGE)
+
+    /** A reshoot: the frame at [idx] replaced by [p], keeping its hold. */
+    private fun reshoot(fs: MemFs, idx: Int, p: String): Reorder.Outcome {
+        val n = pics(fs).size
+        val order = Clip.identity(n).toMutableList().also { it[idx] = -1 }
+        return edit(fs, order, listOf(p), History.Kind.RESHOOT, holds = holdsOf(fs))
+    }
+
+    /** A hold change: no frame moves. */
+    private fun hold(fs: MemFs, idx: Int, value: Int) =
+        edit(fs, Clip.identity(pics(fs).size), kind = History.Kind.HOLD,
+            holds = holdsOf(fs).toMutableList().also { it[idx] = value })
+
+    /** A shot: filed at the end where it lands, then written down. */
+    private fun shoot(fs: MemFs, p: String): Boolean {
+        addFrame(fs.files, "frame_%04d".format(pics(fs).size + 1), p)
+        commitTo(fs)(holdsOf(fs) + holdOf(p), metaOf(fs) + FrameMeta(label = p))
+        return History.recordGrowth(fs, History.Kind.SHOT, holdsOf(fs), metaOf(fs), added = 1)
+    }
+
+    private fun undo(fs: MemFs) = History.undo(fs, commitTo(fs))
+    private fun redo(fs: MemFs) = History.redo(fs, commitTo(fs))
+
+    private fun moved(w: History.Walk) {
+        assertTrue("expected a step to be walked: $w",
+            w is History.Walk.Moved && w.outcome == Reorder.Outcome.Done)
+    }
+
+    private fun state(fs: MemFs) = stated(fs.files)
+
+    // ------------------------------------------------------------- the pure parts
+
+    @Test fun `an order and its inverse take a film there and back`() {
+        val orders = listOf(
+            6 to Clip.orderAfterDelete(6, 2, 2), 6 to Clip.orderAfterDelete(6, 1, 3),
+            5 to Clip.orderAfterPaste(5, 2, 3), 7 to Clip.orderAfterMove(7, 1, 3, 3),
+            5 to Reorder.swap(5, 1, 2), 4 to Clip.identity(4),
+            4 to Clip.identity(4).toMutableList().also { it[2] = -1 }, 3 to Clip.orderAfterDelete(3, 0, 2),
+            0 to Clip.orderAfterPaste(0, 0, 2), 4 to listOf(-3, 3, -1, 0, -2),
+        )
+        for ((n, o) in orders) {
+            val old = (0 until n).map { "P$it" }
+            val c = History.canonical(o)
+            assertEquals("$o: canonical numbers along the film",
+                (1..o.count { it < 0 }).map { -it }, c.filter { it < 0 })
+            val after = c.map { if (it >= 0) old[it] else "N${-it}" }
+            val back = History.inverse(c, n)
+            // What the order dropped, in the order it stood: how Reorder parks it.
+            val gone = old.filterIndexed { i, _ -> i !in o }
+            val again = back.map { if (it >= 0) after[it] else gone[-it - 1] }
+            assertEquals("$o there and back", old, again)
+            // And forward again from the parked frames, as a redo does.
+            val brought = after.filterIndexed { i, _ -> i !in back }
+            assertEquals("$o back and there", after, c.map { if (it >= 0) again[it] else brought[-it - 1] })
+        }
+    }
+
+    @Test fun `a step and the head read back exactly, and a damaged one is refused`() {
+        val s = History.Step(History.What(History.Kind.MOVE_RANGE, listOf(8, 10, 14)), 6,
+            listOf(0, 1, 4, 2, 3, 5, -1), listOf(1, 1, 2, 2, 2, 3), List(6) { FrameMeta(label = "f$it") },
+            listOf(1, 1, 2, 2, 2, 3, 9), List(7) { if (it == 6) FrameMeta(card = Card("A title\n= two")) else FrameMeta.NONE })
+        val text = History.encodeStep(s)
+        assertEquals(s, History.decodeStep(text))
+        // Long runs stay short on disk.
+        val long = History.Step(History.What(History.Kind.SHOT, listOf(1000, 1000)), 999,
+            (0 until 999).toList() + -1, List(999) { 2 }, List(999) { FrameMeta.NONE },
+            List(1000) { 2 }, List(1000) { FrameMeta.NONE })
+        assertTrue(History.encodeStep(long).length < 200)
+        assertEquals(long, History.decodeStep(History.encodeStep(long)))
+
+        // The damage below is done to this line, so it has to be there to damage.
+        assertTrue(text, "\norder=0..1,4,2..3,5,-1\n" in text)
+        assertNull("truncated", History.decodeStep(text.substringBefore("end")))
+        assertNull("a kept frame twice", History.decodeStep(text.replace("order=0..1,4,2..3,5,-1", "order=0..1,4,2,2,5,-1")))
+        assertNull("a frame past the film", History.decodeStep(text.replace("order=0..1,4,2..3,5,-1", "order=0..1,4,2..3,6,-1")))
+        assertNull("brought-in frames out of turn", History.decodeStep(text.replace("5,-1", "5,-2")))
+        assertNull("holds that do not fit", History.decodeStep(text.replace("bh=", "bh=4,")))
+        assertNull("an unknown kind", History.decodeStep(text.replace("MOVE_RANGE", "TELEPORT")))
+        assertNotNull("the control: the untouched text still reads", History.decodeStep(text))
+
+        val h = History.Head(listOf(3, 4, 9), 2, 17)
+        assertEquals(h, History.decodeHead(History.encodeHead(h)))
+        assertEquals(History.Head(emptyList(), 0, 0), History.decodeHead(History.encodeHead(History.Head(emptyList(), 0, 0))))
+        assertNull(History.decodeHead("3,4|3|5"))
+        assertNull(History.decodeHead("3,3|1|5"))
+        assertNull(History.decodeHead("3,4|1"))
+        assertNull(History.decodeHead("3,x|1|5"))
+    }
+
+    // ------------------------------------------------------------- undo and redo
+
+    @Test fun `every kind of edit undoes and redoes to exactly the film it was`() {
+        val fs = MemFs(film(6))
+        val states = mutableListOf(state(fs))
+        fun did(o: Any) {
+            assertTrue("$o", o == Reorder.Outcome.Done || o == true)
+            checkWhole("after edit ${states.size}", fs.files)
+            states += state(fs)
+        }
+        did(delete(fs, 2))
+        did(moveRange(fs, 0, 1, 2))
+        did(paste(fs, 1, listOf("N1", "N2", "N3")))
+        did(cut(fs, 3, 5))
+        did(reshoot(fs, 1, "N6"))
+        did(hold(fs, 0, 7))
+        did(shoot(fs, "P9"))
+        did(edit(fs, Reorder.swap(pics(fs).size, 0, 1)))
+        did(delete(fs, pics(fs).lastIndex))
+        did(cut(fs, 0, pics(fs).lastIndex))       // the whole film
+        did(paste(fs, 0, listOf("N4")))            // into an empty one
+
+        for (i in states.indices.reversed().drop(1)) {
+            moved(undo(fs))
+            checkWhole("undone to $i", fs.files)
+            assertEquals("undone to $i", states[i], state(fs))
+        }
+        assertEquals(History.Walk.Nothing, undo(fs))
+        for (i in 1 until states.size) {
+            moved(redo(fs))
+            checkWhole("redone to $i", fs.files)
+            assertEquals("redone to $i", states[i], state(fs))
+        }
+        assertEquals(History.Walk.Nothing, redo(fs))
+    }
+
+    @Test fun `what an edit takes out waits in its step, and comes back with its raw and backup`() {
+        val fs = MemFs(film(6))
+        delete(fs, 2)                                   // P3: a backup, a raw
+        val id = History.readHead(fs)!!.steps.last()
+        val a = History.outSide(id)
+        assertEquals("jpg:P3", fs.files["$a/0001.jpg"])
+        assertEquals("dng:P3", fs.files["$a/0001.dng"])
+        assertEquals("orig:P3", fs.files["$a/0001.orig.jpg"])
+        assertTrue("nothing goes to .removed or .trash any more",
+            fs.files.keys.none { it.startsWith(".removed/") || it.startsWith(".trash/frame") })
+        moved(undo(fs))
+        assertTrue("the park is empty once it is back", fs.files.keys.none { it.startsWith("$a/") })
+        assertEquals((1..6).map { "P$it" }, pics(fs))
+        moved(redo(fs))
+        assertEquals("jpg:P3", fs.files["$a/0001.jpg"])
+
+        // A paste undone parks what it brought in, on the other side.
+        paste(fs, 2, listOf("N1", "N2"))
+        val p = History.readHead(fs)!!.steps.last()
+        moved(undo(fs))
+        assertEquals("jpg:N1", fs.files["${History.inSide(p)}/0001.jpg"])
+        assertEquals("jpg:N2", fs.files["${History.inSide(p)}/0002.jpg"])
+        assertEquals("dng:N1", fs.files["${History.inSide(p)}/0001.dng"])
+        moved(redo(fs))
+        assertEquals(listOf("P1", "P2", "N1", "N2", "P4", "P5", "P6"), pics(fs))
+
+        // A reshoot keeps the picture it replaced, so Undo gives back the old take.
+        reshoot(fs, 0, "N3")
+        assertEquals("N3", pics(fs)[0])
+        moved(undo(fs))
+        assertEquals("P1", pics(fs)[0])
+        checkWhole("reshoot undone", fs.files)
+        moved(redo(fs))
+        assertEquals("N3", pics(fs)[0])
+        checkWhole("reshoot redone", fs.files)
+    }
+
+    @Test fun `a new edit clears what could be redone, and only that`() {
+        val fs = MemFs(film(5))
+        paste(fs, 1, listOf("N1"))
+        delete(fs, 4)                                   // P4
+        val pasted = History.readHead(fs)!!.steps[0]
+        val deleted = History.readHead(fs)!!.steps[1]
+        moved(undo(fs))
+        moved(undo(fs))                                 // N1 now parked in the paste's b/
+        assertTrue("${History.inSide(pasted)}/0001.jpg" in fs.files)
+        hold(fs, 0, 4)
+        val head = History.readHead(fs)!!
+        assertEquals(1, head.steps.size)
+        assertEquals(1, head.pos)
+        assertEquals(History.Walk.Nothing, redo(fs))
+        for (gone in listOf(pasted, deleted))
+            assertTrue("step $gone's folder is still there",
+                fs.files.keys.none { it.startsWith(History.stepDir(gone) + "/") })
+        // The film itself lost nothing: N1 was never in it at this point.
+        assertEquals((1..5).map { "P$it" }, pics(fs))
+        moved(undo(fs))
+        assertEquals(History.Walk.Nothing, undo(fs))
+    }
+
+    @Test fun `the history is fifty edits deep, and what falls off the end is cleared`() {
+        val fs = MemFs(film(4))
+        delete(fs, 0)                                   // the oldest: P1 parked
+        val first = History.readHead(fs)!!.steps[0]
+        repeat(History.DEPTH + 5) { hold(fs, 0, 2 + it % 7) }
+        val head = History.readHead(fs)!!
+        assertEquals(History.DEPTH, head.steps.size)
+        assertEquals(History.DEPTH, head.pos)
+        val folders = fs.list(History.DIR).filter { it.startsWith("s") }
+        assertEquals("a folder for every step and no more", History.DEPTH, folders.size)
+        assertTrue("the delete fell off the end, and P1 with it",
+            fs.files.keys.none { it.startsWith(History.stepDir(first) + "/") })
+        var undone = 0
+        while (undo(fs) is History.Walk.Moved) undone++
+        assertEquals(History.DEPTH, undone)
+        assertEquals(listOf("P2", "P3", "P4"), pics(fs))
+        checkWhole("all the way back", fs.files)
+    }
+
+    @Test fun `past the disk budget the oldest steps go first, and the newest always stays`() {
+        val fs = MemFs(film(8))
+        // Each frame weighs a fifth of the budget: two deletes of one frame (three
+        // files at most) fit; a third pushes the first out.
+        fs.bytesPerFile = History.BUDGET_BYTES / 5
+        delete(fs, 0)   // P1: jpg, dng
+        delete(fs, 0)   // P2: jpg
+        val two = History.readHead(fs)!!.steps
+        assertEquals(2, two.size)
+        delete(fs, 0)   // P3: jpg, dng, backup -- 3/5, with 3/5 already parked
+        val head = History.readHead(fs)!!
+        assertEquals("the oldest went to make room", listOf(two[1], head.steps.last()), head.steps)
+        assertTrue(fs.files.keys.none { it.startsWith(History.stepDir(two[0]) + "/") })
+        // A step bigger than the whole budget is still kept: the last edit can always be undone.
+        cut(fs, 0, 3)
+        assertEquals(1, History.readHead(fs)!!.steps.size)
+        // And an edit that parks nothing does not push it out after all.
+        hold(fs, 0, 3)
+        assertEquals(2, History.readHead(fs)!!.steps.size)
+        assertTrue(shoot(fs, "P9"))
+        assertEquals(3, History.readHead(fs)!!.steps.size)
+        repeat(3) { moved(undo(fs)) }
+        assertEquals((4..8).map { "P$it" }, pics(fs))
+    }
+
+    @Test fun `a shot written down after it lands is undone and redone like any edit`() {
+        val fs = MemFs(film(3))
+        assertTrue(shoot(fs, "P4"))
+        assertTrue(shoot(fs, "P5"))
+        assertEquals(History.Kind.SHOT, History.state(fs).undo?.kind)
+        assertEquals(listOf(5, 5), History.state(fs).undo?.args)
+        moved(undo(fs))
+        assertEquals((1..4).map { "P$it" }, pics(fs))
+        assertEquals(History.Kind.SHOT, History.state(fs).redo?.kind)
+        moved(undo(fs))
+        moved(redo(fs))
+        moved(redo(fs))
+        assertEquals((1..5).map { "P$it" }, pics(fs))
+        checkWhole("shots redone", fs.files)
+        // Recording twice writes nothing the second time and lets nothing go.
+        assertTrue(!History.recordGrowth(fs, History.Kind.SHOT, holdsOf(fs), metaOf(fs), added = 1))
+        assertEquals(2, History.readHead(fs)!!.steps.size)
+    }
+
+    @Test fun `a shot that landed but was never written down is written down on the next open`() {
+        val fs = MemFs(film(3))
+        delete(fs, 0)
+        addFrame(fs.files, "frame_0003.jpg".removeSuffix(".jpg"), "P7")
+        commitTo(fs)(holdsOf(fs) + holdOf("P7"), metaOf(fs) + FrameMeta(label = "P7"))
+        // Killed here: the frame and its timing are in, the history does not know.
+        assertEquals(History.State(null, null), History.state(fs))
+        reopen(fs)
+        assertEquals(History.Kind.ADDED, History.state(fs).undo?.kind)
+        moved(undo(fs))
+        assertEquals(listOf("P2", "P3"), pics(fs))
+        moved(undo(fs))
+        assertEquals(listOf("P1", "P2", "P3"), pics(fs))
+    }
+
+    @Test fun `a history that no longer describes the film touches nothing`() {
+        val fs = MemFs(film(4))
+        delete(fs, 1)
+        // Something that keeps no history takes a frame out.
+        fs.files.remove("frame_0003.jpg"); fs.files.remove("frame_0003.dng")
+        fs.files.remove(".thumbs/frame_0003.jpg"); fs.files.remove(".originals/frame_0003.jpg")
+        val before = fs.files.toMap()
+        assertEquals(History.Walk.Stale, undo(fs))
+        assertEquals("a stale undo moved something", before, fs.files.toMap())
+        assertEquals(History.State(null, null), History.state(fs))
+        // On the next open it starts again from the film as it is.
+        History.sync(fs, holdsOf(fs), metaOf(fs))
+        assertEquals(History.Head(emptyList(), 0, 2), History.readHead(fs))
+        assertTrue(fs.files.keys.none { it.startsWith(History.DIR + "/s") })
+    }
+
+    @Test fun `a parked frame gone missing is refused before anything moves`() {
+        val fs = MemFs(film(4))
+        delete(fs, 1)
+        val id = History.readHead(fs)!!.steps.last()
+        fs.files.remove("${History.outSide(id)}/0001.jpg")
+        val before = fs.files.toMap()
+        assertEquals(History.Walk.Stale, undo(fs))
+        assertEquals(before, fs.files.toMap())
+    }
+
+    // ------------------------------------------------------------- kills
+
+    /**
+     * Kill [op] before each of its steps, reopen (itself killed at each of its steps
+     * in turn), and check: the film is whole, it is the state before or after [op]
+     * and the head says which, and walking the whole history back and forward again
+     * gives exactly the films it should -- so nothing the history can reach was lost.
+     *
+     * [timeline] is the films of the history before [op], oldest first, and where in
+     * it the film stands; [after] the same once [op] has happened.
+     */
+    private fun killEverywhere(
+        name: String,
+        start: () -> MemFs,
+        op: (MemFs) -> Unit,
+        before: Pair<List<List<String>>, Int>,
+        after: Pair<List<List<String>>, Int>,
+    ) {
+        fun verify(what: String, fs: MemFs) {
+            checkWhole(what, fs.files)
+            val now = state(fs)
+            val (line, pos) = when (now) {
+                after.first[after.second] -> after
+                before.first[before.second] -> before
+                else -> { fail("$what: the film $now is neither before nor after"); return }
+            }
+            val head = History.readHead(fs)
+            assertNotNull("$what: no head", head)
+            assertEquals("$what: the head is at the wrong step", pos, head!!.pos)
+            assertEquals("$what: the head names the wrong number of steps", line.size - 1, head.steps.size)
+            // Walk it: all the way back, all the way forward.
+            for (i in pos - 1 downTo 0) {
+                moved(undo(fs))
+                checkWhole("$what, undone to $i", fs.files)
+                assertEquals("$what, undone to $i", line[i], state(fs))
+            }
+            assertEquals("$what: more to undo than there should be", History.Walk.Nothing, undo(fs))
+            for (i in 1 until line.size) {
+                moved(redo(fs))
+                checkWhole("$what, redone to $i", fs.files)
+                assertEquals("$what, redone to $i", line[i], state(fs))
+            }
+            assertEquals("$what: more to redo than there should be", History.Walk.Nothing, redo(fs))
+        }
+
+        val clean = start()
+        val baseline = clean.steps
+        op(clean)
+        val opSteps = clean.steps - baseline
+        verify("$name, uninterrupted", clean)
+        for (k in 0..opSteps) {
+            val fs = start()
+            fs.killAt = fs.steps + k
+            try { op(fs) } catch (_: Killed) {}
+            val afterFirst = fs.files.toMap()
+            fs.killAt = Int.MAX_VALUE
+            reopen(fs)
+            verify("$name, killed before step $k", fs)
+            var m = 0
+            while (true) {
+                val again = MemFs(afterFirst.toMutableMap()).apply { killAt = m }
+                val finished = try { reopen(again); true } catch (_: Killed) { false }
+                again.killAt = Int.MAX_VALUE
+                if (!finished) reopen(again)
+                verify("$name, killed before step $k, reopen killed before step $m", again)
+                if (finished) break
+                m++
+            }
+        }
+    }
+
+    /** A film with a short history behind it: a delete, then a paste. */
+    private fun withHistory(): MemFs = MemFs(film(6)).also { fs ->
+        delete(fs, 1)
+        paste(fs, 2, listOf("N1", "N2"))
+    }
+
+    private fun timeline(): List<List<String>> {
+        val fs = MemFs(film(6))
+        val out = mutableListOf(state(fs))
+        delete(fs, 1); out += state(fs)
+        paste(fs, 2, listOf("N1", "N2")); out += state(fs)
+        return out
+    }
+
+    /** [op]'s new film, worked out on a clean copy. */
+    private fun afterOp(start: () -> MemFs, op: (MemFs) -> Unit): List<String> = start().also(op).let { state(it) }
+
+    private fun killNewEdit(name: String, op: (MemFs) -> Unit) {
+        val line = timeline()
+        killEverywhere(name, ::withHistory, op, line to 2, (line + listOf(afterOp(::withHistory, op))) to 3)
+    }
+
+    @Test fun `a delete survives a kill at every step, and so does its history`() =
+        killNewEdit("delete") { delete(it, 3) }
+
+    @Test fun `a cut survives a kill at every step, and so does its history`() =
+        killNewEdit("cut") { cut(it, 1, 3) }
+
+    @Test fun `a paste survives a kill at every step, and so does its history`() =
+        killNewEdit("paste") { paste(it, 0, listOf("N3", "N4")) }
+
+    @Test fun `a range move survives a kill at every step, and so does its history`() =
+        killNewEdit("range move") { moveRange(it, 0, 1, 3) }
+
+    @Test fun `a reshoot survives a kill at every step, and so does its history`() =
+        killNewEdit("reshoot") { reshoot(it, 2, "N6") }
+
+    @Test fun `a hold change survives a kill at every step, and so does its history`() =
+        killNewEdit("hold") { hold(it, 2, 6) }
+
+    @Test fun `an undo survives a kill at every step`() {
+        val line = timeline()
+        killEverywhere("undo of a paste", ::withHistory, { undo(it) }, line to 2, line to 1)
+    }
+
+    @Test fun `an undo of a delete survives a kill at every step`() {
+        val line = timeline()
+        val start = { withHistory().also { undo(it) } }
+        killEverywhere("undo of a delete", start, { undo(it) }, line to 1, line to 0)
+    }
+
+    @Test fun `a redo survives a kill at every step`() {
+        val line = timeline()
+        val start = { withHistory().also { undo(it); undo(it) } }
+        killEverywhere("redo of a delete", start, { redo(it) }, line to 0, line to 1)
+        val start2 = { withHistory().also { undo(it) } }
+        killEverywhere("redo of a paste", start2, { redo(it) }, line to 1, line to 2)
+    }
+
+    @Test fun `a new edit after an undo survives a kill at every step, and clears the redo side`() {
+        val line = timeline()
+        val start = { withHistory().also { undo(it) } }
+        val op = { fs: MemFs -> moveRange(fs, 0, 0, 2); Unit }
+        val next = line.take(2) + listOf(afterOp(start, op))
+        killEverywhere("edit after undo", start, op, line to 1, next to 2)
+    }
+
+    @Test fun `a shot survives a kill at every step, and so does its history`() {
+        val line = timeline()
+        val op = { fs: MemFs -> shoot(fs, "P9"); Unit }
+        // The frame lands first, without a plan: a kill after that and before it is
+        // written down still leaves it in the film, and the next open writes it down.
+        val start = { withHistory() }
+        val landed = afterOp(start, op)
+        killEverywhere("shot", { start().also { fs ->
+            // The landing itself is not this test's business; only what follows it.
+            addFrame(fs.files, "frame_%04d".format(pics(fs).size + 1), "P9")
+            commitTo(fs)(holdsOf(fs) + holdOf("P9"), metaOf(fs) + FrameMeta(label = "P9"))
+        } }, { fs -> History.recordGrowth(fs, History.Kind.SHOT, holdsOf(fs), metaOf(fs), added = 1) },
+            (line + listOf(landed)) to 3, (line + listOf(landed)) to 3)
+    }
+
+    @Test fun `a head that could not be written keeps the plan, and the next open writes it`() {
+        val fs = MemFs(film(5))
+        delete(fs, 1)
+        val before = state(fs)
+        fs.failWrites = History.HEAD
+        assertEquals(Reorder.Outcome.TimingPending, delete(fs, 0))
+        assertTrue("the plan stays as the record of the head", fs.exists(Reorder.PLAN))
+        assertEquals("the old head stays", 1, History.readHead(fs)!!.steps.size)
+        // Nothing is decided over a plan: no collecting of the step it parked.
+        History.collect(fs)
+        fs.failWrites = null
+        reopen(fs)
+        checkWhole("after the reopen", fs.files)
+        assertEquals(2, History.readHead(fs)!!.steps.size)
+        moved(undo(fs))
+        assertEquals(before, state(fs))
+        moved(undo(fs))
+        assertEquals(film(5).let { stated(it) }, state(fs))
+    }
+
+    @Test fun `an edit left pending is finished before the next, which then goes ahead`() {
+        val fs = MemFs(film(5))
+        fs.failWrites = History.HEAD
+        assertEquals(Reorder.Outcome.TimingPending, delete(fs, 4))
+        fs.failWrites = null
+        // An edit handed straight over a pending plan refuses, and touches nothing.
+        val files = fs.files.toMap()
+        assertTrue(hold(fs, 0, 99) is Reorder.Outcome.Failed)
+        assertEquals(files, fs.files.toMap())
+        // Settled first, as the app does before it stages anything, it goes ahead.
+        assertTrue(History.settlePending(fs, commitTo(fs)))
+        assertEquals(Reorder.Outcome.Done, hold(fs, 0, 99))
+        checkWhole("after both", fs.files)
+        assertEquals(2, History.readHead(fs)!!.steps.size)
+        moved(undo(fs))
+        moved(undo(fs))
+        assertEquals(stated(film(5)), state(fs))
+        // And an undo settles it by itself.
+        fs.failWrites = History.HEAD
+        redo(fs)
+        fs.failWrites = null
+        assertTrue(fs.exists(Reorder.PLAN))
+        moved(undo(fs))
+        assertEquals(stated(film(5)), state(fs))
+        checkWhole("after the undo", fs.files)
+    }
+}

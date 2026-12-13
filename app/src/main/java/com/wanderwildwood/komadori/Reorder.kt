@@ -29,20 +29,24 @@ package com.wanderwildwood.komadori
  *     file. New order, new timing. The plan used to be deleted BEFORE the timing was
  *     written, and a kill in between left the pictures moved and their holds not.
  *
- * A single-frame delete and its undo are reorders too. A delete takes its frame to
- * .trash/ instead of .removed/ (with its raw and exposure backup, and its hold and
- * per-frame data written there before the plan), so "Undo delete" can bring it back.
- * An undo COPIES the trashed frame in under new_ names and empties the trash only
- * once its plan has placed the copy: killed before the plan, the copies are thrown
- * away and the trash still holds the frame; killed after, the plan finishes and the
- * trash is emptied, so the same frame can never be restored twice.
+ * Every edit the app makes now is a step of the film's [History] ([Hist]): what it
+ * takes out is parked in that step, numbered by place, rather than sent to .removed/,
+ * and an undo or a redo is a reorder that brings parked frames back. The plan names
+ * the park and carries the history's new head, which is written with the bookmark.
+ *
+ * Before that, a single-frame delete took its frame to .trash/ instead (with its raw
+ * and exposure backup, and its hold and per-frame data written there before the
+ * plan), and "Undo delete" COPIED it back in under new_ names, emptying the trash
+ * only once its plan had placed the copy. That path stays, so a plan an older build
+ * left behind is still finished the way it was written.
  *
  * The last-good bookmark ([Bookmark]) is carried through every reorder as an absolute
  * value in the plan, worked out by [Bookmark.after], and written when the files are
  * finished -- so a recovery never leaves a mark that describes the other order.
  *
  * Only these names are ever touched: frame_, src_ and new_ files in the sequence,
- * .thumbs/ and .originals/, .removed/, .trash/, the plan and the bookmark. Anything
+ * .thumbs/ and .originals/, .removed/, .trash/, a history step's park and head, the
+ * plan and the bookmark. Anything
  * else in a film's folder (.dope-plan, reference.*, soundtrack.*, exposure files)
  * is never read, moved or deleted.
  *
@@ -64,7 +68,22 @@ object Reorder {
         fun read(path: String): String?
         /** A whole copy, checked, or false and no partial file under [to]. Creates the parent. */
         fun copy(from: String, to: String): Boolean
+        /** A file's length in bytes, 0 when there is none. Only [History]'s disk budget asks. */
+        fun size(path: String): Long = 0L
     }
+
+    /**
+     * An edit that is a step of the film's [History]. What it takes out is parked in
+     * [park], numbered by position, instead of going to .removed/ or .trash/; what it
+     * brings in comes out of [take] (a step being undone or redone) instead of from
+     * new_ names; and [head], the history as it stands once the edit is done, is
+     * written with the bookmark -- after the files, before the timing, from the plan,
+     * so a kill anywhere leaves the history describing the order on disk.
+     *
+     * @param old how many frames the film had before: the frames taken out are
+     *   numbered by their place among those
+     */
+    data class Hist(val park: String, val take: String?, val old: Int, val head: String)
 
     const val PLAN = ".range-plan"
     const val REMOVED = ".removed"
@@ -134,11 +153,13 @@ object Reorder {
         removedTo: String = REMOVED,
         /** An undo: the trash is emptied once the restored copy is placed. */
         undo: Boolean = false,
+        /** A step of the film's history; see [Hist]. Takes the place of [removedTo]. */
+        hist: Hist? = null,
         commit: (List<Int>, List<FrameMeta>) -> Boolean,
     ): Outcome {
         val existing = frames(fs)
         val mark = Bookmark.after(fs.read(Bookmark.FILE)?.let { Bookmark.decode(it) }, existing.size, order)
-        val extras = Extras(removedTo, undo, mark)
+        val extras = Extras(removedTo, undo, mark, hist)
         for (i in existing.indices.reversed()) {
             if (order.getOrNull(i) == i && existing[i] == frameName(i + 1)) continue
             move(fs, existing[i].removeSuffix(".jpg"), "src_%04d".format(i + 1))
@@ -153,23 +174,64 @@ object Reorder {
         if (removedTo == REMOVED && existing.indices.any { it !in order }) {
             for (n in fs.list(REMOVED)) fs.delete(at(REMOVED, n))
         }
-        place(fs, order)
+        place(fs, order, hist?.take)
         val landed = frames(fs).size
         if (landed != order.size) return Outcome.Failed("placed $landed of ${order.size} frames", Recovery.Held)
-        sweep(fs, removedTo)
-        finish(fs, extras)
+        sweep(fs, removedTo, order, hist)
+        val noted = finish(fs, extras)
         if (!commit(holds, meta)) return Outcome.TimingPending
+        // A history that could not be written keeps the plan, so the next open writes it.
+        if (!noted) return Outcome.TimingPending
         settle(fs)
         return Outcome.Done
     }
 
-    /** Every final position filled from the name that holds it. Safe to repeat. */
-    private fun place(fs: Fs, order: List<Int>) {
+    /**
+     * Every final position filled from the name that holds it. Safe to repeat. A
+     * negative entry comes from [take] when the edit is a step being undone or redone,
+     * otherwise from its new_ name.
+     */
+    private fun place(fs: Fs, order: List<Int>, take: String? = null) {
         order.forEachIndexed { idx, s ->
-            val from = if (s >= 0) "src_%04d".format(s + 1) else "new_%04d".format(-s)
-            move(fs, from, "frame_%04d".format(idx + 1))
+            val to = "frame_%04d".format(idx + 1)
+            when {
+                s >= 0 -> move(fs, "src_%04d".format(s + 1), to)
+                take == null -> move(fs, "new_%04d".format(-s), to)
+                else -> unpark(fs, take, -s, to)
+            }
         }
     }
+
+    /** A parked frame's name in [dir]: its place among the frames parked there. */
+    fun parked(dir: String, k: Int, ext: String) = at(dir, "%04d.%s".format(k, ext))
+
+    /** The exposure backup's name beside a parked frame. */
+    fun parkedOriginal(dir: String, k: Int) = at(dir, "%04d.orig.jpg".format(k))
+
+    /** Parked frame [k] of [dir] back into the film under [toStem]: picture, raw, then backup. */
+    private fun unpark(fs: Fs, dir: String, k: Int, toStem: String) {
+        for (ext in KINDS) {
+            val f = parked(dir, k, ext)
+            if (fs.exists(f)) fs.rename(f, "$toStem.$ext")
+        }
+        val o = parkedOriginal(dir, k)
+        if (fs.exists(o)) fs.rename(o, at(".originals", "$toStem.jpg"))
+    }
+
+    /**
+     * Each frame [hist] takes out, by its old 0-based position, to its place among
+     * them counting from 1. Worked out from the plan rather than from what is left on
+     * disk, so a sweep killed part way numbers the rest exactly as it numbered the first.
+     */
+    private fun parkNumbers(order: List<Int>, hist: Hist): Map<Int, Int> {
+        val kept = order.toHashSet()
+        var k = 0
+        return (0 until hist.old).filter { it !in kept }.associateWith { ++k }
+    }
+
+    /** The old position a src_ name carries, 0-based. */
+    private fun srcPosition(name: String): Int? =
+        name.removePrefix("src_").substringBefore('.').toIntOrNull()?.minus(1)
 
     /**
      * What the order did not name. Removed frames are kept; staging is not. Safe to
@@ -177,7 +239,8 @@ object Reorder {
      * exposure backup; into .removed/ under its old number, as the clipboard already
      * holds the backups of a cut.
      */
-    private fun sweep(fs: Fs, removedTo: String) {
+    private fun sweep(fs: Fs, removedTo: String, order: List<Int> = emptyList(), hist: Hist? = null) {
+        if (hist != null) { park(fs, order, hist); return }
         val trash = removedTo == TRASH
         for (n in fs.list("")) {
             if (n.startsWith("src_")) {
@@ -193,14 +256,45 @@ object Reorder {
         }
     }
 
-    /** After the files: the bookmark, and an undo's trash. Absolute, so safe to repeat. */
-    private fun finish(fs: Fs, extras: Extras) {
+    /**
+     * What a history step's order did not name goes to its park, numbered by place;
+     * staging that is not a frame's goes. Safe to repeat. Nothing here deletes a frame:
+     * a src_ name that cannot be parked -- a rename refused, or a name already taken
+     * in the park -- stays where it is, which keeps the plan on disk ([settle] waits
+     * for the staging to clear) and the next open tries again.
+     */
+    private fun park(fs: Fs, order: List<Int>, hist: Hist) {
+        val number = parkNumbers(order, hist)
+        for (n in fs.list("")) {
+            if (n.startsWith("src_")) {
+                val k = srcPosition(n)?.let { number[it] } ?: continue
+                val to = parked(hist.park, k, n.substringAfterLast('.'))
+                if (!fs.exists(to)) fs.rename(n, to)
+            } else if (n.startsWith("new_")) fs.delete(n)
+        }
+        for (d in DERIVED) for (n in fs.list(d)) {
+            if (d == ".originals" && n.startsWith("src_")) {
+                val k = srcPosition(n)?.let { number[it] } ?: continue
+                val to = parkedOriginal(hist.park, k)
+                if (!fs.exists(to)) fs.rename(at(d, n), to)
+            } else if (n.startsWith("src_") || n.startsWith("new_")) fs.delete(at(d, n))
+        }
+    }
+
+    /**
+     * After the files: the history, the bookmark, and an undo's trash. Absolute, so
+     * safe to repeat. False when the history's head could not be written: the plan
+     * then has to stay, as the only record of where the history stands.
+     */
+    private fun finish(fs: Fs, extras: Extras): Boolean {
+        val noted = extras.hist?.let { fs.writeAtomic(History.HEAD, it.head) } ?: true
         when (val m = extras.mark) {
             Bookmark.After.Keep -> {}
             Bookmark.After.Drop -> fs.delete(Bookmark.FILE)
             is Bookmark.After.Set -> fs.writeAtomic(Bookmark.FILE, Bookmark.encode(m.mark))
         }
         if (extras.undo) clearTrash(fs)
+        return noted
     }
 
     /**
@@ -214,11 +308,19 @@ object Reorder {
     }
 
     /** What a plan carries beyond the order, the holds and the per-frame data. */
-    private data class Extras(val removedTo: String, val undo: Boolean, val mark: Bookmark.After) {
+    private data class Extras(
+        val removedTo: String, val undo: Boolean, val mark: Bookmark.After, val hist: Hist? = null,
+    ) {
         // Lines Clip.decodePlan does not read, so a plan without them is still a plan.
         fun encode(): String = buildString {
             if (removedTo != REMOVED) append("\nremoved=").append(removedTo)
             if (undo) append("\nundo=1")
+            hist?.let {
+                append("\npark=").append(it.park)
+                it.take?.let { t -> append("\ntake=").append(t) }
+                append("\nold=").append(it.old)
+                append("\nhead=").append(it.head)
+            }
             when (mark) {
                 Bookmark.After.Keep -> {}
                 Bookmark.After.Drop -> append("\nmark=none")
@@ -232,11 +334,19 @@ object Reorder {
                 var removedTo = REMOVED
                 var undo = false
                 var mark: Bookmark.After = Bookmark.After.Keep
+                var park: String? = null
+                var take: String? = null
+                var old: Int? = null
+                var head: String? = null
                 for (l in text.split('\n')) {
                     val t = l.trim()
                     when {
                         t == "removed=$TRASH" -> removedTo = TRASH
                         t == "undo=1" -> undo = true
+                        t.startsWith("park=") -> park = t.removePrefix("park=")
+                        t.startsWith("take=") -> take = t.removePrefix("take=")
+                        t.startsWith("old=") -> old = t.removePrefix("old=").toIntOrNull()
+                        t.startsWith("head=") -> head = t.removePrefix("head=")
                         t == "mark=none" -> mark = Bookmark.After.Drop
                         t.startsWith("mark=") -> {
                             val p = t.removePrefix("mark=").split(',').map { it.toIntOrNull() }
@@ -245,7 +355,8 @@ object Reorder {
                         }
                     }
                 }
-                return Extras(removedTo, undo, mark)
+                val hist = if (park != null && old != null && head != null) Hist(park, take, old, head) else null
+                return Extras(removedTo, undo, mark, hist)
             }
         }
     }
@@ -277,11 +388,11 @@ object Reorder {
             fs.delete(PLAN)
             return Recovery.Unreadable
         }
-        place(fs, plan.order)
-        if (frames(fs).size != plan.order.size) return Recovery.Held
         val extras = Extras.decode(text)
-        sweep(fs, extras.removedTo)
-        finish(fs, extras)
+        place(fs, plan.order, extras.hist?.take)
+        if (frames(fs).size != plan.order.size) return Recovery.Held
+        sweep(fs, extras.removedTo, plan.order, extras.hist)
+        if (!finish(fs, extras)) return Recovery.Held
         return Recovery.Finished(plan)
     }
 
