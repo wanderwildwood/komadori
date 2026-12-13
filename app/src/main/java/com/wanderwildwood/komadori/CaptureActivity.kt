@@ -10751,8 +10751,16 @@ class CaptureActivity : Activity() {
             .setTitle(getString(R.string.deleted_now_title, name))
             .setMessage(R.string.deleted_now_body)
             .setPositiveButton(R.string.deleted_now) { _, _ ->
-                if (RecentlyDeleted.erase(e, deletedRoot())) say(getString(R.string.deleted_erased, name))
-                done()
+                // A whole film can be gigabytes: removed off the main thread. The first
+                // step is a rename out of the list, so it is gone from view at once.
+                val bin = deletedRoot()
+                Thread {
+                    val ok = RecentlyDeleted.erase(e, bin)
+                    runOnUiThread {
+                        if (ok) say(getString(R.string.deleted_erased, name))
+                        done()
+                    }
+                }.start()
             }
             .setNegativeButton(R.string.cancel, null))
     }

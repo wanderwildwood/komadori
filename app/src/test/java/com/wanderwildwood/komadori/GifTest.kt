@@ -154,6 +154,10 @@ class GifTest {
         val one = Gif.estimateBytes(s, 1)
         assertTrue(one in 40_000L..90_000L)
         assertEquals(24 * (one - 100) + 100, Gif.estimateBytes(s, 24))
+        // The Pixel's real photographs, 2026-12-13: 27 pictures at 320x240 came to 923,420
+        // bytes. The estimate is an upper one, so it must not fall below that.
+        assertEquals(0.45, Gif.BYTES_PER_PIXEL, 0.0)
+        assertTrue(Gif.estimateBytes(d(320, 240), 27) >= 923_420L)
         assertEquals(24 + 12, Gif.pictures(24, ExportOptions(fadeIn = FadeTo.BLACK), 12))
         assertEquals(24 + 24, Gif.pictures(24, ExportOptions(fadeIn = FadeTo.BLACK, fadeOut = FadeTo.WHITE), 12))
     }

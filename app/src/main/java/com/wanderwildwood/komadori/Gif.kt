@@ -17,8 +17,8 @@ object Gif {
     /** The width a GIF is made at: wide enough to see, small enough to send. */
     const val WIDTH = 480
 
-    /** A quiet estimate of bytes per pixel for one dithered, 256-colour photograph. */
-    const val BYTES_PER_PIXEL = 0.35
+    /** Bytes per pixel for one dithered, 256-colour photograph: measured on real photos 2026-12-13 (0.445); plain scenes come out far smaller, so this is an upper estimate. */
+    const val BYTES_PER_PIXEL = 0.45
 
     /** Bytes in a frame beyond its pixels: the local palette and the headers around it. */
     const val FRAME_OVERHEAD = 800

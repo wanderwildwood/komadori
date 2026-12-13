@@ -506,8 +506,8 @@
     <string name="export_make_movie">Movie (MP4)</string>
     <string name="export_make_gif">GIF</string>
     <string name="export_gif_about">%1$d pixels wide, loops, no sound.</string>
-    <string name="export_gif_small">About %1$s, small enough to send in a message.</string>
-    <string name="export_gif_big">About %1$s, too big for many messages.</string>
+    <string name="export_gif_small">Up to about %1$s, small enough to send in a message.</string>
+    <string name="export_gif_big">Up to about %1$s, too big for many messages.</string>
     <string name="export_fade_in">Fade in</string>
     <string name="export_fade_out">Fade out</string>
     <string name="export_fade_length">Fade length</string>
