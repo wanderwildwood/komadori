@@ -3193,14 +3193,16 @@ class CaptureActivity : Activity() {
             // of the film every time, so this read 0 however far in the animator was.
             check("play: starting resumes from where it was paused",
                 reviewIndex == wanted, "$reviewIndex, wanted $wanted")
-            check("play: the button says Pause while it runs",
-                playButton.text.toString() == "Pause", playButton.text.toString())
+            // Stop, not Pause: the camera's Play chip says Stop while it runs, and Review
+            // matches it (ReviewControls.showPlaying, and the Timing panel's Play).
+            check("play: the button says Stop while it runs",
+                playButton.text.toString() == getString(R.string.review_stop), playButton.text.toString())
             check("play: everything else in the bar fades back",
                 dimWhilePlaying.isNotEmpty() && dimWhilePlaying.all { it.alpha < 1f },
                 dimWhilePlaying.joinToString(",") { "%.2f".format(it.alpha) })
             togglePlay()
             check("play: the button says Play again once stopped",
-                playButton.text.toString() == "Play", playButton.text.toString())
+                playButton.text.toString() == getString(R.string.review_play), playButton.text.toString())
             // ⚠ isNotEmpty like its twin above. `all` on an empty list is true, so
             // without it this passes loudest exactly when there is nothing to check --
             // and the pair would then disagree for no reason, one failing honestly and
@@ -3304,7 +3306,7 @@ class CaptureActivity : Activity() {
             // On a screen too short for them the lines scroll, and the arrangement says so.
             check("row: no button is clipped or off the screen",
                 clipped.isEmpty() || reviewUi.arrangement?.scrolls == true,
-                clipped.joinToString(",") { it.text })
+                clipped.joinToString(",") { it.text.toString().replace('\n', ' ') })
             // Where the bar is: under the picture upright, beside it on a screen on
             // its side, where a bar along the bottom hid most of the frame.
             val screen = reviewDock.parent as View
@@ -9249,7 +9251,7 @@ class CaptureActivity : Activity() {
      *
      * The buttons are dimmed while a film plays, not disabled, so any of them can be
      * the thing that stops it. Setting `playing = false` alone left Play reading
-     * "Pause" over a film that had stopped, and the strip in its timeline form.
+     * "Stop" over a film that had stopped, and the strip in its timeline form.
      */
     private fun haltPlayback() {
         if (!playing) return
