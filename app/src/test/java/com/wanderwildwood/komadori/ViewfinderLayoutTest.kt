@@ -1,5 +1,6 @@
 package com.wanderwildwood.komadori
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -11,7 +12,7 @@ class ViewfinderLayoutTest {
     @Test fun `nothing overlaps on the screens the app is used on`() {
         for ((w, h) in screens) for (multi in listOf(false, true)) {
             val r = ViewfinderLayout.compute(w, h, multi)
-            val named = listOf("headroom" to r.headroom, "lens" to r.lensRow,
+            val named = listOf("headroom" to r.headroom, "lens" to r.lensRow, "onion button" to r.onionButton,
                 "onion" to r.onionColumn, "status" to r.status, "bar" to r.bar)
             for (i in named.indices) for (j in i + 1 until named.size)
                 assertFalse("$w x $h multi=$multi: ${named[i].first} overlaps ${named[j].first}",
@@ -25,21 +26,48 @@ class ViewfinderLayoutTest {
     @Test fun `everything stays on the screen`() {
         for ((w, h) in screens) {
             val r = ViewfinderLayout.compute(w, h, true)
-            for (x in listOf(r.bar, r.headroom, r.lensRow, r.onionColumn, r.status, r.d1, r.d2)) {
+            for (x in listOf(r.bar, r.headroom, r.lensRow, r.onionButton, r.onionColumn, r.status, r.d1, r.d2)) {
                 assertTrue("$w x $h $x", x.l >= 0 && x.t >= 0 && x.r <= w + 0.01f && x.b <= h + 0.01f)
             }
         }
     }
 
-    @Test fun `the word Onion is dropped rather than collide on a very short screen`() {
+    @Test fun `the Onion button is directly under the top row, at its left edge`() {
+        for ((w, h) in screens) for (multi in listOf(false, true)) {
+            val r = ViewfinderLayout.compute(w, h, multi)
+            val gap = r.onionButton.t - r.lensRow.b
+            assertTrue("$w x $h multi=$multi: $gap under the row", gap > 0f && gap <= 8f)
+            assertEquals("$w x $h multi=$multi", r.lensRow.l, r.onionButton.l, 0.01f)
+            // As tall as the top row's own buttons, so it reads as one of them.
+            assertEquals(r.lensRow.b - r.lensRow.t, r.onionButton.b - r.onionButton.t, 0.01f)
+        }
+    }
+
+    @Test fun `the onion slider is directly under its button, so the two read as one control`() {
+        for ((w, h) in screens) for (multi in listOf(false, true)) {
+            val r = ViewfinderLayout.compute(w, h, multi)
+            val gap = r.onionColumn.t - r.onionButton.b
+            assertTrue("$w x $h multi=$multi: $gap under the button", gap > 0f && gap <= 6f)
+            // The slider runs down the middle of its column; that line is under the button.
+            val centre = (r.onionColumn.l + r.onionColumn.r) / 2f
+            assertTrue("$w x $h: slider at $centre, button ${r.onionButton}",
+                centre > r.onionButton.l && centre < r.onionButton.r)
+            assertEquals(r.onionSliderLen, r.onionColumn.b - r.onionColumn.t, 0.01f)
+            // Nothing is under the slider but the gap before the status line: no word.
+            assertTrue("$w x $h: ${r.onionColumn} runs into ${r.status}", r.onionColumn.b <= r.status.t)
+        }
+    }
+
+    @Test fun `the onion slider keeps a usable length on a very short screen`() {
         val r = ViewfinderLayout.compute(400f, 240f, false)
-        assertFalse(r.onionWordShown)
         assertTrue(r.onionSliderLen >= ViewfinderLayout.ONION_MIN)
     }
 
-    @Test fun `the word Onion is kept where there is room`() {
-        assertTrue(ViewfinderLayout.compute(360f, 600f, false).onionWordShown)
-        assertTrue(ViewfinderLayout.compute(891f, 411f, false).onionWordShown)
+    @Test fun `the onion slider is as long as there is room for, up to its full length`() {
+        assertEquals(ViewfinderLayout.ONION_MAX, ViewfinderLayout.compute(411f, 891f, true).onionSliderLen, 0.01f)
+        val short = ViewfinderLayout.compute(600f, 360f, true)
+        assertTrue("${short.onionSliderLen}", short.onionSliderLen < ViewfinderLayout.ONION_MAX)
+        assertEquals(short.status.t - 4f, short.onionColumn.b, 0.01f)
     }
 
     @Test fun `the overlap check can fail`() {

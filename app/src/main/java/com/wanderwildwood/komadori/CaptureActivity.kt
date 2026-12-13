@@ -74,7 +74,6 @@ class CaptureActivity : Activity() {
     private lateinit var bar: ViewfinderBar
     private lateinit var onionBox: FrameLayout
     private lateinit var onionSliderView: SeekBar
-    private lateinit var onionWord: TextView
     private lateinit var firstRun: FirstRun
     private lateinit var shutter: View
     private lateinit var counter: TextView
@@ -2634,7 +2633,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 270
+        val EXPECTED_CHECKS = 275
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -2736,8 +2735,10 @@ class CaptureActivity : Activity() {
         })
         steps.add("show the controls" to { setControlsShown(true) })
         steps.add("check shown carries every control" to {
-            val expected = listOf("Onion", "Lock", "rate line", "onion weight", "status", "Review", "shutter",
-                "Tools", "Compare", "Play", "Undo shot", "Controls", "battery line")
+            // The onion weight's slider stands only while there is a ghost to weigh.
+            val expected = listOf("Onion", "Lock", "rate line", "status", "Review", "shutter",
+                "Tools", "Compare", "Play", "Undo shot", "Controls", "battery line") +
+                (if (onionCount != 0) listOf("onion weight") else emptyList())
             val byName = cameraControls().toMap()
             val missing = expected.filter { byName[it]?.isShown != true }
             check("controls: shown shows every control", missing.isEmpty(), "$missing")
@@ -3564,10 +3565,12 @@ class CaptureActivity : Activity() {
                 "%08x vs %08x".format(back, armed))
         })
 
+        var onionBefore = 1
         steps.add("step the onion count from the capture screen" to {
             val before = onionCount
+            onionBefore = before
             val seen = mutableListOf<String>()
-            fun label(n: Int) = if (n == 0) getString(R.string.bar_onion) else getString(R.string.bar_onion_n, n)
+            fun label(n: Int) = if (n == 0) getString(R.string.bar_onion_off) else getString(R.string.bar_onion_n, n)
             repeat(4) { cycleOnionCount(); seen.add(onionBadge.text.toString()) }
             check("onion: the button follows the count through a whole cycle",
                 seen == listOf(label(2), label(3), label(0), label(1)) || seen.size == 4, seen.joinToString(","))
@@ -3581,6 +3584,42 @@ class CaptureActivity : Activity() {
             check("onion: the button and the count agree afterwards",
                 onionBadge.text.toString() == label(before) && onionBadge.isSelected == (before != 0),
                 onionBadge.text.toString())
+            // On, for the step below: where the button and its slider stand is read a
+            // layout pass after the slider is shown.
+            onionCount = 2
+            paintOnionBadge()
+        })
+        steps.add("check Onion is one control: the button under the top row, its slider under the button" to {
+            // All three are children of the one layer, so their edges compare directly.
+            val gap = onionBadge.top - lensRow.bottom
+            check("onion: the button is at the left edge, directly under the top row",
+                onionBadge.isShown && lensRow.isShown && gap >= 0 && gap <= dp(12) &&
+                    kotlin.math.abs(onionBadge.left - lensRow.left) <= 1,
+                "button ${onionBadge.left},${onionBadge.top}..${onionBadge.bottom}, row ${lensRow.left},${lensRow.top}..${lensRow.bottom}")
+            val under = onionBox.top - onionBadge.bottom
+            val centre = (onionBox.left + onionBox.right) / 2
+            check("onion: its slider is directly under it",
+                onionBox.isShown && onionSliderView.isShown && under >= 0 && under <= dp(10) &&
+                    centre > onionBadge.left && centre < onionBadge.right,
+                "slider from ${onionBox.top} at x=$centre, button ${onionBadge.left}..${onionBadge.right} to ${onionBadge.bottom}")
+            // The button names the slider now, so the word that stood under it is gone:
+            // the one place the layer says "Onion" is the button.
+            val words = texts(shownOnly).filter { it.contains("Onion", ignoreCase = true) }
+            check("onion: nothing but the button says Onion, and the slider's frame holds only the slider",
+                words == listOf(onionBadge.text.toString()) && onionBox.childCount == 1, "$words, ${onionBox.childCount}")
+            val band = onTheHoleBand(listOf("Onion" to onionBadge, "onion weight" to onionBox))
+            check("cutout: the Onion button and its slider keep clear of the camera hole", band.isEmpty(),
+                "$band in $cutoutPx")
+            onionCount = 0
+            paintOnionBadge()
+        })
+        steps.add("check Onion off leaves the button alone, without its slider" to {
+            check("onion: off, the slider is gone and the button stays, saying so",
+                !onionBox.isShown && onionBadge.isShown &&
+                    onionBadge.text.toString() == getString(R.string.bar_onion_off) && !onionBadge.isSelected,
+                "slider shown=${onionBox.isShown} button '${onionBadge.text}'")
+            onionCount = onionBefore
+            paintOnionBadge()
         })
 
         steps.add("tap the count to mark a run, and scrub to extend it" to {
@@ -4707,26 +4746,35 @@ class CaptureActivity : Activity() {
         shownOnly = FrameLayout(this)
         root.addView(shownOnly, FrameLayout.LayoutParams(-1, -1))
 
-        // How MANY ghosts, at the top with Lock: "Onion 2", moss while there are any.
-        //
-        // The weight has always been on the left edge, under a thumb; the count was in
-        // Settings, two taps away behind a menu that covers the picture. They are one
-        // decision -- one faint ghost to see where the puppet was, three to see the shape of
-        // the arc -- and it is made while shooting, with the other hand on the puppet. The
-        // count sat as a badge at the head of the weight's slider until the new look put it
-        // in the top row, where a toggle that is on is moss like Lock.
-        onionBadge = TextView(this).apply {
-            gravity = Gravity.CENTER
-            setOnClickListener { cycleOnionCount() }
-        }
-        // The lens picker -- every lens visible, one tap to choose -- with Onion and Lock beside it.
-        lensRow = LensRow(this, onionBadge,
+        // The lens picker -- every lens visible, one tap to choose -- with Lock beside it.
+        lensRow = LensRow(this,
             stateButton(getString(R.string.bar_lock), { if (controller.locked != null) "on" else null }) { toggleLock() })
         shownOnly.addView(lensRow, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
             leftMargin = dp(14); topMargin = dp(42)
         })
 
-        // Onion weight on the opposite edge, vertical, where a thumb rests.
+        // Onion, one control in two parts down the left edge: the button says how MANY
+        // ghosts ("Onion 2", moss while there are any, "Onion off" when there are none)
+        // and its slider, directly under it, how strong they are.
+        //
+        // The weight has always been on the left edge, under a thumb; the count was in
+        // Settings, two taps away behind a menu that covers the picture. They are one
+        // decision -- one faint ghost to see where the puppet was, three to see the shape of
+        // the arc -- and it is made while shooting, with the other hand on the puppet. The
+        // count was a badge at the head of the slider, then a button in the top row beside
+        // Lock with the word "Onion" under the slider to say what the slider was. Back at
+        // the slider's head the button names it, so the word went, and with no ghosts to
+        // weigh the slider goes too and the button stands alone.
+        onionBadge = TextView(this).apply {
+            gravity = Gravity.CENTER
+            maxLines = 1
+            setOnClickListener { cycleOnionCount() }
+        }
+        shownOnly.addView(onionBadge, FrameLayout.LayoutParams(-2, dp(40), Gravity.TOP or Gravity.START).apply {
+            leftMargin = dp(14); topMargin = dp(88)
+        })
+
+        // Onion weight on the left edge, vertical, where a thumb rests.
         val onionSlider = SeekBar(this).apply {
             max = 100
             progress = pendingOnionOpacity
@@ -4742,21 +4790,13 @@ class CaptureActivity : Activity() {
         }
         // The SeekBar is rotated 270 degrees and still measures at its unrotated 280x40, so
         // it is parked in a frame of its own rather than in a column. Sized and placed by
-        // fitBar from ViewfinderLayout, so the word "Onion" and the slider never run into the
-        // status line on a short screen. The head of the column, where the count's badge
-        // was, stays clear of the top row.
+        // fitBar from ViewfinderLayout, so the slider starts under its button and never
+        // runs into the status line on a short screen.
         onionSliderView = onionSlider
-        onionWord = TextView(this@CaptureActivity).apply {
-            text = getString(R.string.bar_onion); textSize = 10f
-            quiet()
-            gravity = Gravity.CENTER
-            background = EarthViews.surface(this@CaptureActivity, radiusDp = 4f, edgeDp = 0f)
-        }
         onionBox = FrameLayout(this).apply {
             addView(onionSlider, FrameLayout.LayoutParams(dp(280), dp(40), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
-            addView(onionWord, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         }
-        shownOnly.addView(onionBox, FrameLayout.LayoutParams(dp(55), dp(360), Gravity.START or Gravity.TOP))
+        shownOnly.addView(onionBox, FrameLayout.LayoutParams(dp(55), dp(280), Gravity.START or Gravity.TOP))
         paintOnionBadge()
 
         // Status and the manual sliders sit over the picture, out of the way until wanted.
@@ -5721,17 +5761,26 @@ class CaptureActivity : Activity() {
                 intervalBar.layoutParams = it
             }
         }
+        // Onion: the button under the top row, its slider under the button (ViewfinderLayout,
+        // which has already stepped both out of the camera hole's way).
+        fun px(v: Float) = (v * d).toInt()
+        onionBadge.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f * f)
+        onionBadge.setPadding(px(12f * f), 0, px(12f * f), 0)
+        (onionBadge.layoutParams as FrameLayout.LayoutParams).let {
+            it.leftMargin = px(lay.onionButton.l); it.topMargin = px(lay.onionButton.t)
+            it.height = px(lay.onionButton.b - lay.onionButton.t)
+            onionBadge.layoutParams = it
+        }
         val ob = onionBox.layoutParams as FrameLayout.LayoutParams
-        ob.leftMargin = c.left
-        ob.topMargin = dp(lay.onionColumn.t.toInt()); ob.height = dp(lay.onionColumn.let { (it.b - it.t).toInt() })
+        ob.leftMargin = px(lay.onionColumn.l)
+        ob.topMargin = px(lay.onionColumn.t); ob.height = px(lay.onionSliderLen)
         onionBox.layoutParams = ob
         val sl = onionSliderView.layoutParams as FrameLayout.LayoutParams
-        sl.width = dp(lay.onionSliderLen.toInt())
+        sl.width = px(lay.onionSliderLen)
         // The slider is drawn rotated about its own centre, so it is parked with its
-        // centre in the middle of the stretch the column reserves for it.
-        sl.topMargin = dp((ViewfinderLayout.ONION_HEAD + lay.onionSliderLen / 2f - 20f).toInt())
+        // centre in the middle of its column.
+        sl.topMargin = px(lay.onionSliderLen / 2f) - dp(20)
         onionSliderView.layoutParams = sl
-        onionWord.visibility = if (lay.onionWordShown) View.VISIBLE else View.GONE
         if (BuildConfig.DEBUG) android.util.Log.i("komadori.layout",
             "bar: ${host.width}x${host.height}px land=$land -> x${"%.2f".format(f)}")
         bar.post { applyBarInsets() }
@@ -8198,7 +8247,7 @@ class CaptureActivity : Activity() {
         strip.visibility = View.GONE
         status.visibility = View.GONE
         lensRow.visibility = View.GONE
-        onionWord.visibility = View.GONE
+        onionBadge.visibility = View.GONE
         paintNotice()
         firstRun.hideForReview(true)
         showReviewFrame()
@@ -8226,6 +8275,7 @@ class CaptureActivity : Activity() {
         setReviewChrome(false)
         strip.visibility = View.VISIBLE
         lensRow.visibility = View.VISIBLE
+        onionBadge.visibility = View.VISIBLE
         paintNotice()
         fitBar()
         firstRun.hideForReview(false)
@@ -8712,13 +8762,17 @@ class CaptureActivity : Activity() {
     /** The onion-skin layer count, on the capture screen beside its weight. */
     private lateinit var onionBadge: TextView
 
-    /** Say how many ghosts are being drawn, or that none are. */
+    /**
+     * Say how many ghosts are being drawn, or that none are. The weight's slider stands
+     * under the button only while there is a ghost to weigh.
+     */
     private fun paintOnionBadge() {
         if (!::onionBadge.isInitialized) return
-        onionBadge.text = if (onionCount == 0) getString(R.string.bar_onion)
+        onionBadge.text = if (onionCount == 0) getString(R.string.bar_onion_off)
             else getString(R.string.bar_onion_n, onionCount)
         onionBadge.dress(if (onionCount == 0) EarthViews.Look.PLAIN else EarthViews.Look.ON)
         onionBadge.isSelected = onionCount != 0
+        if (::onionBox.isInitialized) onionBox.visibility = if (onionCount == 0) View.GONE else View.VISIBLE
     }
 
     /**

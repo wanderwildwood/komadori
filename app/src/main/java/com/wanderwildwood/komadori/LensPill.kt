@@ -105,11 +105,11 @@ class LensPill(ctx: Context) : HorizontalScrollView(ctx) {
 }
 
 /**
- * The top of the shown controls: the lens pill, Onion (how many ghosts, moss while there
- * are any), Lock, and a quiet line with the film's rate and length. Hidden with the rest of
- * the controls.
+ * The top of the shown controls: the lens pill, Lock, and a quiet line with the film's rate
+ * and length. Hidden with the rest of the controls. (Onion is its own control under this
+ * row, at the head of its slider.)
  */
-class LensRow(ctx: Context, val onion: TextView, val lock: TextView) : LinearLayout(ctx) {
+class LensRow(ctx: Context, val lock: TextView) : LinearLayout(ctx) {
     val pill = LensPill(ctx)
 
     /** "12 fps · 2.0 s": quiet words, not a control. */
@@ -123,13 +123,11 @@ class LensRow(ctx: Context, val onion: TextView, val lock: TextView) : LinearLay
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
         addView(pill, LayoutParams(-2, -2))
-        for (t in listOf(onion, lock)) {
-            t.isAllCaps = false
-            t.minHeight = 0; t.minimumHeight = 0; t.minWidth = 0; t.minimumWidth = 0
-            t.maxLines = 1
-            t.gravity = Gravity.CENTER
-            addView(t)
-        }
+        lock.isAllCaps = false
+        lock.minHeight = 0; lock.minimumHeight = 0; lock.minWidth = 0; lock.minimumWidth = 0
+        lock.maxLines = 1
+        lock.gravity = Gravity.CENTER
+        addView(lock)
         addView(info)
     }
 
@@ -137,14 +135,15 @@ class LensRow(ctx: Context, val onion: TextView, val lock: TextView) : LinearLay
     fun fit(f: Float, rowWidthPx: Int) {
         val c = context
         pill.applyScale(f)
-        for (t in listOf(onion, lock)) {
-            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f * f)
-            t.setPadding(c.dpPx(12f * f), 0, c.dpPx(12f * f), 0)
-            t.layoutParams = LayoutParams(-2, c.dpPx(40f * f)).apply { leftMargin = c.dpPx(8f) }
+        lock.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f * f)
+        lock.setPadding(c.dpPx(12f * f), 0, c.dpPx(12f * f), 0)
+        lock.layoutParams = LayoutParams(-2, c.dpPx(ViewfinderLayout.LENS_H * f)).apply {
+            // Hard against the row's left edge on a phone with one lens, where no pill stands before it.
+            leftMargin = if (pill.visibility == View.VISIBLE) c.dpPx(8f) else 0
         }
         info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * f)
         info.layoutParams = LayoutParams(-2, -2).apply { leftMargin = c.dpPx(10f) }
-        // Room for Onion and Lock at their widest ("Onion 3", "Lock · on"), the rest is the pill's.
+        // Room for Lock at its widest ("Lock · on") and the rate line; the rest is the pill's.
         pill.maxWidthPx = maxOf(c.dpPx(90f), rowWidthPx - c.dpPx(190f * f))
         pill.requestLayout()
     }

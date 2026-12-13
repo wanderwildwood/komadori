@@ -55,8 +55,8 @@ class CutoutLayoutTest {
         for ((what, size, inset) in everyHold) for (multi in listOf(false, true)) {
             val (w, h) = size
             val r = ViewfinderLayout.compute(w, h, multi, inset)
-            val controls = listOf("headroom" to r.headroom, "lens" to r.lensRow, "onion" to r.onionColumn,
-                "status" to r.status, "d1" to r.d1, "d2" to r.d2)
+            val controls = listOf("headroom" to r.headroom, "lens" to r.lensRow, "onion button" to r.onionButton,
+                "onion" to r.onionColumn, "status" to r.status, "d1" to r.d1, "d2" to r.d2)
             for ((n, x) in controls) assertTrue("$what: $n $x is in the band $inset", inside(x, w, h, inset))
             // The bar's own controls: the bar less its padding.
             val p = r.barPad
@@ -69,7 +69,7 @@ class CutoutLayoutTest {
         for ((what, size, inset) in everyHold) for (multi in listOf(false, true)) {
             val (w, h) = size
             val r = ViewfinderLayout.compute(w, h, multi, inset)
-            val named = listOf("headroom" to r.headroom, "lens" to r.lensRow,
+            val named = listOf("headroom" to r.headroom, "lens" to r.lensRow, "onion button" to r.onionButton,
                 "onion" to r.onionColumn, "status" to r.status, "bar" to r.bar)
             for (i in named.indices) for (j in i + 1 until named.size)
                 assertFalse("$what: ${named[i].first} overlaps ${named[j].first}",
@@ -88,6 +88,8 @@ class CutoutLayoutTest {
         val holed = ViewfinderLayout.compute(w, h, true, SafeInset(t = pixel.band))
         assertEquals(plain.headroom.t + pixel.band, holed.headroom.t, 0.01f)
         assertEquals(plain.lensRow.t + pixel.band, holed.lensRow.t, 0.01f)
+        assertEquals(plain.onionButton.t + pixel.band, holed.onionButton.t, 0.01f)
+        assertEquals(plain.onionColumn.t + pixel.band, holed.onionColumn.t, 0.01f)
         assertEquals(plain.headroom.l, holed.headroom.l, 0.01f)
         // In landscape-270 the hole is on the bar's side: the bar's shade is wider by
         // the band, and its controls sit where they would on a screen that much narrower.
@@ -103,6 +105,7 @@ class CutoutLayoutTest {
         // Arranged as if there were no hole, the battery line sits in the Pixel's band.
         assertFalse(inside(r.headroom, pixel.w, pixel.h, SafeInset(t = pixel.band)))
         assertFalse(inside(r.onionColumn, pixel.h, pixel.w, SafeInset(l = pixel.band)))
+        assertFalse(inside(r.onionButton, pixel.h, pixel.w, SafeInset(l = pixel.band)))
     }
 
     // ------------------------------------------------------------------- Review
@@ -184,7 +187,10 @@ class CutoutLayoutTest {
 
     // ------------------------------------------- the rules as they were, to compare
 
-    /** ViewfinderLayout.compute before it took an inset, verbatim but for names (and the new look's top row). */
+    /**
+     * ViewfinderLayout.compute before it took an inset, verbatim but for names (and the new
+     * look's top row, and Onion as a button under that row with its slider under it).
+     */
     private fun legacyViewfinder(w: Float, h: Float, multiLens: Boolean): ViewfinderLayout.Result {
         fun rect(l: Float, t: Float, r: Float, b: Float) = ViewfinderLayout.R(l, t, r, b)
         val land = w > h
@@ -195,8 +201,8 @@ class CutoutLayoutTest {
         val bottomClear = if (land) 0f else bar.b - bar.t
 
         val headroom = rect(14f, 10f, 14f + 190f, 10f + 24f)
-        // The top row as the new look made it (Onion and the rate line joined Lock, 40dp tall).
-        val lensW = 14f + 2 * (8f + 80f * f) + 10f + 90f * f +
+        // The top row as the new look made it (the rate line joined Lock, 40dp tall).
+        val lensW = 14f + (8f + 80f * f) + 10f + 90f * f +
             if (multiLens) 8f + minOf(150f, w - rightClear - 120f) else 0f
         val lensRow = rect(14f, ViewfinderLayout.LENS_TOP, minOf(lensW, w - rightClear - 8f),
             ViewfinderLayout.LENS_TOP + 40f * f)
@@ -204,18 +210,12 @@ class CutoutLayoutTest {
         val statusBottom = h - bottomClear - ViewfinderLayout.STATUS_MARGIN
         val status = rect(14f, statusBottom - ViewfinderLayout.STATUS_H, w - rightClear - 14f, statusBottom)
 
-        val top = lensRow.b + 6f
-        val bottom = status.t - 4f
-        val avail = bottom - top
-        var showWord = true
-        var len = minOf(ViewfinderLayout.ONION_MAX, avail - ViewfinderLayout.ONION_HEAD - ViewfinderLayout.ONION_WORD)
-        if (len < ViewfinderLayout.ONION_MIN) {
-            showWord = false
-            len = (avail - ViewfinderLayout.ONION_HEAD).coerceIn(ViewfinderLayout.ONION_MIN, ViewfinderLayout.ONION_MAX)
-        }
-        val colH = ViewfinderLayout.ONION_HEAD + len + if (showWord) ViewfinderLayout.ONION_WORD else 0f
-        val colTop = (top + (avail - colH) / 2f).coerceAtLeast(top)
-        val column = rect(0f, colTop, ViewfinderLayout.COLUMN_W, colTop + colH)
+        // Onion: the button under the top row, the slider under the button.
+        val buttonTop = lensRow.b + 6f
+        val button = rect(14f, buttonTop, 14f + 96f * f, buttonTop + 40f * f)
+        val top = button.b + 4f
+        val len = (status.t - 4f - top).coerceIn(ViewfinderLayout.ONION_MIN, ViewfinderLayout.ONION_MAX)
+        val column = rect(0f, top, ViewfinderLayout.COLUMN_W, top + len)
 
         val side = ViewfinderLayout.SIDE_CLEAR
         val cardW = minOf(300f, w - side - rightClear - 12f)
@@ -224,9 +224,9 @@ class CutoutLayoutTest {
             val cx = (h - ViewfinderLayout.D1_H) / 2f
             rect(w - rightClear - 12f - minOf(260f, w - rightClear - 80f), cx, w - rightClear - 12f, cx + ViewfinderLayout.D1_H)
         } else rect(side, d1Bottom - ViewfinderLayout.D1_H, side + cardW, d1Bottom)
-        val d2 = rect(side, 96f, side + cardW, 96f + ViewfinderLayout.D2_H)
+        val d2 = rect(side, button.b + 8f, side + cardW, button.b + 8f + ViewfinderLayout.D2_H)
 
-        return ViewfinderLayout.Result(land, f, bar, headroom, lensRow, column, len, showWord, status, d1, d2)
+        return ViewfinderLayout.Result(land, f, bar, headroom, lensRow, button, column, len, status, d1, d2)
     }
 
     /** ReviewLayout.arrange before it took an inset, verbatim. */

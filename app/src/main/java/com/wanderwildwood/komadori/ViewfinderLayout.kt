@@ -17,10 +17,12 @@ object ViewfinderLayout {
         val bar: R,
         val headroom: R,
         val lensRow: R,
+        /** The Onion button: at the left edge, directly under the top row. */
+        val onionButton: R,
+        /** The onion weight's slider, directly under its button: the two read as one control. */
         val onionColumn: R,
-        /** Length of the onion slider, and whether the word "Onion" fits under it. */
+        /** Length of the onion slider. */
         val onionSliderLen: Float,
-        val onionWordShown: Boolean,
         val status: R,
         /** First-run callouts block (D1) and the empty-film card (D2). */
         val d1: R,
@@ -35,9 +37,11 @@ object ViewfinderLayout {
     /** The top row's height at scale 1: its buttons are 40dp. */
     const val LENS_H = 40f
     const val COLUMN_W = 55f
-    /** Badge, gap, then slider, then the word. */
-    const val ONION_HEAD = 44f
-    const val ONION_WORD = 18f
+    /** The Onion button's width at scale 1, for its widest words ("Onion off"). */
+    const val ONION_BUTTON_W = 96f
+    /** From the top row down to the Onion button, and from the button down to its slider. */
+    const val ONION_GAP = 6f
+    const val ONION_SLIDER_GAP = 4f
     const val ONION_MAX = 280f
     const val ONION_MIN = 80f
     const val SIDE_CLEAR = 60f   // right of the onion column
@@ -66,7 +70,7 @@ object ViewfinderLayout {
         }
         val pad = if (land) SafeInset(0f, inset.t, inset.r, inset.b) else SafeInset(inset.l, 0f, inset.r, inset.b)
         return c.copy(bar = bar, headroom = c.headroom.shift(), lensRow = c.lensRow.shift(),
-            onionColumn = c.onionColumn.shift(), status = c.status.shift(),
+            onionButton = c.onionButton.shift(), onionColumn = c.onionColumn.shift(), status = c.status.shift(),
             d1 = c.d1.shift(), d2 = c.d2.shift(), barPad = pad)
     }
 
@@ -79,36 +83,35 @@ object ViewfinderLayout {
         val bottomClear = if (land) 0f else bar.b - bar.t
 
         val headroom = R(14f, 10f, 14f + 190f, 10f + 24f)
-        // The top row of the shown controls: the lens pill (several lenses only), Onion, Lock
-        // and the quiet rate line.
-        val lensW = 14f + 2 * (8f + 80f * f) + 10f + 90f * f +
+        // The top row of the shown controls: the lens pill (several lenses only), Lock and
+        // the quiet rate line.
+        val lensW = 14f + (8f + 80f * f) + 10f + 90f * f +
             if (multiLens) 8f + minOf(150f, w - rightClear - 120f) else 0f
         val lensRow = R(14f, LENS_TOP, minOf(lensW, w - rightClear - 8f), LENS_TOP + LENS_H * f)
 
         val statusBottom = h - bottomClear - STATUS_MARGIN
         val status = R(14f, statusBottom - STATUS_H, w - rightClear - 14f, statusBottom)
 
-        // The onion column lives between the lens row and the status line.
-        val top = lensRow.b + 6f
-        val bottom = status.t - 4f
-        val avail = bottom - top
-        var showWord = true
-        var len = minOf(ONION_MAX, avail - ONION_HEAD - ONION_WORD)
-        if (len < ONION_MIN) { showWord = false; len = (avail - ONION_HEAD).coerceIn(ONION_MIN, ONION_MAX) }
-        val colH = ONION_HEAD + len + if (showWord) ONION_WORD else 0f
-        val colTop = (top + (avail - colH) / 2f).coerceAtLeast(top)
-        val column = R(0f, colTop, COLUMN_W, colTop + colH)
+        // Onion is one control in two parts, down the left edge: the button (how many
+        // ghosts, or off) directly under the top row, and the weight's slider directly
+        // under the button, as long as the screen allows down to the status line.
+        val buttonTop = lensRow.b + ONION_GAP
+        val onionButton = R(lensRow.l, buttonTop, lensRow.l + ONION_BUTTON_W * f, buttonTop + LENS_H * f)
+        val top = onionButton.b + ONION_SLIDER_GAP
+        val len = (status.t - 4f - top).coerceIn(ONION_MIN, ONION_MAX)
+        val column = R(0f, top, COLUMN_W, top + len)
 
-        // D1 sits above the status line, D2 below the lens row; both right of the column.
+        // D1 sits above the status line, D2 below the Onion button; both right of the column.
         val cardW = minOf(300f, w - SIDE_CLEAR - rightClear - 12f)
         val d1Bottom = status.t - 8f
         val d1 = if (land) {
             val cx = (h - D1_H) / 2f
             R(w - rightClear - 12f - minOf(260f, w - rightClear - 80f), cx, w - rightClear - 12f, cx + D1_H)
         } else R(SIDE_CLEAR, d1Bottom - D1_H, SIDE_CLEAR + cardW, d1Bottom)
-        val d2 = R(SIDE_CLEAR, 96f, SIDE_CLEAR + cardW, 96f + D2_H)
+        val d2Top = onionButton.b + 8f
+        val d2 = R(SIDE_CLEAR, d2Top, SIDE_CLEAR + cardW, d2Top + D2_H)
 
-        return Result(land, f, bar, headroom, lensRow, column, len, showWord, status, d1, d2)
+        return Result(land, f, bar, headroom, lensRow, onionButton, column, len, status, d1, d2)
     }
 }
 
