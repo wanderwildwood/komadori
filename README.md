@@ -123,23 +123,29 @@ E Ink screen too.
 A filmstrip carousel dragged past a fixed center marker, as SMS does it. Tap the
 picture for a 1:1 crop — the only reliable way to judge sharpness, since any
 fit-to-screen view of a 12-megapixel frame hides exactly the softness being looked
-for. A close mark sits over the picture's top-left corner and the film's rate and length
-over its top-right.
+for. Close, the film's name with its frame count and length, Undo and Redo are on a line
+of their own, so nothing lies over the picture but the status line, as a caption along
+its foot.
 
-Under the strip there is one transport line (Prev, Play, Next, Export; hold Prev or
-Next for the first or last frame) and a labeled row with the five things done most to a frame,
-one tap each: Delete, Move, Reshoot, Insert, More. Everything else that can be done to a
-frame is under More, and Timing is a link at the end of the status line. On a phone on
-its side the bar would hide most of the frame, so it becomes a column down the right
-(about two fifths of the width: the strip with smaller thumbnails, Timing, and the
-buttons three to a line) and the picture is fitted beside it with the status line as
-a caption underneath. A menu opened in the column (More, Move, Range) lists one entry
-to a line at the column's full width and scrolls above its Close button; under the
+Under the strip there is one large transport line (Prev, Play, Next; Play is the widest
+and reads Stop while the film runs; hold Prev or Next for the first or last frame), and
+then two labeled groups of four, one tap each: **Frame 12** (Reshoot, Insert, Move, Delete)
+for the frame on screen, and **Film** (Timing, Frames, Export, More). Everything else that
+can be done to a frame is under More: Hold, Copy, Cut, Paste, Adjust picture, the title
+card, the flicker report, the dope sheet, Range and the exposure and movement checks. No
+button on these lines is less than 48dp high. On a phone on its side everything but the picture is a
+column down the right (about 46% of the width, wider if large text needs it, never more than
+half): the header line, the strip with smaller thumbnails, and the groups. Upright, the
+header is along the top, the bar along the bottom and the picture fitted between them,
+and the picture's room is kept tall enough for a four-to-three frame at the full width
+before the buttons are given any more height. On a screen too short for the three lines
+they scroll rather than shrink. A menu opened in the column (More, Move, Range) lists one
+entry to a line at the column's full width and scrolls above its Close button; under the
 picture it keeps its two-up grid. Which arrangement a screen gets is a pure rule
-(`ReviewLayout.arrange`), tested at 360x600, 533x320, 600x360 and 891x411, and it is
-run again whenever the screen changes size. The row and the menus are built from one table
-(`ReviewActions.kt`), and a test holds the old eighteen-entry Edit list against it, so a
-rearrangement cannot drop an action.
+(`ReviewLayout.arrange`), tested from 320x533 to 411x891 upright and 533x320 to 891x411
+on its side, and it is run again whenever the screen changes size. The groups and the
+menus are built from one table (`ReviewActions.kt`), and a test holds the old
+eighteen-entry Edit list against it, so a rearrangement cannot drop an action.
 
 **Export** is its own page. It says what the film is first: frames, frames with holds,
 rate and length, the frame size (and a warning if two lenses left two sizes or a frame
@@ -158,8 +164,8 @@ files under the films folder and nothing else.
 - **Undo** and **Redo** at the top of Review walk one history of every edit to the
   film: shots, reshoots and inserts, deletes, cuts, pastes, moves and drags, holds,
   picture adjustments, labels and title cards. Fifty edits deep; the history is kept
-  with the film, so it is still there after the app is closed, and a line under the
-  buttons says what the last Undo or Redo did. A deleted frame, or the take a reshoot
+  with the film, so it is still there after the app is closed, and a line over the foot
+  of the picture says what the last Undo or Redo did. A deleted frame, or the take a reshoot
   replaced, waits in the history with its raw until the edit falls off the end. The
   camera's **Undo shot** is the same Undo, when the last edit was a shot. A frame
   deleted before the history existed (left in `.trash/` by 0.27.0) is taken into it
@@ -188,9 +194,26 @@ files under the films folder and nothing else.
   finished exactly or rolled back exactly — and it counts what it placed against what
   it planned rather than trusting that no rename quietly failed
 - Per-frame holds on SMS's model: one project rate plus integer hold counts
-- **Timing is a panel that stays open**, showing every option at once with the current
-  one lit, because timing is worked in runs — rate, hold, play, hold again — rather
-  than set once. Tapping Timing again, or Back, puts it away
+- **Timing is a panel that stays open**, because timing is worked in runs — rate, hold,
+  play, hold again — rather than set once. The rate is a row of chips (8, 10, 12, 15, 24
+  and the film's own, with "other…" for the rest); a tap changes the rate and nothing
+  else, and while the film plays the new speed is heard at once. The frame's hold is a
+  row of beats: tap the third to hold for three, + for longer. A line says the film's
+  frames, beats and length as they change, and under it the whole film lies as a ruler,
+  a block to a frame as wide as its hold, the frame on screen marked and title cards
+  hollow; a tap on a block goes to its frame. "More timing" keeps how Play runs, what a
+  hold applies to and the marks. Tapping Timing again, or Back, puts it away
+- **Frames** is the whole film as a sheet of numbered thumbnails, with each frame's hold
+  and its title cards marked. A tap on a frame opens it in Review. Holding one starts a
+  selection: taps add and remove frames, next to each other or not, and a finger dragged
+  on from the hold selects the run it crosses. The selection can be copied, cut, moved,
+  deleted or held together. After Copy, Cut or Move the sheet waits for a place: a tap on
+  the left or right half of a frame puts the marker before or after it, and "Paste 4
+  here" puts them there. "Paste into another film" lists the films: paste at the end of
+  one, or open it and choose the place. Each of these is one journaled reorder and one
+  step of the history of the film it changes, whatever was selected (`FramePick.kt`,
+  with tests that kill each at every step). The sheet decodes only the thumbnails on
+  screen, off the main thread, into a cache of a fixed size
 - Playback at the real timing, over the marked range when there is one
 
 - **Title cards**: words on a white-on-black or black-on-white card, drawn at the film's

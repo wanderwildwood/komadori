@@ -395,14 +395,13 @@
     <!-- Review: the transport line, the action row, More and Move -->
     <string name="review_close_glyph">✕</string>
     <string name="review_summary">%1$dfps · %2$s</string>
-    <string name="review_summary_named">%1$s ›\n%2$dfps · %3$s</string>
     <string name="review_summary_desc">Film: %1$s. Opens the Film page.</string>
     <string name="film_name_link">%1$s ›</string>
-    <string name="review_timing">Timing ›</string>
+    <string name="review_timing">Timing</string>
     <string name="review_timing_close">Close Timing</string>
     <string name="review_prev">Prev</string>
     <string name="review_play">Play</string>
-    <string name="review_pause">Pause</string>
+    <string name="review_stop">Stop</string>
     <string name="review_next">Next</string>
     <string name="review_delete">Delete</string>
     <string name="review_move">Move</string>
@@ -487,6 +486,208 @@
 
     <!-- Export: its own page, opened from Review -->
     <string name="review_export">Export</string>
+    <!-- Review's groups, Timing and the Frames view -->
+    <string name="review_group_frame">Frame %1$d</string>
+    <string name="review_group_film">Film</string>
+    <string name="review_timing_rate">%1$d fps</string>
+    <string name="review_frames">Frames</string>
+    <string name="review_summary_under">%1$s · %2$s</string>
+    <string name="review_hold">Hold…</string>
+    <string name="review_copy_one">Copy frame %1$d</string>
+    <string name="review_copy_run">Copy frames %1$d–%2$d</string>
+    <string name="review_cut_one">Cut frame %1$d</string>
+    <string name="review_cut_run">Cut frames %1$d–%2$d</string>
+    <string name="review_paste_none">Paste (nothing copied yet)</string>
+    <plurals name="review_paste">
+        <item quantity="one">Paste %1$d frame after %2$d</item>
+        <item quantity="other">Paste %1$d frames after %2$d</item>
+    </plurals>
+    <plurals name="history_cut_set">
+        <item quantity="one">cut %1$d frame</item>
+        <item quantity="other">cut %1$d frames</item>
+    </plurals>
+    <plurals name="history_delete_set">
+        <item quantity="one">deleted %1$d frame</item>
+        <item quantity="other">deleted %1$d frames</item>
+    </plurals>
+    <plurals name="history_move_set">
+        <item quantity="one">moved %1$d frame to after %2$d</item>
+        <item quantity="other">moved %1$d frames to after %2$d</item>
+    </plurals>
+    <plurals name="history_move_set_start">
+        <item quantity="one">moved %1$d frame to the start</item>
+        <item quantity="other">moved %1$d frames to the start</item>
+    </plurals>
+    <plurals name="history_hold_set">
+        <item quantity="one">set the hold on %1$d frame to %2$dx</item>
+        <item quantity="other">set the hold on %1$d frames to %2$dx</item>
+    </plurals>
+    <string name="timing_back_hint">Tap Timing again to go back</string>
+    <string name="timing_rate_caption">Film speed, frames per second</string>
+    <string name="timing_rate_desc">%1$d frames per second</string>
+    <string name="timing_other">other…</string>
+    <string name="timing_longer">+</string>
+    <string name="timing_longer_desc">One beat longer</string>
+    <string name="timing_no_frames">No frames yet</string>
+    <string name="timing_scope_frame">Frame %1$d</string>
+    <string name="timing_scope_frames">Frames %1$d–%2$d</string>
+    <string name="timing_hold_mixed">%1$s hold different beats. Tap a square to set them all.</string>
+    <plurals name="timing_hold_one">
+        <item quantity="one">%1$s holds %2$d beat. Tap a square to set it.</item>
+        <item quantity="other">%1$s holds %2$d beats. Tap a square to set it.</item>
+    </plurals>
+    <plurals name="timing_hold_many">
+        <item quantity="one">%1$s hold %2$d beat each. Tap a square to set them.</item>
+        <item quantity="other">%1$s hold %2$d beats each. Tap a square to set them.</item>
+    </plurals>
+    <string name="timing_line">%1$s · %2$s · %3$s</string>
+    <plurals name="timing_frames">
+        <item quantity="one">%1$d frame</item>
+        <item quantity="other">%1$d frames</item>
+    </plurals>
+    <plurals name="timing_beats">
+        <item quantity="one">%1$d beat</item>
+        <item quantity="other">%1$d beats</item>
+    </plurals>
+    <plurals name="timing_beat_desc">
+        <item quantity="one">Hold for %1$d beat</item>
+        <item quantity="other">Hold for %1$d beats</item>
+    </plurals>
+    <string name="timing_ruler_caption">Each block is a frame. Wider means held longer.</string>
+    <string name="timing_more">More timing ›</string>
+    <string name="timing_more_open">Less timing</string>
+    <string name="timing_playback">Playback</string>
+    <string name="timing_loop">Loop</string>
+    <string name="timing_pingpong">Ping-pong</string>
+    <string name="timing_covers">Play covers</string>
+    <string name="timing_covers_all">Marked or all</string>
+    <string name="timing_covers_last">Last %1$d</string>
+    <string name="timing_applies">Applies to  ·  %1$s</string>
+    <string name="timing_applies_frame">Frame</string>
+    <string name="timing_applies_range">Range</string>
+    <string name="timing_applies_all">All</string>
+    <string name="timing_marks">Marks</string>
+    <string name="timing_mark_in">Mark in at %1$d</string>
+    <string name="timing_mark_out">Mark out at %1$d</string>
+    <string name="timing_marks_clear">Clear marks</string>
+    <plurals name="frames_count">
+        <item quantity="one">%1$d frame</item>
+        <item quantity="other">%1$d frames</item>
+    </plurals>
+    <string name="frames_back">‹ Review</string>
+    <string name="frames_title">Frames · %1$s</string>
+    <string name="frames_title_tag">Title</string>
+    <string name="frames_cell">Frame %1$d</string>
+    <string name="frames_cell_picked">Frame %1$d, selected</string>
+    <string name="frames_hint_empty">No frames yet.</string>
+    <string name="frames_hint_browse">Hold a frame to select. Tap one to open it in Review.</string>
+    <string name="frames_hint_select">Tap frames to add or remove them.</string>
+    <string name="frames_hint_place">Tap between two frames to choose the place.</string>
+    <string name="frames_hint_films">Paste at end puts the frames after the last one. Tap a film to open it and choose a spot.</string>
+    <plurals name="frames_hint_move">
+        <item quantity="one">Frame %1$s goes in as %2$s. The rest move along.</item>
+        <item quantity="other">Frames %1$s go in as %2$s. The rest move along.</item>
+    </plurals>
+    <plurals name="frames_hint_paste">
+        <item quantity="one">It goes in as frame %1$s. The rest move along.</item>
+        <item quantity="other">They go in as frames %1$s. The rest move along.</item>
+    </plurals>
+    <string name="frames_play_from">Play from %1$d</string>
+    <string name="frames_selected">%1$d selected</string>
+    <string name="frames_all">All</string>
+    <string name="frames_done">Done</string>
+    <string name="frames_copy">Copy</string>
+    <string name="frames_cut">Cut</string>
+    <string name="frames_hold">Hold</string>
+    <string name="frames_hold_for">Hold for</string>
+    <string name="frames_hold_back">Back</string>
+    <string name="frames_list_and">%1$s and %2$s</string>
+    <string name="frames_list_more">%1$s and %2$d more</string>
+    <plurals name="frames_copied">
+        <item quantity="one">%1$d frame copied</item>
+        <item quantity="other">%1$d frames copied</item>
+    </plurals>
+    <plurals name="frames_were_cut">
+        <item quantity="one">%1$d frame cut</item>
+        <item quantity="other">%1$d frames cut</item>
+    </plurals>
+    <plurals name="frames_moving">
+        <item quantity="one">Moving %1$d frame</item>
+        <item quantity="other">Moving %1$d frames</item>
+    </plurals>
+    <plurals name="frames_on_clipboard">
+        <item quantity="one">%1$d frame on the clipboard</item>
+        <item quantity="other">%1$d frames on the clipboard</item>
+    </plurals>
+    <plurals name="frames_cut_title">
+        <item quantity="one">Cut %1$d frame?</item>
+        <item quantity="other">Cut %1$d frames?</item>
+    </plurals>
+    <string name="frames_cut_message">They go to the clipboard, so pasting puts them back. Undo also takes the cut back.</string>
+    <plurals name="frames_delete_title">
+        <item quantity="one">Delete %1$d frame?</item>
+        <item quantity="other">Delete %1$d frames?</item>
+    </plurals>
+    <string name="frames_delete_message">Undo brings them back.</string>
+    <plurals name="frames_deleted">
+        <item quantity="one">%1$d frame deleted. Undo brings it back.</item>
+        <item quantity="other">%1$d frames deleted. Undo brings them back.</item>
+    </plurals>
+    <plurals name="frames_held">
+        <item quantity="one">%1$d frame now holds %2$d</item>
+        <item quantity="other">%1$d frames now hold %2$d each</item>
+    </plurals>
+    <plurals name="frames_moved">
+        <item quantity="one">Moved %1$d frame. It is now frame %2$s.</item>
+        <item quantity="other">Moved %1$d frames. They are now frames %2$s.</item>
+    </plurals>
+    <plurals name="frames_pasted">
+        <item quantity="one">Pasted %1$d frame, as frame %2$s.</item>
+        <item quantity="other">Pasted %1$d frames, as frames %2$s.</item>
+    </plurals>
+    <plurals name="frames_pasted_into">
+        <item quantity="one">Pasted %1$d frame at the end of %2$s.</item>
+        <item quantity="other">Pasted %1$d frames at the end of %2$s.</item>
+    </plurals>
+    <string name="frames_place_move">Tap between two frames to place them</string>
+    <string name="frames_place_paste">Tap between two frames of %1$s to place the paste</string>
+    <string name="frames_move_here">Move %1$d here</string>
+    <string name="frames_paste_here">Paste %1$d here</string>
+    <string name="frames_paste_other">Paste into another film ›</string>
+    <plurals name="frames_paste_waiting">
+        <item quantity="one">Paste %1$d frame…</item>
+        <item quantity="other">Paste %1$d frames…</item>
+    </plurals>
+    <string name="frames_films_back">‹ Back</string>
+    <plurals name="frames_paste_into">
+        <item quantity="one">Paste %1$d frame into</item>
+        <item quantity="other">Paste %1$d frames into</item>
+    </plurals>
+    <string name="frames_film_this">%1$s · this film</string>
+    <string name="frames_film_current">Current</string>
+    <string name="frames_paste_end">Paste at end</string>
+    <string name="frames_nothing_copied">Nothing copied yet</string>
+    <string name="frames_no_frames">No frames yet.</string>
+    <string name="frames_size_unreadable">⚠ could not read that frame\'s size — nothing copied</string>
+    <string name="frames_copy_short">⚠ %1$s did not copy whole — nothing was changed</string>
+    <string name="frames_copy_wrong">⚠ the copy did not come out right — nothing was changed</string>
+    <plurals name="frames_copied_size">
+        <item quantity="one">Copied %1$d frame · %2$s</item>
+        <item quantity="other">Copied %1$d frames · %2$s</item>
+    </plurals>
+    <plurals name="frames_cut_said">
+        <item quantity="one">Cut %1$d frame — paste to put it back</item>
+        <item quantity="other">Cut %1$d frames — paste to put them back</item>
+    </plurals>
+    <string name="frames_already_there">They are already there</string>
+    <string name="frames_other_size">The clipboard holds %1$s frames from %2$s, and %3$s is %4$s. A film of two sizes exports distorted, so nothing was pasted.</string>
+    <string name="frames_other_unreadable">⚠ could not read the frame size of %1$s — nothing pasted</string>
+    <string name="frames_busy_copy">copy</string>
+    <string name="frames_busy_cut">cut</string>
+    <string name="frames_busy_delete">delete them</string>
+    <string name="frames_busy_move">move them</string>
+    <string name="frames_busy_hold">set the hold</string>
+    <string name="frames_busy_film">open another film</string>
     <string name="export_title">Export</string>
     <plurals name="export_frames">
         <item quantity="one">%d frame</item>

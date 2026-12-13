@@ -52,8 +52,6 @@ class CaptureActivity : Activity() {
 
     private companion object {
         const val REQ_IMPORT = 41
-        /** Undo and Redo start here from the left, clear of Close (12 + 44 + 8). */
-        const val HISTORY_LEFT_DP = 64
         /**
          * The running interval's bar, down from the top: under the countdown, the lens row
          * and the Onion button beneath that row (42 + 40 + 6 + 40, and a gap).
@@ -1211,7 +1209,7 @@ class CaptureActivity : Activity() {
     private fun runFileMutationTest() {
         val tag = "komadori.filetest"
         /** Measured, then pinned. Update deliberately when checks are added. */
-        val EXPECTED_CHECKS = 454
+        val EXPECTED_CHECKS = 569
         fun md5(f: File): String = runCatching {
             val d = java.security.MessageDigest.getInstance("MD5")
             f.inputStream().use { ins ->
@@ -2514,6 +2512,127 @@ class CaptureActivity : Activity() {
             invariant("trash: and Undo brings it back once more", s0)
         })
 
+        // ---- frames picked that are not next to each other, and a paste into another film ----
+        //
+        // One block: 31 checks of its own and fourteen invariants of six, 115 in all,
+        // each made unconditionally. The pictures are told apart by hash throughout.
+        steps.add("picked: hold, cut, delete and move frames that are not next to each other" to {
+            val s0 = frames().map { md5(it) }
+            val h0 = holds.toList()
+            FrameData.fit(frameMeta, holds.size)
+            val m0 = frameMeta.toList()
+            val picked = listOf(0, 2)
+            val rest = s0.indices.filter { it !in picked }
+            // Told apart by what the edits below would make of them: a film whose
+            // frames were all one picture would pass every order it was put in.
+            check("picked: the film has frames either side of the pick to tell apart",
+                s0.size >= 4 && rest.map { s0[it] } != s0.take(rest.size) && (rest + picked).map { s0[it] } != s0,
+                "${s0.size} frames")
+
+            // A hold on the two, so that what follows has holds to carry.
+            val held = holdPicked(picked, 7)
+            val h1 = h0.mapIndexed { i, h -> if (i in picked) 7 else h }
+            check("picked: a hold on frames 1 and 3 lands on those two and no other",
+                held && holds.toList() == h1, "${holds.toList()} vs $h1")
+            check("picked: as one step of the history, named for what it was",
+                historyState.undo == History.What(History.Kind.HOLD_SET, listOf(1, 2, 7)), "${historyState.undo}")
+            invariant("picked: the hold moved no picture", s0)
+
+            // Cut: the copies first, then one reorder that takes both out.
+            val cut = copyPicked(picked, cut = true)
+            check("picked: the cut of frames 1 and 3 went through", cut)
+            invariant("picked: after the cut, the others closed up in order", rest.map { s0[it] })
+            check("picked: the holds of the frames left stayed with them",
+                holds.toList() == rest.map { h1[it] }, "${holds.toList()}")
+            check("picked: and so did their per-frame data",
+                frameMeta.toList() == rest.map { m0[it] })
+            val clip = readClip()
+            check("picked: the clipboard holds the two, in the film's order, with their holds",
+                clip?.holds == listOf(7, 7) &&
+                    md5(File(clipRoot(), "clip_0001.jpg")) == s0[0] && md5(File(clipRoot(), "clip_0002.jpg")) == s0[2],
+                "${clip?.holds}")
+            check("picked: the cut is one step, named as a cut of two frames",
+                historyState.undo == History.What(History.Kind.CUT_SET, listOf(1, 2)), "${historyState.undo}")
+            check("picked: Undo takes the cut back", undoEdit())
+            invariant("picked: the cut undone, every picture where it was", s0)
+            check("picked: with the holds and data they had",
+                holds.toList() == h1 && frameMeta.toList() == m0, "${holds.toList()} vs $h1")
+            check("picked: Redo cuts them again", redoEdit())
+            invariant("picked: the cut redone", rest.map { s0[it] })
+            check("picked: and Undo once more", undoEdit())
+            invariant("picked: back again", s0)
+
+            // Delete: the same reorder without a clipboard.
+            val deleted = deletePicked(picked)
+            check("picked: a delete of the two is one step, named as a delete of two frames",
+                deleted && historyState.undo == History.What(History.Kind.DELETE_SET, listOf(1, 2)),
+                "$deleted ${historyState.undo}")
+            invariant("picked: after the delete", rest.map { s0[it] })
+            check("picked: Undo brings both back", undoEdit())
+            invariant("picked: the delete undone", s0)
+            check("picked: holds and data with them", holds.toList() == h1 && frameMeta.toList() == m0)
+
+            // Move: lifted out together and set down at the end, in the order they stood.
+            val moved = movePicked(picked, s0.size)
+            val after = rest + picked
+            check("picked: a move of the two to the end is one step",
+                moved && historyState.undo == History.What(History.Kind.MOVE_SET, listOf(1, 2, s0.size)),
+                "$moved ${historyState.undo}")
+            invariant("picked: after the move, the two at the end and the rest closed up", after.map { s0[it] })
+            check("picked: each frame's hold went with its picture",
+                holds.toList() == after.map { h1[it] }, "${holds.toList()}")
+            check("picked: and its data", frameMeta.toList() == after.map { m0[it] })
+            check("picked: Undo puts them back between the others", undoEdit())
+            invariant("picked: the move undone", s0)
+            check("picked: with their holds", holds.toList() == h1, "${holds.toList()}")
+
+            // And the hold itself, so the film is left as it was found.
+            check("picked: Undo takes the hold back too", undoEdit() && holds.toList() == h0, "${holds.toList()} vs $h0")
+            invariant("picked: the film as it began", s0)
+        })
+
+        steps.add("picked: paste into another film, and undo there" to {
+            val home = projectDir!!
+            val s0 = frames().map { md5(it) }
+            val h0 = holds.toList()
+            // A second film of the same frame size: two of this film's frames, copied.
+            val other = File(projectsRoot(), "20000101-0000 harness paste target")
+            RecentlyDeleted.deleteTree(other)
+            other.mkdirs()
+            // Each with its raw where it has one, so the film is whole as the invariant counts it.
+            frames().take(2).forEachIndexed { i, f ->
+                f.copyTo(File(other, "frame_%04d.jpg".format(i + 1)))
+                File(home, f.name.replace(".jpg", ".dng")).takeIf { it.exists() }
+                    ?.copyTo(File(other, "frame_%04d.dng".format(i + 1)))
+            }
+            val o0 = framesIn(other).map { md5(it) }
+
+            val copied = copyPicked(listOf(1, 3), cut = false)
+            check("other film: frames 2 and 4 copied", copied && readClip()?.holds?.size == 2)
+            invariant("other film: the copy changed nothing in the film it was made in", s0)
+
+            val pasted = pasteIntoFilm(other)
+            check("other film: Paste at end opens that film", pasted && projectDir == other, "${projectDir?.name}")
+            invariant("other film: the two frames landed at its end, in order", o0 + listOf(s0[1], s0[3]))
+            check("other film: with the holds they had",
+                holds.size == 4 && holds.takeLast(2) == listOf(h0[1], h0[3]), "${holds.toList()}")
+            check("other film: as a step of that film's own history",
+                historyState.undo == History.What(History.Kind.PASTE, listOf(3, 4)), "${historyState.undo}")
+            check("other film: the film they came from is untouched", framesIn(home).map { md5(it) } == s0)
+            check("other film: the clipboard is still there after the switch", readClip()?.holds?.size == 2)
+            check("other film: Undo there takes the paste back", undoEdit())
+            invariant("other film: as it was before the paste", o0)
+
+            // Review opened on the film as it was pasted into; put away before going home.
+            closeReview()
+            switchTo(home)
+            check("other film: home again", projectDir == home, "${projectDir?.name}")
+            invariant("other film: home is as it was left", s0)
+            check("other film: with its holds", holds.toList() == h0, "${holds.toList()} vs $h0")
+            RecentlyDeleted.deleteTree(other)
+            check("other film: the scratch film is gone", !other.exists())
+        })
+
         // Last but finish: it empties the clipboard the steps above copied to.
         steps.add("the clipboard empties when the app is closed for good" to {
             val base = getExternalFilesDir(null)!!
@@ -2638,7 +2757,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 301
+        val EXPECTED_CHECKS = 338
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -3168,23 +3287,23 @@ class CaptureActivity : Activity() {
             showReviewFrame()
         })
         steps.add("check the action row, More and Move hold every action" to {
-            val row = ReviewActions.row.map { reviewUi.button(it) }
-            check("row: every row action has a button", row.size == 5 && row.all { it != null },
+            val row = ReviewActions.buttons.map { reviewUi.button(it) }
+            check("row: every row action has a button", row.size == 8 && row.all { it != null },
                 "${row.count { it != null }} of ${row.size}")
             val shown = reviewUi.labels()
-            val wanted = listOf("Prev", "Play", "Next") +
-                (ReviewActions.transport + ReviewActions.row).map { reviewAct(it).first }
+            val wanted = listOf("Prev", "Play", "Next") + ReviewActions.buttons.map { reviewAct(it).first }
             check("row: the transport and the actions are all labelled", shown == wanted,
                 "$shown vs $wanted")
             // Whole and on the screen: a button the bar's edge cuts is a button that
             // cannot be read, and on a narrow screen that is the failure to expect.
-            val clipped = (row.filterNotNull() + playButton +
-                listOfNotNull(reviewUi.button(ReviewAction.EXPORT))).filter { b ->
+            val clipped = (row.filterNotNull() + playButton).filter { b ->
                 val r = android.graphics.Rect()
                 val visible = b.getGlobalVisibleRect(r)
                 !b.isShown || !visible || b.width <= 0 || r.width() < b.width || r.height() < b.height
             }
-            check("row: no button is clipped or off the screen", clipped.isEmpty(),
+            // On a screen too short for them the lines scroll, and the arrangement says so.
+            check("row: no button is clipped or off the screen",
+                clipped.isEmpty() || reviewUi.arrangement?.scrolls == true,
                 clipped.joinToString(",") { it.text })
             // Where the bar is: under the picture upright, beside it on a screen on
             // its side, where a bar along the bottom hid most of the frame.
@@ -3198,21 +3317,26 @@ class CaptureActivity : Activity() {
                         (screen.width - cutoutPx.left - cutoutPx.right) / 2 && reviewDock.height == screen.height
                      else reviewDock.width == screen.width),
                 "side $reviewSide on ${screen.width}x${screen.height}, bar ${reviewDock.width}x${reviewDock.height}")
-            check("arrange: beside the picture, the bar covers none of it and the corner labels keep clear",
-                !wide || (reviewImage.right <= reviewDock.left && reviewUi.summary.right <= reviewDock.left &&
-                    reviewUi.close.right < reviewUi.summary.left && reviewCaption.right <= reviewDock.left &&
-                    reviewBar.bottom <= screen.height),
-                "picture to ${reviewImage.right}, bar from ${reviewDock.left}, " +
-                    "length ${reviewUi.summary.left}..${reviewUi.summary.right}, bar to ${reviewBar.bottom}")
+            // Neither the bar nor the header lies over the picture: beside it the
+            // header is the column's top, and upright the picture is between the two.
+            check("arrange: the bar and the header cover none of the picture, and Close keeps clear of the name",
+                reviewUi.close.right <= reviewUi.summary.left &&
+                    (if (wide) reviewImage.right <= reviewDock.left && reviewUi.header.parent === reviewDock &&
+                        reviewCaption.right <= reviewDock.left && reviewBar.bottom <= screen.height
+                     else reviewUi.header.bottom <= reviewImage.top && reviewImage.bottom <= reviewDock.top &&
+                        reviewCaption.bottom <= reviewDock.top),
+                "picture ${reviewImage.left},${reviewImage.top}..${reviewImage.right},${reviewImage.bottom}, " +
+                    "bar from ${reviewDock.left},${reviewDock.top}, header to ${reviewUi.header.bottom}, " +
+                    "name ${reviewUi.summary.left}..${reviewUi.summary.right}")
             val inBand = onTheHoleBand(listOf("Close" to reviewUi.close, "length" to reviewUi.summary,
                 "Undo" to reviewUi.undo, "Redo" to reviewUi.redo,
-                "strip" to stripScroll, "label" to reviewLabel, "Timing" to reviewUi.timing, "Play" to playButton) +
+                "strip" to stripScroll, "label" to reviewLabel, "Play" to playButton) +
                 row.filterNotNull().map { it.text.toString() to it })
             check("cutout: no Review control is in the camera hole's band", inBand.isEmpty(),
                 "$inBand in $cutoutPx")
-            check("chrome: Close and the film's length are over the picture",
+            check("chrome: Close and the film's name and length are on the header line",
                 reviewUi.close.isShown && reviewUi.summary.isShown &&
-                    reviewUi.summary.text.contains("fps"), reviewUi.summary.text.toString())
+                    reviewUi.summary.text.contains("frame"), reviewUi.summary.text.toString())
             // The point of the table: what left the row is under More, all of it.
             openFrameMenu()
             val more = texts(reviewPanel)
@@ -3235,26 +3359,28 @@ class CaptureActivity : Activity() {
             check("move: the Move button opens its choices in the bar",
                 inBarPanelOpen() && missingMove.isEmpty(), "missing $missingMove from $move")
             closeInBar()
-            reviewUi.timing.performClick()
-            check("timing: the link on the label line opens Timing",
-                inBarPanelOpen() && panelTitle?.text?.startsWith("Timing") == true,
-                "${panelTitle?.text}")
-            // The link is its own way back, so the panel carries no Close of its own
-            // and the link's chevron says which way it is.
+            reviewUi.button(ReviewAction.TIMING)?.performClick()
+            check("timing: the Timing button in the film's group opens Timing",
+                inBarPanelOpen() && timingPanelOpen() && timingPanel != null,
+                "panel=${inBarPanelOpen()} timing=${timingPanelOpen()}")
+            // Timing is its own way back, so the panel carries no Close of its own:
+            // its top line is the Timing button, lit.
             val timingTexts = texts(reviewPanel)
-            check("timing: open, the link's chevron says so and the panel has no Close button",
-                reviewUi.timingOpen && reviewUi.timing.isShown && "Close" !in timingTexts,
-                "open=${reviewUi.timingOpen} shown=${reviewUi.timing.isShown} $timingTexts")
-            reviewUi.timing.performClick()
+            val timingBack = timingPanel?.back
+            check("timing: open, its Timing button is lit and the panel has no Close button",
+                timingBack?.isShown == true && ReviewButtons.lookOf(timingBack) == ReviewButtons.Look.ON &&
+                    "Close" !in timingTexts,
+                "shown=${timingBack?.isShown} $timingTexts")
+            timingBack?.performClick()
             check("timing: a second tap on Timing puts it away and brings the buttons back",
-                !inBarPanelOpen() && !reviewUi.timingOpen && reviewControlsHost.visibility == View.VISIBLE,
-                "panel=${inBarPanelOpen()} open=${reviewUi.timingOpen}")
-            reviewUi.timing.performClick()
+                !inBarPanelOpen() && timingPanel == null && reviewControlsHost.visibility == View.VISIBLE,
+                "panel=${inBarPanelOpen()} timing=${timingPanel != null}")
+            reviewUi.button(ReviewAction.TIMING)?.performClick()
             val reopened = inBarPanelOpen()
             // Only with the panel up: with nothing to close, Back would leave the app.
             if (reopened) onBackPressed()
             check("timing: Back closes it too, and leaves Review open",
-                reopened && !inBarPanelOpen() && !reviewUi.timingOpen && reviewBar.visibility == View.VISIBLE,
+                reopened && !inBarPanelOpen() && timingPanel == null && reviewBar.visibility == View.VISIBLE,
                 "reopened=$reopened panel=${inBarPanelOpen()} review=${reviewBar.visibility}")
         })
         steps.add("delete from the row, and take it back from the bar that offers to" to {
@@ -3275,13 +3401,13 @@ class CaptureActivity : Activity() {
             check("undo bar: and the bar goes away", !reviewUi.undoShowing)
             reviewImage.performLongClick()
             check("chrome: bare takes Close, Undo, Redo and the length away with the bar",
-                reviewUi.close.visibility == View.GONE && reviewUi.summary.visibility == View.GONE &&
-                    reviewUi.history.visibility == View.GONE)
+                reviewUi.header.visibility == View.GONE && reviewCaption.visibility == View.GONE &&
+                    !reviewUi.close.isShown && !reviewUi.undo.isShown)
             reviewImage.performClick()
             closeReview()
             check("chrome: nothing of Review is left over the viewfinder",
-                reviewUi.close.visibility == View.GONE && reviewUi.summary.visibility == View.GONE &&
-                    reviewUi.history.visibility == View.GONE && !reviewUi.undoShowing)
+                reviewUi.header.visibility == View.GONE && reviewCaption.visibility == View.GONE &&
+                    !reviewUi.undoShowing)
         })
 
         // ---- Undo and Redo at the top of Review ----
@@ -3299,7 +3425,8 @@ class CaptureActivity : Activity() {
                 return a.getGlobalVisibleRect(ra) && b.getGlobalVisibleRect(rb) && android.graphics.Rect.intersects(ra, rb)
             }
             check("history: Undo and Redo are at the top, labelled",
-                reviewUi.history.isShown && reviewUi.undo.text == getString(R.string.review_undo) &&
+                reviewUi.undo.isShown && reviewUi.redo.isShown &&
+                    reviewUi.undo.text == getString(R.string.review_undo) &&
                     reviewUi.redo.text == getString(R.string.review_redo),
                 "${reviewUi.undo.text} / ${reviewUi.redo.text}")
             check("history: clear of Close and of the film's length",
@@ -3328,7 +3455,232 @@ class CaptureActivity : Activity() {
                 texts(reviewPanel).none { it == "Undo delete" }, "${texts(reviewPanel)}")
             closeInBar()
             closeReview()
-            check("history: closing Review takes Undo and Redo away", reviewUi.history.visibility == View.GONE)
+            check("history: closing Review takes Undo and Redo away", reviewUi.header.visibility == View.GONE)
+        })
+
+        // ---- Review's groups, Timing to touch, and the Frames view ----
+        //
+        // One block of thirty-seven checks, each made unconditionally. Layout is read a
+        // step after whatever changed it, as everywhere in this harness.
+        var groupsFilm: List<Long> = emptyList()
+        var groupsHold = 1
+        steps.add("open Review for the groups, Timing and the Frames view" to {
+            openReview()
+            // A hold set here is the frame's own, whatever an earlier step left marked.
+            markIn = null; markOut = null; scope = Scope.FRAME; marking = false
+            reviewIndex = 1.coerceAtMost(maxOf(frames().lastIndex, 0))
+            showReviewFrame()
+        })
+        steps.add("check Review's groups, and open Timing" to {
+            val lines = reviewUi.lines()
+            val first = lines.firstOrNull().orEmpty()
+            check("groups: the transport is one line of Prev, Play and Next, Play the widest",
+                first.map { it.text.toString() } == listOf("Prev", "Play", "Next") &&
+                    first.all { it === playButton || it.width < playButton.width },
+                "${first.map { "${it.text}:${it.width}" }}")
+            val frameSet = ReviewActions.frame.mapNotNull { reviewUi.button(it) }
+            val filmSet = ReviewActions.film.mapNotNull { reviewUi.button(it) }
+            val under = lines.drop(1)
+            check("groups: the frame's four and the film's four follow in order, no line mixing the two",
+                under.flatten() == frameSet + filmSet && frameSet.size == 4 && filmSet.size == 4 &&
+                    under.all { line -> line.all { it in frameSet } || line.all { it in filmSet } },
+                "${under.map { line -> line.map { it.text.toString().substringBefore('\n') } }}")
+            check("groups: each has its label, the frame's saying which frame",
+                reviewUi.frameLabel.isShown && reviewUi.frameLabel.text.toString() == "Frame ${reviewIndex + 1}" &&
+                    reviewUi.filmLabel.isShown && reviewUi.filmLabel.text.toString() == "Film" &&
+                    reviewUi.frameLabel.bottom <= (frameSet.first().parent as View).top &&
+                    reviewUi.filmLabel.top >= (frameSet.last().parent as View).bottom,
+                "${reviewUi.frameLabel.text} / ${reviewUi.filmLabel.text}")
+            val least = (ReviewLayout.ROW_H_DP * resources.displayMetrics.density).toInt()
+            val short = (first + frameSet + filmSet).filter { it.height < least }
+            check("groups: every button is at least 48dp tall", short.isEmpty(),
+                short.joinToString(",") { "${it.text}:${it.height}" } + " under $least")
+            check("groups: Timing's button says the film's rate under its name",
+                reviewUi.button(ReviewAction.TIMING)?.text?.toString() == "Timing\n$baseFps fps",
+                "${reviewUi.button(ReviewAction.TIMING)?.text}")
+            val at = reviewIndex
+            togglePlay()
+            val running = playing && playButton.text.toString() == "Stop" &&
+                ReviewButtons.lookOf(playButton) == ReviewButtons.Look.ON
+            togglePlay()
+            check("groups: Play reads Stop, lit, while the film runs, and Play again after",
+                running && !playing && playButton.text.toString() == "Play" &&
+                    ReviewButtons.lookOf(playButton) == ReviewButtons.Look.PLAIN, "${playButton.text}")
+            reviewIndex = at
+            showReviewFrame()
+            groupsFilm = frames().map { it.length() }
+            groupsHold = holdAt(reviewIndex)
+            reviewUi.button(ReviewAction.TIMING)?.performClick()
+        })
+        steps.add("check Timing's rate chips, beats and ruler" to {
+            val t = timingPanel
+            val was = baseFps
+            val at = reviewIndex
+            fun chips() = timingPanel?.rateChips.orEmpty()
+            fun lit() = chips().filter { it.isSelected }.map { it.text.toString() }
+            check("timing: a chip for each rate offered, the film's own among them and the only one lit",
+                chips().map { it.text.toString() } == TimingModel.rates(was).map { "$it" } && lit() == listOf("$was"),
+                "${chips().map { it.text }} lit ${lit()} at $was")
+            val otherRate = TimingModel.rates(was).first { it != was }
+            chips().firstOrNull { it.text.toString() == "$otherRate" }?.performClick()
+            check("timing: a tap on another rate changes the rate, lights that chip, and starts nothing",
+                baseFps == otherRate && lit() == listOf("$otherRate") && !playing,
+                "rate $baseFps lit ${lit()} playing $playing")
+            togglePlay()
+            chips().firstOrNull { it.text.toString() == "$was" }?.performClick()
+            val stillRunning = playing
+            if (playing) togglePlay()
+            check("timing: tapped while the film plays, the rate changes and the film plays on",
+                stillRunning && baseFps == was && lit() == listOf("$was"), "running $stillRunning rate $baseFps")
+            reviewIndex = at
+            showReviewFrame()
+            timingPanel?.refresh()
+            timingPanel?.other?.performClick()
+            check("timing: other… offers every rate the app allows",
+                timingPanel?.otherChips?.map { it.text.toString() } == projectRates.map { "$it" },
+                "${timingPanel?.otherChips?.map { it.text }}")
+            timingPanel?.other?.performClick()
+            fun held() = timingPanel?.beats.orEmpty().count { it.isSelected }
+            check("timing: the hold is squares, as many filled as the frame holds beats",
+                (timingPanel?.beats?.size ?: 0) >= TimingModel.SQUARES &&
+                    held() == groupsHold.coerceAtMost(timingPanel?.beats?.size ?: 0) &&
+                    timingPanel?.beatsHeld == held(),
+                "${timingPanel?.beats?.size} squares, ${held()} filled, hold $groupsHold")
+            timingPanel?.beats?.getOrNull(2)?.performClick()
+            check("timing: a tap on the third square holds the frame for three beats",
+                holdAt(at) == 3 && held() == 3 && reviewIndex == at, "hold ${holdAt(at)}, ${held()} filled")
+            timingPanel?.longer?.performClick()
+            check("timing: + holds it one beat longer than the squares went",
+                holdAt(at) == TimingModel.SQUARES + 1 && timingPanel?.beats?.size == TimingModel.SQUARES + 1 &&
+                    held() == TimingModel.SQUARES + 1, "hold ${holdAt(at)}, ${timingPanel?.beats?.size} squares")
+            val n = frames().size
+            val beatsNow = (0 until n).sumOf { holdAt(it) }
+            val said = timingPanel?.line?.text?.toString() ?: ""
+            check("timing: the line says the film's frames, beats and length as they stand",
+                said == "$n frames · $beatsNow beats · ${Length.of(beatsNow, baseFps)}", said)
+            val r = timingPanel?.ruler?.model
+            val thin = (0 until n).firstOrNull { holdAt(it) < holdAt(at) }
+            check("timing: the ruler has a block a frame, the held one wider, the one on screen marked",
+                r != null && r.blocks.size == n && timingPanel?.ruler?.current == at && thin != null &&
+                    r.blocks[at].widthDp > r.blocks[thin].widthDp,
+                "${r?.blocks?.size} blocks for $n, current ${timingPanel?.ruler?.current}, " +
+                    "${r?.blocks?.getOrNull(at)?.widthDp} vs ${thin?.let { r?.blocks?.getOrNull(it)?.widthDp }}")
+            val to = if (at == 0) 1 else 0
+            timingPanel?.ruler?.let { v -> v.centerOf(to)?.let { v.tapAt(it) } }
+            check("timing: a tap on a block goes to its frame",
+                reviewIndex == to && timingPanel?.ruler?.current == to && !playing,
+                "at $reviewIndex, marked ${timingPanel?.ruler?.current}")
+            // Each hold was a step of the film's history, like any hold.
+            reviewUi.undo.performClick()
+            if (groupsHold != 3) reviewUi.undo.performClick()
+            check("timing: Undo takes the holds back a step at a time, and the squares follow",
+                holdAt(at) == groupsHold && reviewIndex == at &&
+                    held() == groupsHold.coerceAtMost(timingPanel?.beats?.size ?: 0),
+                "hold ${holdAt(at)} vs $groupsHold, ${held()} filled")
+            timingPanel?.more?.performClick()
+            val extra = timingPanel?.let { texts(it.view) }.orEmpty()
+            check("timing: More timing holds the rows Timing had before",
+                listOf("Loop", "Ping-pong", "Marked or all", "Frame", "Range", "All", "Clear marks")
+                    .all { it in extra } && t === timingPanel, "$extra")
+            closeInBar()
+            reviewUi.button(ReviewAction.FRAMES)?.performClick()
+        })
+        var sheetFilm: List<Long> = emptyList()
+        steps.add("check the Frames view, then hold a frame to select" to {
+            val p = framesPage
+            val n = frames().size
+            sheetFilm = frames().map { it.length() }
+            check("frames: the Frames button opens the whole film as a sheet, over Review",
+                p?.isOpen == true && p.mode == FramesPage.Mode.BROWSE && p.frameCount == n && n >= 3 &&
+                    p.title.text.toString().startsWith("Frames") && reviewBar.visibility == View.VISIBLE,
+                "${p?.mode} ${p?.frameCount} of $n, '${p?.title?.text}'")
+            check("frames: only cells on screen exist, and the frame Review is on is edged",
+                p != null && p.cellCount in 1..n && p.cell(reviewIndex)?.current == true &&
+                    p.cell(reviewIndex)?.picked == false,
+                "${p?.cellCount} cells, current ${p?.cell(reviewIndex)?.current}")
+            check("frames: looking, it offers to play from that frame",
+                p?.buttonNamed("Play from ${reviewIndex + 1}") != null, "${p?.buttons()?.map { it.text }}")
+            p?.holdFrame(0)
+            check("select: holding a frame starts a selection with that frame",
+                p?.mode == FramesPage.Mode.SELECT && p.pick.sorted() == listOf(0) &&
+                    p.title.text.toString() == "1 selected", "${p?.mode} ${p?.pick?.sorted()} '${p?.title?.text}'")
+            p?.tapFrame(2)
+            check("select: a tap adds a frame that is not next to it, and the count says two",
+                p?.pick?.sorted() == listOf(0, 2) && p.title.text.toString() == "2 selected",
+                "${p?.pick?.sorted()} '${p?.title?.text}'")
+            p?.tapFrame(2)
+            val one = p?.pick?.sorted()
+            p?.tapFrame(2)
+            check("select: a second tap takes a frame out, and a third puts it back",
+                one == listOf(0) && p?.pick?.sorted() == listOf(0, 2), "$one then ${p?.pick?.sorted()}")
+        })
+        steps.add("check the selection's marks, then Copy" to {
+            val p = framesPage
+            check("select: the picked frames are marked and the others dimmed",
+                p?.cell(0)?.picked == true && p.cell(2)?.picked == true && p.cell(1)?.picked == false &&
+                    p.cell(1)?.dim == true && p.cell(0)?.dim == false,
+                "0 ${p?.cell(0)?.picked}, 1 ${p?.cell(1)?.picked}/${p?.cell(1)?.dim}, 2 ${p?.cell(2)?.picked}")
+            val offered = p?.buttons()?.map { it.text.toString() }.orEmpty()
+            check("select: All and Done above, and Copy, Cut, Move, Delete and Hold below",
+                offered == listOf("All", "Done", "Copy", "Cut", "Move", "Delete", "Hold"), "$offered")
+            p?.buttonNamed("Copy")?.performClick()
+            val clip = readClip()
+            check("copy: the two frames wait on the clipboard, and the film is as it was",
+                clip?.holds?.size == 2 && frames().map { it.length() } == sheetFilm &&
+                    File(clipRoot(), "clip_0001.jpg").length() == sheetFilm[0] &&
+                    File(clipRoot(), "clip_0002.jpg").length() == sheetFilm[2],
+                "${clip?.holds?.size} on the clipboard, ${frames().size} frames")
+            check("copy: the sheet waits for a place, with a marker and one button to paste there",
+                p?.mode == FramesPage.Mode.PLACE && p.gap != null && p.buttonNamed("Paste 2 here") != null &&
+                    p.buttonNamed("Paste into another film ›") != null && p.title.text.toString() == "2 frames copied",
+                "${p?.mode} gap ${p?.gap} ${p?.buttons()?.map { it.text }}")
+            p?.tapFrame(1, before = true)
+            val before = p?.gap
+            p?.tapFrame(1, before = false)
+            check("place: a tap on a frame's left half puts the marker before it, on its right half after it",
+                before == 1 && p?.gap == 2, "$before then ${p?.gap}")
+        })
+        steps.add("check the marker, paste there, and take it back" to {
+            val p = framesPage
+            check("place: the marker stands in the gap, on both frames it is between",
+                p?.cell(1)?.gapAfter == true && p.cell(2)?.gapBefore == true && p.cell(0)?.gapAfter == false,
+                "1 after ${p?.cell(1)?.gapAfter}, 2 before ${p?.cell(2)?.gapBefore}")
+            p?.buttonNamed("Paste 2 here")?.performClick()
+            val now = frames().map { it.length() }
+            check("paste: Paste here puts the frames in at the marker, in the order they stood",
+                now == sheetFilm.take(2) + listOf(sheetFilm[0], sheetFilm[2]) + sheetFilm.drop(2),
+                "${now.size} frames vs ${sheetFilm.size + 2}")
+            check("paste: the sheet goes back to looking, says where they went, and offers Undo",
+                p?.mode == FramesPage.Mode.BROWSE && p.frameCount == sheetFilm.size + 2 &&
+                    p.buttonNamed("Undo") != null && p.hint.text.toString().contains("3 and 4"),
+                "${p?.mode} ${p?.frameCount} '${p?.hint?.text}'")
+            p?.buttonNamed("Undo")?.performClick()
+            check("paste: Undo there takes the paste back, as one step",
+                frames().map { it.length() } == sheetFilm && p?.frameCount == sheetFilm.size &&
+                    p.hint.text.toString().startsWith("Undone"), "${frames().size} frames, '${p?.hint?.text}'")
+            p?.placeClipboard()
+            p?.buttonNamed("Paste into another film ›")?.performClick()
+            val films = p?.filmChoices().orEmpty()
+            check("films: Paste into another film lists every film, this one marked as the one open",
+                p?.mode == FramesPage.Mode.FILMS && films.size == allProjects().size &&
+                    films.count { it.current } == 1 && films.firstOrNull { it.current }?.dir == projectDir,
+                "${p?.mode} ${films.size} films, ${films.count { it.current }} current")
+            onBackPressed()
+            val place = p?.mode
+            onBackPressed()
+            check("frames: Back steps out of the films and out of placing, the clipboard kept",
+                place == FramesPage.Mode.PLACE && p?.mode == FramesPage.Mode.BROWSE && readClip()?.holds?.size == 2,
+                "$place then ${p?.mode}")
+            p?.tapFrame(2)
+            check("frames: a tap on a frame, looking, opens it in Review and closes the sheet",
+                framesPage == null && p?.isOpen == false && reviewIndex == 2 && reviewBar.visibility == View.VISIBLE,
+                "page ${framesPage != null}, at $reviewIndex")
+            check("frames: and the film is as it was before any of it",
+                frames().map { it.length() } == groupsFilm && holdAt(1) == groupsHold,
+                "${frames().size} vs ${groupsFilm.size}")
+            // The clipboard the block copied to is not left for the steps after it.
+            clipRoot().listFiles()?.forEach { it.delete() }
+            closeReview()
         })
 
         // ---- Export, as its own page ----
@@ -5033,7 +5385,8 @@ class CaptureActivity : Activity() {
         reviewLabel = TextView(this).apply {
             setTextColor(Earth.TEXT); textSize = 13f
             setBackgroundColor(Earth.GROUND)
-            setPadding(dp(8), dp(4), dp(8), dp(4))
+            setPadding(dp(10), dp(4), dp(10), dp(4))
+            maxLines = 3
         }
         stripRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -5125,9 +5478,9 @@ class CaptureActivity : Activity() {
             // six actions to say two numbers, for a feature an animator asked for.
             setOnClickListener { toggleMarking() }
         }
-        // The buttons under the strip (ReviewControls.kt): one transport line, and a
-        // labelled row for the five things done most to a frame, one tap each. Holding
-        // Prev or Next still goes all the way. Stop Motion Studio floats skip-to-first
+        // The buttons under the strip (ReviewControls.kt): the transport line, then two
+        // labelled groups, what is done to the frame on screen and what is done to the
+        // film, one tap each. Holding Prev or Next still goes all the way. Stop Motion Studio floats skip-to-first
         // and skip-to-last over the picture when you tap it, but that tap is already
         // spent here on pixel peek -- which is worth more on a camera shooting
         // 4096x3072 than it is there -- so the buttons that already mean "one frame
@@ -5139,9 +5492,6 @@ class CaptureActivity : Activity() {
             override fun act(a: ReviewAction) = reviewAct(a).second()
             override fun label(a: ReviewAction) = reviewAct(a).first
             override fun close() = closeReview()
-            // One tap opens Timing and the next puts it away again: the link stays where
-            // it is on the label line the whole time, so it is its own way back.
-            override fun timing() { haltPlayback(); if (timingPanelOpen()) closeInBar() else openTimingPanel() }
             override fun undo() { undoEdit() }
             override fun redo() { redoEdit() }
             // The bar offers to take back the delete it names. Any other edit since
@@ -5174,7 +5524,10 @@ class CaptureActivity : Activity() {
             setBackgroundColor(Earth.GROUND)
             setPadding(dp(10), dp(6), dp(10), dp(6))
             visibility = View.GONE
-            addView(object : FrameLayout(this@CaptureActivity) {
+            // There is no picture under the bar, only the viewfinder, which must
+            // neither show through it nor take its taps.
+            isClickable = true
+            reviewStrip = (object : FrameLayout(this@CaptureActivity) {
                 /**
                  * The double tap that switches the strip between its two forms.
                  *
@@ -5278,7 +5631,7 @@ class CaptureActivity : Activity() {
                     taps.onTouchEvent(ev)
                     return super.dispatchTouchEvent(ev)
                 }
-            }.apply {
+            }).apply {
                 addView(stripScroll, FrameLayout.LayoutParams(-1, -2))
                 addView(stripMarker, FrameLayout.LayoutParams(stripPitch(), stripThumbH() + dp(4),
                     Gravity.CENTER))
@@ -5289,39 +5642,32 @@ class CaptureActivity : Activity() {
                 // Where a dragged frame will land: a bar in the gap, moved by the drag.
                 addView(stripDrag.marker, FrameLayout.LayoutParams(dp(StripDragger.MARKER_DP), -1,
                     Gravity.START))
-            })
-            addView(stripClock)
-            // ⚠ The label gets its own line, ahead of the buttons rather than inside
-            // their row.
-            //
-            // It used to be the row's first child, and its width is its text -- so
-            // every message say() writes moved every button after it. Measured on the
-            // phone with real taps: the line going from "24fps · frame · 0.7s" to
-            // "First frame" slid Prev from x=547 to x=378 and Edit from 1303 to 1134.
-            // That is 169px against a 242px button, so seventy per cent of a button
-            // width, and say() rewrites this line constantly -- a jump to an end, a
-            // mark, a drift figure, a warning.
-            //
-            // Pressing Next twice in a row could therefore press two different things,
-            // and a slip of that size from Timing lands on Edit, which is one tap from
-            // deleting a frame. On a rig where the phone is deliberately barely
-            // touched and often watched on a mirror, a control that moves under the
-            // finger is the wrong kind of surprise.
-            //
-            // Its own line also gives a warning the full width instead of whatever the
-            // buttons left over.
-            //
-            // "Timing" sits at the end of that line as a link of its own, at a fixed
-            // place: whatever the line is saying, the way into Timing is still there.
-            reviewLabelLine = LinearLayout(this@CaptureActivity).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                addView(reviewLabel, LinearLayout.LayoutParams(0, -2, 1f))
-                addView(reviewUi.timing, LinearLayout.LayoutParams(-2, -1))
             }
-            addView(reviewLabelLine)
-            addView(reviewControlsHost)
-            addView(reviewPanel)
+            // The strip and the timeline's clock share a box of one height, whichever
+            // form the strip is in, so the bar is exactly as tall as ReviewLayout says
+            // and the picture's room, which is measured from it, never has the bar
+            // grow over its foot.
+            reviewStripBox = LinearLayout(this@CaptureActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            reviewStripBox.addView(reviewStrip, LinearLayout.LayoutParams(-1, -2))
+            reviewStripBox.addView(stripClock)
+            addView(reviewStripBox, LinearLayout.LayoutParams(-1,
+                dp(ReviewLayout.stripDp(ReviewLayout.THUMB_H_DP).toInt())))
+            // ⚠ The status line is not in the bar. It was the button row's first child
+            // once, and its width is its text -- so every message say() wrote moved
+            // every button after it: measured on the phone, the line going from
+            // "24fps · frame · 0.7s" to "First frame" slid Prev from x=547 to x=378.
+            // Pressing Next twice could press two different things. Then it had a line
+            // of its own above the buttons, with the Timing link at its end. Now it is
+            // a caption over the picture's foot (reviewCaption), upright and on the
+            // side alike, and Timing is a button in the film's group: nothing say()
+            // writes can move a control.
+            // The buttons, or the panel standing in for them, have what the strip
+            // leaves: the height ReviewLayout gave them, to the pixel.
+            addView(reviewControlsHost, LinearLayout.LayoutParams(-1, 0, 1f))
+            addView(reviewPanel, LinearLayout.LayoutParams(-1, 0, 1f))
             // The bar's own width changes when the screen turns, or when the bar moves
             // between the bottom and the side (arrangeReview). The strip's padding is
             // half the bar's width, so it is laid out again once the new width is real.
@@ -5343,37 +5689,37 @@ class CaptureActivity : Activity() {
                 }
             }
         }
-        // Close and the film's length sit over the picture's top corners; the bar that
-        // offers to undo a delete floats just above the review bar, so showing it
-        // moves nothing under a finger.
-        root.addView(reviewUi.close, FrameLayout.LayoutParams(dp(44), dp(44), Gravity.TOP or Gravity.START)
-            .apply { leftMargin = dp(12); topMargin = dp(12) })
-        root.addView(reviewUi.summary, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END)
-            .apply { rightMargin = dp(12); topMargin = dp(18) })
-        // Undo and Redo, labelled, at the top beside Close, with the line that says
-        // what the last of them did under them. Every edit to the film goes back and
-        // forward through these; the camera's Undo shot is the same Undo.
-        root.addView(reviewUi.history, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START)
-            .apply { leftMargin = dp(HISTORY_LEFT_DP); topMargin = dp(12) })
+        // The bar that offers to undo a delete, and a drag's banner, float over the
+        // picture's foot, so showing one moves nothing under a finger.
         reviewFloat = FrameLayout(this).apply {
             setPadding(dp(10), 0, dp(10), dp(6))
             addView(reviewUi.undoBar, FrameLayout.LayoutParams(-1, -2))
             addView(stripDrag.banner, FrameLayout.LayoutParams(-1, -2))
         }
-        // Under the picture when the bar is a column beside it: the status line as a
-        // caption, with the undo bar and a drag's banner above it. Empty and gone
-        // while the bar is along the bottom, where those sit in and on the bar.
+        // Over the picture's foot: the undo bar and a drag's banner, the line that
+        // says what the last Undo or Redo did, and the status line as a caption.
         reviewCaption = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
+            addView(reviewFloat, LinearLayout.LayoutParams(-1, -2))
+            addView(reviewUi.historyLine, LinearLayout.LayoutParams(-2, -2).apply {
+                leftMargin = dp(10); bottomMargin = dp(4)
+            })
+            // As wide as its words, like a caption, so it covers no more of the
+            // picture's foot than it has to.
+            addView(reviewLabel, LinearLayout.LayoutParams(-2, -2))
         }
         root.addView(reviewCaption, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM or Gravity.START))
         reviewDock = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(reviewFloat, LinearLayout.LayoutParams(-1, -2))
-            addView(reviewBar, LinearLayout.LayoutParams(-1, -2))
+            addView(reviewBar, LinearLayout.LayoutParams(-1, 0, 1f))
         }
         root.addView(reviewDock, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        // The header: Close, the film's name, Undo and Redo. Along the top of the
+        // screen above the picture here; arrangeReview moves it to the top of the
+        // column when the bar is one. Every edit to the film goes back and forward
+        // through its Undo and Redo; the camera's Undo shot is the same Undo.
+        root.addView(reviewUi.header, FrameLayout.LayoutParams(-1, dp(ReviewLayout.HEADER_DP.toInt()), Gravity.TOP))
         // Last, so it is drawn over the bar and the picture alike: the lifted
         // thumbnail has to be able to leave the strip to reach the delete zone.
         root.addView(stripDrag.lifted, FrameLayout.LayoutParams(dp(120), dp(90), Gravity.TOP or Gravity.START))
@@ -8573,10 +8919,10 @@ class CaptureActivity : Activity() {
      * changed and its position in the film are both still visible while the change is
      * made. A title line and a Close sit with the content, because with no dialog
      * frame there is otherwise nothing to say what this is or how to leave. Timing has no
-     * Close ([closeButton] false): the link that opened it is still on the label line
-     * above, and closes it; its list takes the room the button had.
+     * Close ([closeButton] false) and its own top line ([head]) in place of the title:
+     * the Timing button, lit, which closes it again.
      */
-    private fun openInBar(title: String, content: View, closeButton: Boolean = true) {
+    private fun openInBar(title: String, content: View, closeButton: Boolean = true, head: View? = null) {
         // Only review shows the bar, so a panel opened outside it would be added to a
         // GONE parent and simply never appear -- a guard that fails silently, which is
         // the shape of half the defects in this file's history. Say so instead.
@@ -8586,15 +8932,19 @@ class CaptureActivity : Activity() {
             return
         }
         closeInBar()
-        panelTitle = TextView(this).apply {
-            text = title
-            textSize = 13f
-            quiet()
-            setPadding(dp(6), dp(6), dp(6), dp(2))
+        if (head != null) reviewPanel.addView(head, LinearLayout.LayoutParams(-1, -2))
+        else {
+            panelTitle = TextView(this).apply {
+                text = title
+                textSize = 13f
+                quiet()
+                setPadding(dp(6), dp(6), dp(6), dp(2))
+            }
+            reviewPanel.addView(panelTitle)
         }
-        reviewPanel.addView(panelTitle)
-        // A fixed height under the picture; in the side column, whatever the column
-        // has left, so the panel's Close button is never pushed off the bottom.
+        // The panel has exactly the room the buttons had (arrangeReview), so opening
+        // one moves neither the strip nor the picture, and the list takes what the
+        // title and Close leave, so Close is never pushed off the bottom.
         // A list longer than its window says so in words: More in Review held eleven
         // entries in a window of five, and nothing said the other six were there.
         val below = TextView(this).apply {
@@ -8625,11 +8975,9 @@ class CaptureActivity : Activity() {
         reviewPanel.addView(FrameLayout(this).apply {
             addView(scroller, FrameLayout.LayoutParams(-1, -1))
             addView(below, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
-        }, LinearLayout.LayoutParams(-1,
-            if (reviewSide) 0
-            else dp((ReviewLayout.PANEL_SCROLL_DP + if (closeButton) 0f else ReviewLayout.PANEL_CLOSE_DP).toInt()),
-            if (reviewSide) 1f else 0f))
-        if (closeButton) reviewPanel.addView(button("Close") { closeInBar() })
+        }, LinearLayout.LayoutParams(-1, 0, 1f))
+        if (closeButton) reviewPanel.addView(button("Close") { closeInBar() },
+            LinearLayout.LayoutParams(-1, dp(ReviewLayout.PANEL_CLOSE_DP.toInt())))
         reviewPanel.visibility = View.VISIBLE
         reviewControlsHost.visibility = View.GONE
     }
@@ -8639,7 +8987,7 @@ class CaptureActivity : Activity() {
         if (!::reviewPanel.isInitialized) return
         panelTitle = null
         timingInBar = false
-        if (::reviewUi.isInitialized) reviewUi.showTimingOpen(false)
+        timingPanel = null
         reviewPanel.removeAllViews()
         reviewPanel.visibility = View.GONE
         reviewControlsHost.visibility = View.VISIBLE
@@ -8649,8 +8997,11 @@ class CaptureActivity : Activity() {
     private fun inBarPanelOpen() =
         ::reviewPanel.isInitialized && reviewPanel.visibility == View.VISIBLE
 
-    /** Set while the panel in the bar is Timing's, so its link can close it again. */
+    /** Set while the panel in the bar is Timing's, so its button can close it again. */
     private var timingInBar = false
+
+    /** Timing's panel while it is open (TimingPanel.kt), so the frame going past can be shown on it. */
+    private var timingPanel: TimingPanel? = null
 
     private fun timingPanelOpen() = timingInBar && inBarPanelOpen()
 
@@ -8782,13 +9133,14 @@ class CaptureActivity : Activity() {
     /** The film's length when a drag began; it cannot change while one is running. */
     private var dragCount = 0
 
-    /** The bar and what floats above it: along the bottom, or the column on the right. */
+    /** The bar, and in a column the header above it: along the bottom, or the column on the right. */
     private lateinit var reviewDock: LinearLayout
 
-    /** The label line in the bar: the status line and the Timing link. */
-    private lateinit var reviewLabelLine: LinearLayout
+    /** The strip, and the box of one height it shares with the timeline's clock. */
+    private lateinit var reviewStrip: FrameLayout
+    private lateinit var reviewStripBox: LinearLayout
 
-    /** Under the picture while the bar is a side column: the undo bar, a drag's banner, the status line. */
+    /** Over the picture's foot: the undo bar, a drag's banner, what Undo did, the status line. */
     private lateinit var reviewCaption: LinearLayout
 
     /** Whether Review's bar is a column beside the picture rather than a bar under it. */
@@ -8798,109 +9150,97 @@ class CaptureActivity : Activity() {
     private var reviewPlaced: List<Int> = emptyList()
 
     /**
-     * Put Review's bar where ReviewLayout.arrange says it goes on this screen, and
-     * fit the picture into what that leaves.
+     * Put Review where ReviewLayout.arrange says it goes on this screen, and fit the
+     * picture into what that leaves.
      *
      * Run on every change of the screen's size, when Review opens, and when picture
      * only is switched (which gives the picture the whole screen back).
      *
-     * Upright nothing moves: the bar is along the bottom over the foot of a
-     * full-screen picture. On its side, the bar is a column on the right and the
-     * picture is fitted beside it. Two things then cannot stay in the bar, and move
-     * under the picture as a caption: the status line, which a 190dp column would
-     * break into six lines and push the buttons down with, and the undo bar and
-     * drag banner, which float over the picture in both arrangements.
+     * Upright: the header along the top, the bar along the bottom, the picture fitted
+     * between them. On its side: a column on the right with the header at its top,
+     * the picture fitted beside it. Nothing lies over the picture either way but the
+     * caption along its foot: the status line, the line that says what Undo did, and
+     * the undo bar and drag banner while they are up.
      */
     private fun arrangeReview() {
         if (!::reviewUi.isInitialized || !::reviewDock.isInitialized) return
-        val rootView = reviewDock.parent as? View
+        val rootView = reviewDock.parent as? ViewGroup
         val w = rootView?.width?.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
         val h = rootView?.height?.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
         val c = cutoutPx
         val a = reviewUi.arrange(w, h, cutoutDp()) ?: return
-        val column = if (a.side) (a.barWidthDp * resources.displayMetrics.density).toInt() else 0
-        val placed = listOf(w, h, column, if (bare) 1 else 0, c.left, c.top, c.right, c.bottom)
+        val density = resources.displayMetrics.density
+        fun px(v: Float) = (v * density).toInt()
+        val column = if (a.side) px(a.barWidthDp) else 0
+        val thumb = px(a.thumbHeightDp)
+        val placed = listOf(w, h, column, if (bare) 1 else 0, c.left, c.top, c.right, c.bottom,
+            thumb, px(a.barHeightDp))
         if (placed == reviewPlaced && a.side == reviewSide) return
+        val thumbChanged = reviewPlaced.getOrNull(8) != thumb
         reviewPlaced = placed
+        val header = reviewUi.header
+        val headerH = px(ReviewLayout.HEADER_DP)
 
         if (a.side != reviewSide) {
             // Nothing measured against the other arrangement survives the move.
             stripDrag.cancel(null)
             closeInBar()
             reviewSide = a.side
-            (reviewFloat.parent as? ViewGroup)?.removeView(reviewFloat)
-            (reviewLabel.parent as? ViewGroup)?.removeView(reviewLabel)
-            if (a.side) {
-                reviewCaption.addView(reviewFloat, LinearLayout.LayoutParams(-1, -2))
-                reviewCaption.addView(reviewLabel, LinearLayout.LayoutParams(-1, -2))
-            } else {
-                reviewDock.addView(reviewFloat, 0, LinearLayout.LayoutParams(-1, -2))
-                reviewLabelLine.addView(reviewLabel, 0, LinearLayout.LayoutParams(0, -2, 1f))
-            }
-            // Beside the picture there is no picture under the bar, only the
-            // viewfinder, which must neither show through it nor take its taps.
-            reviewBar.setBackgroundColor(Earth.GROUND)
-            reviewBar.isClickable = a.side
-            reviewBar.layoutParams = LinearLayout.LayoutParams(-1, if (a.side) -1 else -2)
-            reviewLabelLine.gravity = Gravity.CENTER_VERTICAL or (if (a.side) Gravity.END else Gravity.START)
-            reviewPanel.layoutParams = LinearLayout.LayoutParams(-1, if (a.side) 0 else -2, if (a.side) 1f else 0f)
-            if (!stripCompact) stripMarker.layoutParams =
-                FrameLayout.LayoutParams(stripPitch(), stripThumbH() + dp(4), Gravity.CENTER)
-            reviewCaption.visibility =
-                if (a.side && reviewBar.visibility == View.VISIBLE) View.VISIBLE else View.GONE
+            (header.parent as? ViewGroup)?.removeView(header)
+            if (a.side) reviewDock.addView(header, 0)
+            else rootView?.addView(header, rootView.indexOfChild(reviewDock) + 1)
         }
 
         // The camera hole: the column reaches over a hole on the right and pads its
-        // contents out of it, a bar along the bottom pads them in from the hole's
-        // sides, and the picture is never held back from it. All zero without a hole.
-        val dock = if (a.side) column + c.right else column
-        reviewBar.setPadding(dp(10) + (if (a.side) 0 else c.left), dp(6) + (if (a.side) c.top else 0),
-            dp(10) + c.right, dp(6) + c.bottom)
-        reviewFloat.setPadding(dp(10) + (if (a.side) 0 else c.left), 0,
-            dp(10) + (if (a.side) 0 else c.right), dp(6))
-        reviewCaption.setPadding(c.left, 0, 0, c.bottom)
+        // contents out of it, the header takes a hole at the top into its own ground,
+        // a bar along the bottom pads its contents in from the hole's sides, and the
+        // picture is never held back from it. All zero without a hole.
+        val dock = if (a.side) column + c.right else 0
+        val side = dp(ReviewLayout.BAR_SIDE_PAD_DP.toInt())
+        val gap = dp(ReviewLayout.GAP_DP.toInt())
+        if (a.side) {
+            // The gap under the header is the header's own, so the viewfinder does not show through it.
+            header.layoutParams = LinearLayout.LayoutParams(-1, headerH + c.top + gap)
+            header.setPadding(dp(6), c.top, dp(6) + c.right, gap)
+        } else {
+            header.layoutParams = FrameLayout.LayoutParams(-1, headerH + c.top, Gravity.TOP)
+            header.setPadding(dp(6) + c.left, c.top, dp(6) + c.right, 0)
+        }
+        reviewBar.setPadding(side + (if (a.side) 0 else c.left), dp(6), side + c.right, dp(6) + c.bottom)
+        reviewStripBox.layoutParams = LinearLayout.LayoutParams(-1, px(ReviewLayout.stripDp(a.thumbHeightDp)))
+        if (thumbChanged) {
+            if (!stripCompact) stripMarker.layoutParams =
+                FrameLayout.LayoutParams(stripPitch(), stripThumbH() + dp(4), Gravity.CENTER)
+            if (reviewBar.visibility == View.VISIBLE) rebuildStrip()
+        }
+        reviewFloat.setPadding(dp(10), 0, dp(10), dp(6))
 
-        // Picture only hides the bar, and the picture then has the whole screen.
-        val beside = if (a.side && !bare) dock else 0
-        reviewImage.layoutParams = FrameLayout.LayoutParams(if (beside > 0) w - beside else -1, -1,
-            Gravity.TOP or Gravity.START)
+        // The bar is exactly as tall as the arrangement says, so the picture's room,
+        // which is worked out from the same number, ends where the bar begins.
+        val bar = px(a.barHeightDp) + c.bottom
         reviewDock.layoutParams =
             if (a.side) FrameLayout.LayoutParams(dock, -1, Gravity.END)
-            else FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)
+            else FrameLayout.LayoutParams(-1, bar, Gravity.BOTTOM)
+        // Picture only hides the bar and the header, and the picture then has the whole screen.
+        reviewImage.layoutParams = when {
+            bare -> FrameLayout.LayoutParams(-1, -1)
+            a.side -> FrameLayout.LayoutParams(w - dock, -1, Gravity.TOP or Gravity.START)
+            else -> FrameLayout.LayoutParams(-1, (h - c.top - headerH - bar).coerceAtLeast(0), Gravity.TOP)
+                .apply { topMargin = c.top + headerH }
+        }
         reviewCaption.layoutParams = FrameLayout.LayoutParams(if (a.side) w - dock else -1, -2,
-            Gravity.BOTTOM or Gravity.START)
-        // The film's length sits in the picture's top-right corner, which beside a
-        // column is not the screen's. Close sits in the other, both below a hole at
-        // the top and in from one at the side.
-        (reviewUi.summary.layoutParams as? FrameLayout.LayoutParams)?.let {
-            it.rightMargin = dp(12) + (if (beside > 0) beside else c.right)
-            it.topMargin = dp(18) + c.top
-            reviewUi.summary.layoutParams = it
-        }
-        (reviewUi.close.layoutParams as? FrameLayout.LayoutParams)?.let {
-            it.leftMargin = dp(12) + c.left
-            it.topMargin = dp(12) + c.top
-            reviewUi.close.layoutParams = it
-        }
-        (reviewUi.history.layoutParams as? FrameLayout.LayoutParams)?.let {
-            it.leftMargin = dp(HISTORY_LEFT_DP) + c.left
-            it.topMargin = dp(12) + c.top
-            reviewUi.history.layoutParams = it
-        }
-        // The line runs under the buttons and stops short of the picture's edge.
-        reviewUi.historyLine.maxWidth = (w - (if (beside > 0) beside else c.right) - dp(HISTORY_LEFT_DP + 12) - c.left)
-            .coerceAtLeast(dp(120))
+            Gravity.BOTTOM or Gravity.START).apply { bottomMargin = if (a.side) 0 else bar }
+        reviewCaption.setPadding(c.left, 0, if (a.side) 0 else c.right, if (a.side) c.bottom else 0)
+        // The line stops short of the picture's edge.
+        reviewUi.historyLine.maxWidth = (w - dock - c.left - c.right - dp(24)).coerceAtLeast(dp(120))
     }
 
-    /** Close and the film's length, over the picture's top corners while Review is up. */
+    /** The header and the caption, up while Review is and away for picture only. */
     private fun setReviewChrome(on: Boolean) {
         if (!::reviewUi.isInitialized) return
         val v = if (on) View.VISIBLE else View.GONE
-        reviewUi.close.visibility = v
-        reviewUi.summary.visibility = v
-        reviewUi.history.visibility = v
-        if (::reviewCaption.isInitialized)
-            reviewCaption.visibility = if (on && reviewSide) View.VISIBLE else View.GONE
+        reviewUi.header.visibility = v
+        if (::reviewCaption.isInitialized) reviewCaption.visibility = v
         if (!on) reviewUi.hideUndo()
     }
 
@@ -9037,18 +9377,18 @@ class CaptureActivity : Activity() {
      */
     private fun stripPitch() = stripThumbW() + dp(4)
 
-    private fun stripThumbW() = when {
-        stripCompact -> dp(58)
-        // Smaller in the side column, or its strip would show one frame and two slivers.
-        reviewSide -> dp(ReviewLayout.SIDE_THUMB_W_DP.toInt())
-        else -> dp(ReviewLayout.THUMB_W_DP.toInt())
-    }
+    private fun stripThumbW() =
+        if (stripCompact) dp(58)
+        // The size the arrangement chose: smaller in the side column, or its strip
+        // would show one frame and two slivers, and smaller on an upright screen too
+        // short to give the picture its room otherwise.
+        else dp(((if (::reviewUi.isInitialized) reviewUi.arrangement?.thumbWidthDp else null)
+            ?: ReviewLayout.THUMB_W_DP).toInt())
 
-    private fun stripThumbH() = when {
-        stripCompact -> dp(44)
-        reviewSide -> dp(ReviewLayout.SIDE_THUMB_H_DP.toInt())
-        else -> dp(ReviewLayout.THUMB_H_DP.toInt())
-    }
+    private fun stripThumbH() =
+        if (stripCompact) dp(44)
+        else dp(((if (::reviewUi.isInitialized) reviewUi.arrangement?.thumbHeightDp else null)
+            ?: ReviewLayout.THUMB_H_DP).toInt())
 
     /**
      * Show the strip as a timeline, or as an editor.
@@ -9353,9 +9693,14 @@ class CaptureActivity : Activity() {
         reviewLabel.text = "${baseFps}fps$held  ·  $what$mark  ·  $seconds"
         if (::reviewUi.isInitialized) {
             val name = projectDir?.let { Films.displayName(it.name, getString(R.string.films_untitled)) } ?: ""
-            reviewUi.summary.text = getString(R.string.review_summary_named,
-                Films.short(name, REVIEW_NAME_MAX), baseFps, seconds)
-            reviewUi.summary.contentDescription = getString(R.string.review_summary_desc, name)
+            reviewUi.showSummary(Films.short(name, REVIEW_NAME_MAX),
+                getString(R.string.review_summary_under,
+                    resources.getQuantityString(R.plurals.frames_count, fs.size, fs.size), seconds),
+                getString(R.string.review_summary_desc, name))
+            reviewUi.showFrame(reviewIndex + 1)
+            reviewUi.showRate(baseFps)
+            // Timing, when it is open, follows the frame going past.
+            timingPanel?.showFrame()
         }
         stripCount.text = "${reviewIndex + 1} / ${fs.size}"
         stripCount.setBackgroundColor(if (marking) Tint.MARKED else Earth.SURFACE)
@@ -9438,17 +9783,17 @@ class CaptureActivity : Activity() {
     /**
      * While playback runs, the only control that matters is the one that stops it.
      *
-     * So Play says "Pause", and everything else in the review bar fades back. Stop
+     * So Play says "Stop", and everything else in the review bar fades back. Stop
      * Motion Studio does the same thing and measurably harder -- its rail icons drop
      * to about a fifth of their brightness while playing -- and it is the clearest
      * thing in that interface: there is one lit control, and it is the way out.
      */
     private fun setPlayingChrome(on: Boolean) {
         if (!::playButton.isInitialized) return
-        playButton.text = getString(if (on) R.string.review_pause else R.string.review_play)
-        // Moss while the film runs: the one control that is on.
-        playButton.dress(if (on) EarthViews.Look.ON else EarthViews.Look.PLAIN)
+        // Play reads Stop, in moss, while the film runs: the one control that is on.
+        reviewUi.showPlaying(on)
         for (v in dimWhilePlaying) v.alpha = if (on) 0.35f else 1f
+        timingPanel?.showFrame()
     }
 
     private val playTick = Runnable { playLoop() }
@@ -9558,14 +9903,28 @@ class CaptureActivity : Activity() {
      * first and copied second would, on a full card, be a delete.
      */
     private fun copyRange(cut: Boolean) {
-        playing = false
-        if (blockedByWork(if (cut) "cut" else "copy")) return
-        val dir = projectDir ?: return
         val range = scopeRange()
         if (range == null) { say("No frames yet."); return }
+        copyPicked(range.toList(), cut)
+    }
+
+    /**
+     * Copy [picked] to the clipboard, in the film's order, and optionally take them
+     * out. They need not be next to each other: frames 4, 5, 9 and 10 wait on the
+     * clipboard as four frames in a row, and a cut of them is one reorder -- one
+     * plan, one step of the film's history, one Undo -- exactly as a cut of a run is.
+     *
+     * @return whether the copy was made and, for a cut, the frames were taken out
+     */
+    private fun copyPicked(picked: List<Int>, cut: Boolean): Boolean {
+        playing = false
+        if (blockedByWork(getString(if (cut) R.string.frames_busy_cut else R.string.frames_busy_copy))) return false
+        val dir = projectDir ?: return false
         val fs = frames()
-        val size = frameSize(fs[range.first]) ?: run {
-            say("⚠ could not read that frame's size — nothing copied", warn = true); return
+        val range = PickOrders.clean(fs.size, picked)
+        if (range.isEmpty()) { say(getString(R.string.frames_no_frames)); return false }
+        val size = frameSize(fs[range.first()]) ?: run {
+            say(getString(R.string.frames_size_unreadable), warn = true); return false
         }
 
         val root = clipRoot()
@@ -9603,8 +9962,8 @@ class CaptureActivity : Activity() {
         }
         if (shortCopy != null) {
             root.listFiles()?.forEach { it.delete() }
-            say("⚠ $shortCopy did not copy whole — nothing was changed", warn = true)
-            return
+            say(getString(R.string.frames_copy_short, shortCopy), warn = true)
+            return false
         }
         val heldHolds = range.map { holdAt(it) }
         val heldMeta = range.map { metaAt(it) }
@@ -9619,19 +9978,80 @@ class CaptureActivity : Activity() {
             !f.name.endsWith(".orig.jpg") }?.size ?: 0
         if (back == null || back.holds.size != k || landed != k) {
             root.listFiles()?.forEach { it.delete() }
-            say("⚠ the copy did not come out right — nothing was changed", warn = true)
-            return
+            say(getString(R.string.frames_copy_wrong), warn = true)
+            return false
         }
 
         if (!cut) {
-            say("Copied ${k} frame${if (k == 1) "" else "s"} · $size")
-            return
+            say(resources.getQuantityString(R.plurals.frames_copied_size, k, k, size.toString()))
+            return true
         }
-        val order = Clip.orderAfterDelete(fs.size, range.first, range.last)
+        // The frames that are left, in their order: for one run, exactly what
+        // Clip.orderAfterDelete gives. The frames taken out wait in the step.
+        val order = PickOrders.without(fs.size, range)
         val newHolds = Clip.holdsAfter(order, holds.toList(), heldHolds)
         if (!applyOrder(dir, order, newHolds, FrameData.after(order, frameMeta, heldMeta),
-                what = History.What(History.Kind.CUT, listOf(range.first + 1, range.last + 1)))) return
-        say("Cut $k frame${if (k == 1) "" else "s"} — paste to put ${if (k == 1) "it" else "them"} back")
+                what = PickOrders.whatCut(range))) return false
+        say(resources.getQuantityString(R.plurals.frames_cut_said, k, k))
+        return true
+    }
+
+    /**
+     * Delete [picked], next to each other or not, as one step of the film's history.
+     * Nothing is unlinked: the frames wait in the step, each with its raw, its
+     * exposure backup, its hold and its data, for as long as Undo can reach it.
+     */
+    private fun deletePicked(picked: List<Int>): Boolean {
+        playing = false
+        if (blockedByWork(getString(R.string.frames_busy_delete))) return false
+        val dir = projectDir ?: return false
+        val n = frames().size
+        val gone = PickOrders.clean(n, picked)
+        if (gone.isEmpty()) return false
+        FrameData.fit(frameMeta, holds.size)
+        val order = PickOrders.without(n, gone)
+        return applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
+            FrameData.after(order, frameMeta, emptyList()), fromClipboard = false,
+            what = PickOrders.whatDelete(gone))
+    }
+
+    /**
+     * Lift [picked] out and set them down together at [gap] (before the frame at that
+     * position, as the film stands; the film's length for its end), in the order
+     * they stood. One reorder, so each frame's hold, data, raw and backups go with it.
+     */
+    private fun movePicked(picked: List<Int>, gap: Int): Boolean {
+        playing = false
+        if (blockedByWork(getString(R.string.frames_busy_move))) return false
+        val dir = projectDir ?: return false
+        val n = frames().size
+        val moving = PickOrders.clean(n, picked)
+        if (moving.isEmpty()) return false
+        if (moving.size == n) { say(getString(R.string.range_whole)); return false }
+        val at = gap.coerceIn(0, n)
+        val order = PickOrders.move(n, moving, at)
+        if (order == Clip.identity(n)) { say(getString(R.string.frames_already_there)); return false }
+        FrameData.fit(frameMeta, holds.size)
+        if (!applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
+                FrameData.after(order, frameMeta, emptyList()), fromClipboard = false,
+                what = PickOrders.whatMove(moving, at))) return false
+        reviewIndex = PickOrders.landing(n, moving, at).coerceIn(0, maxOf(0, n - 1))
+        showReviewFrame()
+        return true
+    }
+
+    /** Hold every frame of [picked] for [value] beats: one step, the same edit a hold has always been. */
+    private fun holdPicked(picked: List<Int>, value: Int): Boolean {
+        playing = false
+        if (blockedByWork(getString(R.string.frames_busy_hold))) return false
+        val set = PickOrders.clean(holds.size, picked)
+        if (set.isEmpty()) return false
+        val next = PickOrders.holds(holds.toList(), set, value)
+        // A hold that is already what was asked is not an edit, and is not a step
+        // Undo would have to walk past.
+        val ok = next == holds || editMeta(next, frameMeta.toList(), PickOrders.whatHold(set, value))
+        showReviewFrame()
+        return ok
     }
 
     /**
@@ -9644,18 +10064,18 @@ class CaptureActivity : Activity() {
      * silently, at any log level. The export would not complain; the film would
      * simply be wrong.
      */
-    private fun pasteClip() {
+    private fun pasteClip(gap: Int? = null): Boolean {
         playing = false
-        if (blockedByWork("paste")) return
-        val dir = projectDir ?: return
-        val clip = readClip() ?: run { say("Nothing copied yet"); return }
+        if (blockedByWork("paste")) return false
+        val dir = projectDir ?: return false
+        val clip = readClip() ?: run { say("Nothing copied yet"); return false }
         val fs = frames()
 
         if (fs.isNotEmpty()) {
             val here = frameSize(fs[0])
             if (here == null) {
                 say(getString(R.string.paste_size_unreadable), warn = true)
-                return
+                return false
             }
             if (here.w != clip.width || here.h != clip.height) {
                 show(AlertDialog.Builder(this)
@@ -9664,21 +10084,132 @@ class CaptureActivity : Activity() {
                         getString(R.string.paste_size_mismatch,
                             "${clip.width}x${clip.height}", clip.from, here.toString()))
                     .setNegativeButton("Close", null))
-                return
+                return false
             }
         }
 
         // reviewIndex names the frame being looked at, and the run goes in after it.
-        // An empty sequence has no such frame, so the run simply starts at 0.
-        val at = if (fs.isEmpty()) 0 else reviewIndex + 1
+        // An empty sequence has no such frame, so the run simply starts at 0. The
+        // Frames view names the place itself: before the frame at [gap].
+        val at = (gap ?: if (fs.isEmpty()) 0 else reviewIndex + 1).coerceIn(0, fs.size)
         val order = Clip.orderAfterPaste(fs.size, at, clip.holds.size)
         val newHolds = Clip.holdsAfter(order, holds.toList(), clip.holds)
         if (!applyOrder(dir, order, newHolds, FrameData.after(order, frameMeta, clip.meta),
-                what = History.What(History.Kind.PASTE, listOf(at + 1, at + clip.holds.size)))) return
+                what = History.What(History.Kind.PASTE, listOf(at + 1, at + clip.holds.size)))) return false
         reviewIndex = at
         val adopted = if (fs.isEmpty()) adoptFirstFrameSize(reopen = true) else null
         say("Pasted ${clip.holds.size} frame${if (clip.holds.size == 1) "" else "s"} " +
             "after frame $at" + (adopted?.let { " · this film now shoots at $it" } ?: ""))
+        return true
+    }
+
+    /**
+     * Open another film with the clipboard kept, for a paste into it.
+     *
+     * The clipboard is real files outside every film, so it is still there on the far
+     * side. Its size is checked against the other film BEFORE that film is opened: a
+     * paste that would be refused leaves the animator in the film they were in.
+     * Nothing here changes either film.
+     */
+    private fun openFilmForPaste(target: File): Boolean {
+        if (blockedByWork(getString(R.string.frames_busy_film))) return false
+        val clip = readClip() ?: run { say(getString(R.string.frames_nothing_copied)); return false }
+        if (target == projectDir) return true
+        if (!target.isDirectory) return false
+        val name = Films.displayName(target.name, getString(R.string.films_untitled))
+        val first = target.listFiles { f: File -> f.name.startsWith("frame_") && f.name.endsWith(".jpg") }
+            ?.minByOrNull { Projects.frameIndex(it.name) }
+        if (first != null) {
+            val there = frameSize(first)
+            if (there == null) {
+                say(getString(R.string.frames_other_unreadable, name), warn = true)
+                return false
+            }
+            if (there.w != clip.width || there.h != clip.height) {
+                say(getString(R.string.frames_other_size, "${clip.width}x${clip.height}", clip.from,
+                    name, there.toString()), warn = true)
+                return false
+            }
+        }
+        // As the Film page does it: Review is closed over a film that is about to
+        // change under it, and opened again on the new one.
+        if (::reviewBar.isInitialized && reviewBar.visibility == View.VISIBLE) closeReview()
+        stopInterval(); intervalMs = 0
+        switchTo(target)
+        if (projectDir != target) return false
+        if (frames().isNotEmpty()) openReview()
+        return true
+    }
+
+    /**
+     * Put the clipboard at the end of another film, which becomes the open one.
+     *
+     * The paste is that film's ordinary paste: its frames staged under names of their
+     * own, then one journaled reorder and one step of THAT film's history, which its
+     * Undo takes back. The film the frames came from is not touched by it -- a copy
+     * never changed it, and a cut was a finished step of its own before this began.
+     */
+    private fun pasteIntoFilm(target: File): Boolean {
+        if (!openFilmForPaste(target)) return false
+        return pasteClip(frames().size)
+    }
+
+    private var framesPage: FramesPage? = null
+
+    /**
+     * The Frames view (FramesPage.kt): the whole film as a sheet of thumbnails, with
+     * select mode. Over Review, which stays as it is underneath; every edit made
+     * there is one of the functions above.
+     */
+    private fun openFramesPage() {
+        haltPlayback()
+        if (framesPage?.isOpen == true) return
+        if (projectDir == null) return
+        closeInBar()
+        if (::stripDrag.isInitialized) stripDrag.cancel(null)
+        val page = FramesPage(object : FramesHost {
+            override val activity: Activity get() = this@CaptureActivity
+            override fun filmName() =
+                projectDir?.let { Films.displayName(it.name, getString(R.string.films_untitled)) } ?: ""
+            override fun frames() = this@CaptureActivity.frames()
+            override fun thumbsDir() = this@CaptureActivity.thumbsDir()
+            override fun thumb(frame: File, thumbs: File?): android.graphics.Bitmap? =
+                thumbFor(frame, thumbs)?.let {
+                    BitmapFactory.decodeFile(it.absolutePath, BitmapFactory.Options().apply {
+                        inPreferredConfig = android.graphics.Bitmap.Config.RGB_565
+                    })
+                }
+            override fun hold(index: Int) = holdAt(index)
+            override fun isCard(index: Int) = metaAt(index).card != null
+            override fun current() = reviewIndex
+            override fun open(index: Int, play: Boolean) {
+                val fs = this@CaptureActivity.frames()
+                if (fs.isEmpty()) return
+                if (reviewBar.visibility != View.VISIBLE) openReview()
+                if (reviewBar.visibility != View.VISIBLE) return
+                reviewIndex = index.coerceIn(0, fs.lastIndex)
+                showReviewFrame()
+                if (play && !playing) togglePlay()
+            }
+            override fun clipCount() = readClip()?.holds?.size ?: 0
+            override fun copy(picked: List<Int>) = copyPicked(picked, cut = false)
+            override fun cut(picked: List<Int>) = copyPicked(picked, cut = true)
+            override fun delete(picked: List<Int>) = deletePicked(picked)
+            override fun move(picked: List<Int>, gap: Int) = movePicked(picked, gap)
+            override fun setHold(picked: List<Int>, value: Int) = holdPicked(picked, value)
+            override fun paste(gap: Int) = pasteClip(gap)
+            override fun canUndo() = historyState.undo != null
+            override fun undo(): String? = if (undoEdit()) historyLine else null
+            override fun films() = allProjects().map {
+                FilmChoice(it, Films.displayName(it.name, getString(R.string.films_untitled)),
+                    frameCountIn(it), it == projectDir)
+            }
+            override fun poster(dir: File) = catalogThumb(dir)
+            override fun pasteInto(dir: File) = pasteIntoFilm(dir)
+            override fun openFilm(dir: File) = openFilmForPaste(dir)
+        }) { framesPage = null }
+        framesPage = page
+        page.show()
     }
 
     /**
@@ -10011,6 +10542,27 @@ class CaptureActivity : Activity() {
         ReviewAction.ADJUST -> named(R.string.menu_adjust) { openAdjustDialog() }
         ReviewAction.PICTURE_ONLY -> named(R.string.review_picture_only) { setBare(true) }
         ReviewAction.EXPORT -> named(R.string.review_export) { openExport() }
+        // Not haltPlayback: a rate is judged with the film running.
+        ReviewAction.TIMING -> named(R.string.review_timing) {
+            if (timingPanelOpen()) closeInBar() else openTimingPanel()
+        }
+        ReviewAction.FRAMES -> named(R.string.review_frames) { openFramesPage() }
+        ReviewAction.HOLD -> named(R.string.review_hold) { haltPlayback(); openTimingPanel() }
+        // Each says what it would act on: the frame on screen, or the marked run.
+        ReviewAction.COPY -> scopeWords(R.string.review_copy_one, R.string.review_copy_run) to { copyRange(cut = false) }
+        ReviewAction.CUT -> scopeWords(R.string.review_cut_one, R.string.review_cut_run) to {
+            val r = scopeRange()
+            if (r == null) say(getString(R.string.frames_no_frames)) else confirmCut(r.last - r.first + 1)
+        }
+        ReviewAction.PASTE -> (readClip()?.holds?.size?.let {
+            resources.getQuantityString(R.plurals.review_paste, it, it, reviewIndex + 1)
+        } ?: getString(R.string.review_paste_none)) to { pasteClip() }
+    }
+
+    /** "Copy frame 12", or "Copy frames 4–9" with a run marked. */
+    private fun scopeWords(one: Int, run: Int): String {
+        val r = scopeRange() ?: return getString(one, reviewIndex + 1)
+        return if (r.first == r.last) getString(one, r.first + 1) else getString(run, r.first + 1, r.last + 1)
     }
 
     private fun named(label: Int, run: () -> Unit): Pair<String, () -> Unit> = getString(label) to run
@@ -10240,98 +10792,118 @@ class CaptureActivity : Activity() {
     private val holdSteps = listOf(1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 24)
 
     /**
-     * Timing, as a panel that stays open.
+     * Timing, as a panel that stays open, and as something to touch (TimingPanel.kt).
      *
-     * It was a list of verbs that dismissed itself on every tap. Playback could only
-     * be read as the thing it would change TO, so the way to learn it was on
-     * ping-pong was to set it to loop and look at what the label then said. Setting a
-     * rate and then a hold meant opening it twice, and judging the beat and adjusting
-     * it meant opening it a third time. Timing is not set once, it is worked -- rate,
-     * hold, play, hold again -- so the panel holds still, lights what is in force,
-     * and closes when the animator says so: a second tap on Timing, or Back.
+     * It was a list of verbs that dismissed itself on every tap, and then a panel of
+     * chip rows that held still. Timing is not set once, it is worked -- rate, hold,
+     * play, hold again -- so the panel holds still, lights what is in force, and
+     * closes when the animator says so: a second tap on Timing, or Back. Now the rate
+     * is a few chips, the hold is beats to tap, the film's length is said as it
+     * changes, and the whole film lies under them as a ruler.
+     *
+     * It does not stop a film that is playing: a rate changed while it plays is heard
+     * at once, which is how a rate is chosen. A tap on a rate only changes the rate.
      */
     private fun openTimingPanel() {
-        playing = false
-        val body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(4), dp(16), dp(4))
+        // The panel reads what is lit back out of the app's own state after every
+        // change (TimingPanel.refresh). A chip that lit itself would claim a setting
+        // took when it did not: applyHold refuses outright when the film is empty,
+        // and the panel has to show that refusal rather than paint over it.
+        val panel = TimingPanel(this, object : TimingPanel.Host {
+            override fun fps() = baseFps
+            override fun setFps(v: Int) {
+                if (v == baseFps) return
+                if (!playing) { applyBaseFps(v); return }
+                // Playing: the frame on screen is held for what is left of it at the
+                // new rate, from now, and the film goes on.
+                baseFps = v
+                saveTimings()
+                updateReviewLabel(this@CaptureActivity.frames())
+                ui.removeCallbacks(playTick)
+                ui.postDelayed(playTick, (1000L * holdAt(reviewIndex)) / baseFps)
+            }
+            override fun allRates() = projectRates
+            override fun frames() = this@CaptureActivity.frames().size
+            // The film's own list, not a copy: this is read on every frame of playback.
+            override fun holds(): List<Int> = holds
+            override fun isCard(index: Int) = metaAt(index).card != null
+            override fun current() = reviewIndex
+            override fun scope() = scopeRange()
+            override fun setHold(v: Int) { haltPlayback(); applyHold(v) }
+            override fun goTo(index: Int) {
+                haltPlayback()
+                reviewIndex = index
+                showReviewFrame()
+            }
+            override fun playing() = playing
+            override fun playPause() = togglePlay()
+            override fun close() = closeInBar()
+            override fun extra(rebuild: () -> Unit): List<View> = timingExtras(rebuild)
+        })
+        // In the bar rather than over the film. The panel's whole purpose is choosing
+        // a hold and a rate for the frame on screen, and a dialog hid both that frame
+        // and its neighbours in the strip while the choice was made.
+        openInBar(getString(R.string.review_timing), panel.view, closeButton = false, head = panel.head)
+        // Only once it is really up: openInBar refuses outside Review.
+        if (inBarPanelOpen()) {
+            timingInBar = true
+            timingPanel = panel
+            panel.refresh()
         }
-        val dialog = arrayOfNulls<AlertDialog>(1)
+    }
 
-        // Rebuilt after every change rather than toggled in place, so what is lit is
-        // read back out of the app's own state. A chip that lit itself would claim a
-        // setting took when it did not: applyHold refuses outright when the sequence
-        // is empty, and the panel has to show that refusal rather than paint over it.
-        fun rebuild() {
-            body.removeAllViews()
-
-            body.addView(chipRow("Playback", listOf(
-                chip("Loop", playMode == PlayMode.LOOP) { playMode = PlayMode.LOOP; rebuild() },
-                chip("Ping-pong", playMode == PlayMode.PINGPONG) {
+    /**
+     * Timing's other rows, under its "More timing": how Play runs, what it covers,
+     * what a hold applies to, the marks, and the hold as the row of beats animators
+     * count in, for a long hold in one tap.
+     */
+    private fun timingExtras(rebuild: () -> Unit): List<View> {
+        val current = scopeHold()
+        return listOf(
+            chipRow(getString(R.string.timing_playback), listOf(
+                chip(getString(R.string.timing_loop), playMode == PlayMode.LOOP) { playMode = PlayMode.LOOP; rebuild() },
+                chip(getString(R.string.timing_pingpong), playMode == PlayMode.PINGPONG) {
                     playMode = PlayMode.PINGPONG; rebuild()
-                })))
-
+                })),
             // Separate from Loop/Ping-pong because it is a different question: those
             // say HOW it plays, this says WHAT it plays. A short play can loop.
-            body.addView(chipRow("Play covers", listOf(
-                chip("Marked or all", !shortPlay) { shortPlay = false; rebuild() },
-                chip("Last $SHORT_PLAY_FRAMES", shortPlay) { shortPlay = true; rebuild() })))
-
-            body.addView(chipRow("Applies to  ·  ${scopeSummary()}", listOf(
-                chip("Frame", scope == Scope.FRAME) {
-                    scope = Scope.FRAME; showReviewFrame(); rebuild()
+            chipRow(getString(R.string.timing_covers), listOf(
+                chip(getString(R.string.timing_covers_all), !shortPlay) { shortPlay = false; rebuild() },
+                chip(getString(R.string.timing_covers_last, SHORT_PLAY_FRAMES), shortPlay) { shortPlay = true; rebuild() })),
+            chipRow(getString(R.string.timing_applies, scopeSummary()), listOf(
+                chip(getString(R.string.timing_applies_frame), scope == Scope.FRAME) {
+                    haltPlayback(); scope = Scope.FRAME; showReviewFrame(); rebuild()
                 },
-                chip("Range", scope == Scope.RANGE) {
-                    scope = Scope.RANGE; showReviewFrame(); rebuild()
+                chip(getString(R.string.timing_applies_range), scope == Scope.RANGE) {
+                    haltPlayback(); scope = Scope.RANGE; showReviewFrame(); rebuild()
                 },
-                chip("All", scope == Scope.ALL) {
-                    scope = Scope.ALL; showReviewFrame(); rebuild()
-                })))
-
-            val current = scopeHold()
-            body.addView(chipRow(
-                if (current == null) "Hold  ·  mixed across this range" else "Hold",
+                chip(getString(R.string.timing_applies_all), scope == Scope.ALL) {
+                    haltPlayback(); scope = Scope.ALL; showReviewFrame(); rebuild()
+                })),
+            chipRow(if (current == null) "Hold  ·  mixed across this range" else "Hold",
                 holdSteps.map { h ->
                     val rate = baseFps.toDouble() / h
                     chip("${h}x · ${"%.1f".format(rate).removeSuffix(".0")}", h == current) {
-                        applyHold(h); rebuild()
+                        haltPlayback(); applyHold(h); rebuild()
                     }
-                }))
-
-            body.addView(chipRow("Marks", listOf(
-                chip("Mark in at ${reviewIndex + 1}", false) {
-                    markIn = reviewIndex; scope = Scope.RANGE; showReviewFrame(); rebuild()
+                }),
+            chipRow(getString(R.string.timing_marks), listOf(
+                chip(getString(R.string.timing_mark_in, reviewIndex + 1), false) {
+                    haltPlayback(); markIn = reviewIndex; scope = Scope.RANGE; showReviewFrame(); rebuild()
                 },
-                chip("Mark out at ${reviewIndex + 1}", false) {
-                    markOut = reviewIndex; scope = Scope.RANGE; showReviewFrame(); rebuild()
+                chip(getString(R.string.timing_mark_out, reviewIndex + 1), false) {
+                    haltPlayback(); markOut = reviewIndex; scope = Scope.RANGE; showReviewFrame(); rebuild()
                 },
-                chip("Clear marks", markIn != null || markOut != null) {
+                chip(getString(R.string.timing_marks_clear), markIn != null || markOut != null) {
+                    haltPlayback()
                     markIn = null; markOut = null; scope = Scope.FRAME
                     // Or the gesture would go on writing a mark-out onto marks that
                     // were just cleared, and the run would reappear on the next scrub.
                     marking = false
                     showReviewFrame(); rebuild()
-                })))
-
-            body.addView(chipRow("Project rate", projectRates.map { v ->
-                chip("$v", v == baseFps) { applyBaseFps(v); rebuild() }
-            }))
-
-            dialog[0]?.setTitle(timingTitle())
-            panelTitle?.text = timingTitle()
-        }
-        rebuild()
-
-        // In the bar rather than over the film. The panel's whole purpose is choosing
-        // a hold and a rate for the frame on screen, and a dialog hid both that frame
-        // and its neighbours in the strip while the choice was made.
-        openInBar(timingTitle(), body, closeButton = false)
-        // Only once it is really up: openInBar refuses outside Review.
-        if (inBarPanelOpen()) { timingInBar = true; reviewUi.showTimingOpen(true) }
+                })),
+        )
     }
-
-    private fun timingTitle() =
-        "Timing  ·  ${baseFps}fps  ·  ${Length.text(totalSeconds())} total"
 
     // ------------------------------------------------- undo and redo
 
@@ -10451,6 +11023,13 @@ class CaptureActivity : Activity() {
             History.Kind.LABEL -> getString(R.string.history_label, n(0))
             History.Kind.FLICKER -> resources.getQuantityString(R.plurals.history_flicker, n(0), n(0))
             History.Kind.FLICKER_UNDO -> resources.getQuantityString(R.plurals.history_flicker_undo, n(0), n(0))
+            // A pick that was not one run: counted, where a run is named by its ends.
+            History.Kind.CUT_SET -> resources.getQuantityString(R.plurals.history_cut_set, n(1), n(1))
+            History.Kind.DELETE_SET -> resources.getQuantityString(R.plurals.history_delete_set, n(1), n(1))
+            History.Kind.MOVE_SET ->
+                if (n(2) == 0) resources.getQuantityString(R.plurals.history_move_set_start, n(1), n(1))
+                else resources.getQuantityString(R.plurals.history_move_set, n(1), n(1), n(2))
+            History.Kind.HOLD_SET -> resources.getQuantityString(R.plurals.history_hold_set, n(1), n(1), n(2))
         }
     }
 
@@ -11166,6 +11745,9 @@ class CaptureActivity : Activity() {
         // The page on top closes first. Export and the dope sheet both open over
         // Review and never over each other; Recently deleted over Film, Film over
         // Settings or Review, Settings over the Tools sheet.
+        // The Frames view first: it is over Review, and steps back through its own
+        // modes (the films, a place being chosen, a selection) before it closes.
+        if (framesPage?.back() == true) return
         if (exportPage?.close() == true) return
         if (dopePage?.close() == true) return
         if (deletedPage?.close() == true) return
@@ -12001,6 +12583,7 @@ class CaptureActivity : Activity() {
     private fun say(msg: String, warn: Boolean = false) {
         pageNote(msg)
         exportPage?.note(msg, warn)
+        framesPage?.note(msg, warn)
         // Told, not sniffed. Deciding this by whether the string happened to begin
         // with a warning sign protected exactly one of the three warnings it was
         // written for: the brightness-drift line wrote status.text directly and never
