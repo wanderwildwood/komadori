@@ -17,7 +17,9 @@ object Length {
         String.format(Locale.US, "%.1fs", if (seconds.isFinite() && seconds > 0.0) seconds else 0.0)
 
     /** The running time of [beats] frames shown at [fps]; zero when there is no rate. */
-    fun of(beats: Int, fps: Int): String = text(if (fps > 0) beats.toDouble() / fps else 0.0)
+    fun of(beats: Int, fps: Int): String = of(beats.toLong(), fps)
+
+    fun of(beats: Long, fps: Int): String = text(if (fps > 0) beats.toDouble() / fps else 0.0)
 
     /** From microseconds, as the sound and the encoder count. */
     fun ofMicros(us: Long): String = text(us / 1e6)
