@@ -1,41 +1,42 @@
 package com.wanderwildwood.komadori
 
 /**
- * How Review's buttons are fitted to the width they have, in dp, as a pure function
- * so it can be tested off the phone (ReviewLayoutTest), the way BarSizing and
- * ViewfinderLayout are.
+ * How Review is laid out on a screen, in dp, as a pure function so it can be tested
+ * off the phone (ReviewLayoutTest), the way BarSizing and ViewfinderLayout are.
  *
- * The rule, in order:
- *  1. If every button fits on one line, with the text no smaller than [ONE_LINE_SP],
- *     they share one line. That is the phone on its side, where height is scarce.
- *  2. Otherwise each group gets a line of its own (transport above, actions below),
- *     and the text shrinks, no further than [MIN_SP], until the widest group fits.
- *  3. A group that still does not fit at [MIN_SP] wraps onto another line.
+ * Review's buttons come in groups, and a group keeps a line to itself: the transport
+ * (Prev, Play, Next), large, with Play the widest; then the labelled groups, "Frame 12"
+ * (what is done to the frame on screen) and "Film" (what is done to all of it). They
+ * were nine buttons of one size on two or three lines, which read as a clump: nothing
+ * said which of them moved through the film, which changed a frame and which opened a
+ * page. [groups] fits them:
  *
- * Every line is then stretched to the full width, so nothing can run off the edge
- * and the buttons do not move when a label changes (Play and Pause are sized for the
- * longer word by the caller). A group that wraps is shared out evenly over its lines.
+ *  1. Each group gets a line, and the text shrinks, no further than [MIN_SP], until
+ *     the widest group fits its line.
+ *  2. A group that still does not fit at [MIN_SP] wraps onto another line.
+ *
+ * Every line is stretched to the full width, so nothing can run off the edge and the
+ * buttons do not move when a label changes (Play and Stop are sized for the longer
+ * word by the caller). A group that wraps is shared out evenly over its lines.
  *
  * Widths are estimated from the label's length, on the generous side, and scaled by
  * the system font scale, so the rule holds for someone who has their text set large.
  *
- * Where the bar itself goes is [arrange]. Upright, it lies along the bottom, over the
- * foot of the picture, as it always has. On its side the screen is short, and a bar
- * along the bottom hid three quarters of the frame being reviewed (measured at
- * 533x320dp: strip, label and two lines of buttons from y=78 to y=314 of 320). So
- * there the bar is a column down the right-hand side, about two fifths of the width,
- * with the buttons stacked in it by [stack], and the picture is fitted into what is
- * left rather than lying full-screen underneath: none of it is covered. A menu
- * opened in the column lists one entry to a line at the column's full width, in a
- * scrolling part that ends above its Close button.
+ * Where it all goes is [arrange]. On its side the screen is short, so everything but
+ * the picture is a column down the right-hand side, a little under half the width:
+ * Close, the film's name, Undo and Redo at its top, the strip under them, the groups
+ * under that. The picture has the rest, and none of it is covered. Upright, the same
+ * things are stacked: the header along the top, the picture fitted under it, and the
+ * strip and the groups in a bar along the bottom. The picture used to lie full-screen
+ * under that bar, which was two lines of buttons then; with three lines and two
+ * labels it would have lost its lower half, so it is fitted into the room between
+ * the header and the bar instead. A panel opened in place of the buttons (Timing,
+ * More, Move) is exactly as tall as they were, so opening one moves nothing.
  */
 object ReviewLayout {
 
     const val BASE_SP = 14f
     const val MIN_SP = 11f
-
-    /** How far the text may shrink to keep everything on one line before it is split in two. */
-    const val ONE_LINE_SP = 12.5f
 
     /** Between two buttons on a line, and between two lines. */
     const val GAP_DP = 6f
@@ -43,15 +44,25 @@ object ReviewLayout {
     /** Either side of a label, inside its button. */
     const val PAD_DP = 8f
 
-    /** A button's height: a fingertip, with the phone on a rig. */
+    /** The least a button's height may be: a fingertip, with the phone on a rig. */
     const val ROW_H_DP = 48f
+
+    /** As tall as a button grows where the screen has the room. */
+    const val ROW_MAX_H_DP = 64f
+
+    /** The transport line stands this much taller than the others: it is the one used most. */
+    const val TRANSPORT_EXTRA_DP = 8f
 
     /** An average glyph's width as a share of the text size, rounded up. */
     const val EM = 0.58f
 
-    /** The filmstrip with its marker, the label line, and the bar's own padding. */
-    const val STRIP_DP = 106f
-    const val LABEL_LINE_DP = 40f
+    /** The line Close, the film's name, Undo and Redo share. */
+    const val HEADER_DP = 48f
+
+    /** A group's label, "Frame 12" or "Film", above its line. */
+    const val GROUP_LABEL_DP = 20f
+
+    /** The bar's own padding, top and bottom together. */
     const val BAR_PAD_DP = 12f
 
     /**
@@ -64,9 +75,23 @@ object ReviewLayout {
     /** One placed button: which one (an index into all the buttons, in order) and how wide. */
     data class Cell(val index: Int, val widthDp: Float)
 
-    data class Fit(val rows: List<List<Cell>>, val textSp: Float) {
-        /** The height the button lines take, gaps included. */
-        val heightDp: Float get() = rows.size * ROW_H_DP + (rows.size - 1).coerceAtLeast(0) * GAP_DP
+    /**
+     * The lines of buttons, the text size they share, and which group each line belongs
+     * to ([groupOf], one entry a line; group 0 is the transport).
+     */
+    data class Fit(val rows: List<List<Cell>>, val textSp: Float, val groupOf: List<Int> = emptyList()) {
+
+        /** The groups that have a label above them: every one but the transport. */
+        val labelled: Int get() = groupOf.filter { it > 0 }.distinct().size
+
+        /**
+         * The height the lines take with their gaps and labels, when a transport line
+         * is [transportDp] high and any other [rowDp].
+         */
+        fun heightDp(transportDp: Float, rowDp: Float): Float =
+            rows.indices.sumOf { i ->
+                ((if (groupOf.getOrElse(i) { 1 } == 0) transportDp else rowDp) + GAP_DP).toDouble()
+            }.toFloat() + labelled * GROUP_LABEL_DP
     }
 
     /** The width a button needs at [sp], padding included. */
@@ -79,42 +104,39 @@ object ReviewLayout {
 
     /**
      * @param widthDp the width the lines may take
-     * @param groups the buttons, group by group; a group stays together on a line
-     *   whenever it can
+     * @param groups the buttons, group by group, the transport first; a group has a
+     *   line to itself and stays on it whenever it can
      */
-    fun fit(widthDp: Float, groups: List<List<Button>>, fontScale: Float = 1f): Fit {
+    fun groups(widthDp: Float, groups: List<List<Button>>, fontScale: Float = 1f): Fit {
         val scale = fontScale.coerceAtLeast(0.5f)
         val all = groups.flatten()
         if (all.isEmpty() || widthDp <= 0f) return Fit(emptyList(), BASE_SP)
 
-        // One line for everything, if it fits without the text going below ONE_LINE_SP.
-        var sp = BASE_SP
-        while (sp > ONE_LINE_SP && lineNeed(all, sp, scale) > widthDp) sp -= 0.5f
-        if (lineNeed(all, sp, scale) <= widthDp)
-            return Fit(listOf(spread(all.indices.toList(), all, sp, scale, widthDp)), sp)
-
         // The largest size, in half steps, at which every group fits a line of its own.
-        sp = BASE_SP
+        var sp = BASE_SP
         while (sp > MIN_SP && groups.any { lineNeed(it, sp, scale) > widthDp }) sp -= 0.5f
         sp = sp.coerceAtLeast(MIN_SP)
 
         val rows = mutableListOf<List<Cell>>()
+        val groupOf = mutableListOf<Int>()
         var first = 0
-        for (g in groups) {
-            val indices = (first until first + g.size).toList()
-            first += g.size
-            if (g.isEmpty()) continue
-            for (line in wrap(indices, all, sp, scale, widthDp))
+        groups.forEachIndexed { g, group ->
+            val indices = (first until first + group.size).toList()
+            first += group.size
+            if (group.isEmpty()) return@forEachIndexed
+            for (line in wrap(indices, all, sp, scale, widthDp)) {
                 rows.add(spread(line, all, sp, scale, widthDp))
+                groupOf.add(g)
+            }
         }
-        return Fit(rows, sp)
+        return Fit(rows, sp, groupOf)
     }
 
     /**
      * A group that does not fit one line, split over as few lines as it takes.
      *
-     * Counted greedily, then shared out evenly, so five buttons that need two lines
-     * come out three and two rather than four and one stretched across the screen.
+     * Counted greedily, then shared out evenly, so four buttons that need two lines
+     * come out two and two rather than three and one stretched across the screen.
      * The even split is kept only when each of its lines fits; otherwise the greedy
      * one stands, which fits by construction.
      */
@@ -149,33 +171,34 @@ object ReviewLayout {
         }
     }
 
-    /** The whole review bar's height with these button lines under the strip. */
-    fun barHeightDp(fit: Fit): Float = BAR_PAD_DP + STRIP_DP + LABEL_LINE_DP + GAP_DP + fit.heightDp
-
-    // ------------------------------------------------------- where the bar goes
+    // ------------------------------------------------------- where it all goes
 
     /** The side column's share of the screen's width, and the limits on it. */
-    const val SIDE_SHARE = 0.40f
-    const val SIDE_MIN_DP = 200f
-    const val SIDE_MAX_DP = 340f
+    const val SIDE_SHARE = 0.46f
+    const val SIDE_MIN_DP = 240f
+    const val SIDE_MAX_DP = 400f
+
+    /** The column widens, up to half the screen, rather than let its words go below this. */
+    const val SIDE_TEXT_SP = 13f
 
     /** The bar's padding either side of what is in it. */
     const val BAR_SIDE_PAD_DP = 10f
 
-    /** A strip thumbnail under the picture, and the smaller one the side column uses so that more than one shows. */
+    /** A strip thumbnail where there is room for it, and the smaller one where the picture or the column needs the room. */
     const val THUMB_W_DP = 120f
     const val THUMB_H_DP = 90f
     const val SIDE_THUMB_W_DP = 80f
     const val SIDE_THUMB_H_DP = 60f
 
-    /** How much taller the selected thumbnail stands. */
+    /** How much taller the selected thumbnail stands, and the marker's edge round it. */
     const val PROUD_DP = 12f
+    const val STRIP_EDGE_DP = 4f
 
-    /** The least a button's height may be squeezed to, when a short screen has many lines to hold. */
-    const val ROW_MIN_H_DP = 40f
-
-    /** The status line as a one-line caption under the picture, beside a side column. */
+    /** The status line as a one-line caption over the picture's foot. */
     const val CAPTION_DP = 28f
+
+    /** The least room the picture is left, upright, on a screen too short for everything: the buttons scroll instead. */
+    const val PICTURE_MIN_DP = 120f
 
     /** A menu opened in the bar (More, Move, Range): an entry's text, its padding, and one line of it. */
     const val MENU_SP = 15f
@@ -187,10 +210,10 @@ object ReviewLayout {
     const val PANEL_TITLE_DP = 28f
     const val PANEL_CLOSE_DP = 48f
 
-    /** The height of a panel's scrolling part under the picture, where the bar grows to hold it. */
-    const val PANEL_SCROLL_DP = 150f
+    /** The strip's height with a thumbnail [thumbDp] high in it. */
+    fun stripDp(thumbDp: Float): Float = thumbDp + PROUD_DP + STRIP_EDGE_DP
 
-    /** Where Review's bar is on a screen, and what that leaves the picture. */
+    /** Where everything in Review is on a screen, and what that leaves the picture. */
     data class Arrangement(
         /** A column down the right-hand side, rather than a bar along the bottom. */
         val side: Boolean,
@@ -198,29 +221,47 @@ object ReviewLayout {
         val barWidthDp: Float,
         /** What the bar's contents take from top to bottom. */
         val barHeightDp: Float,
-        /**
-         * The room the picture is fitted into. Beside a column it is what is left of
-         * the width; under a bottom bar it is the whole screen, and the bar lies over
-         * the picture's foot.
-         */
+        /** The room the picture is fitted into. None of it is under the bar or the header. */
         val pictureWidthDp: Float,
         val pictureHeightDp: Float,
         val fit: Fit,
+        /** A button's height on the labelled lines, and on the transport line. */
         val rowHeightDp: Float,
+        val transportHeightDp: Float,
         val thumbWidthDp: Float,
         val thumbHeightDp: Float,
         /**
+         * What the header takes along the top of the screen, above the picture: its
+         * line when the bar is along the bottom, nothing beside a column, which has
+         * the header at its own top.
+         */
+        val headerDp: Float,
+        /** The height the buttons have to show themselves in. Less than they need means they scroll. */
+        val groupsWindowDp: Float,
+        /**
          * The camera hole's safe insets this was arranged around. The bar's contents
-         * keep clear of them (the caller pads the bar by them on the sides it touches);
-         * the picture does not, and fills the band the hole is in.
+         * and the header keep clear of them (the caller pads them on the sides they
+         * touch); the picture does not, and fills the band the hole is in.
          */
         val inset: SafeInset = SafeInset.ZERO,
     ) {
+        /** What the lines of buttons take, labels and gaps included. */
+        val groupsHeightDp: Float get() = fit.heightDp(transportHeightDp, rowHeightDp)
+
+        /** Whether the buttons run past their window, on a screen too short for them. */
+        val scrolls: Boolean get() = groupsHeightDp > groupsWindowDp + 0.5f
+
+        /**
+         * The height a panel has when it stands in for the buttons. Under the picture
+         * it is exactly theirs, so opening one moves neither the strip nor the picture;
+         * in the column it is everything under the strip.
+         */
+        val panelDp: Float get() = groupsWindowDp
+
         /**
          * How many entries of an in-bar menu share a line: two under the picture, as
-         * always, and one in the side column. Two to a line in a 190dp column gave
-         * each entry about 97dp, and "Range: copy, cut, paste, move…" lost its second
-         * half and "Restore original exposure" its last word.
+         * always, and one in the side column, where two to a line cut "Range: copy,
+         * cut, paste, move…" in half.
          */
         val menuColumns: Int get() = if (side) 1 else 2
 
@@ -231,31 +272,24 @@ object ReviewLayout {
         /** How many lines an entry may wrap to before it is cut. */
         val menuMaxLines: Int get() = if (side) 3 else 2
 
-        /**
-         * The height of a panel's scrolling part. Fixed under the picture. In the
-         * column it is what is left between the Timing link and the Close button, so
-         * the list ends above Close and Close is always on screen.
-         */
+        /** The height of a menu's scrolling part: the panel less its title and its Close button. */
         val panelScrollDp: Float
-            get() = if (!side) PANEL_SCROLL_DP else
-                (pictureHeightDp - inset.t - inset.b - BAR_PAD_DP - SIDE_THUMB_H_DP - PROUD_DP -
-                    LABEL_LINE_DP - PANEL_TITLE_DP - PANEL_CLOSE_DP).coerceAtLeast(0f)
+            get() = (panelDp - PANEL_TITLE_DP - PANEL_CLOSE_DP).coerceAtLeast(0f)
 
         /**
          * The share of a picture's height left uncovered, for a picture [aspect] wide
          * to one high, fitted into its room and centered there.
          *
-         * Under a bottom bar it is the bar that lies over the picture's foot. Beside a
-         * column the bar covers nothing; what lies along the foot of the picture's
-         * room is the status line, one line as a caption ([CAPTION_DP]), which only
-         * reaches a picture tall enough to fill the room's height.
+         * Neither the bar nor the header is over the picture. What lies along the foot
+         * of its room is the status line, one line as a caption ([CAPTION_DP]), which
+         * only reaches a picture tall enough to fill the room's height.
          */
         fun uncovered(aspect: Float): Float {
             if (aspect <= 0f || pictureHeightDp <= 0f || pictureWidthDp <= 0f) return 1f
             val h = minOf(pictureHeightDp, pictureWidthDp / aspect)
             if (h <= 0f) return 1f
             val top = (pictureHeightDp - h) / 2f
-            val coverTop = pictureHeightDp - inset.b - (if (side) CAPTION_DP else barHeightDp)
+            val coverTop = pictureHeightDp - (if (side) inset.b else 0f) - CAPTION_DP
             val covered = (top + h - maxOf(top, coverTop)).coerceIn(0f, h)
             return 1f - covered / h
         }
@@ -280,83 +314,76 @@ object ReviewLayout {
         }.toFloat()
 
     /**
-     * Buttons stacked in a narrow column: as few lines as the width allows, and then
-     * the largest text at which that many lines still hold them.
-     *
-     * Not [fit]'s rule, which shrinks the text all the way before it wraps anything.
-     * That is right under the picture, where a second line costs the picture height;
-     * in a column the lines are free until the screen's height runs out, so wrapping
-     * comes first and the text stays as large as the wrapped lines allow.
-     */
-    fun stack(widthDp: Float, groups: List<List<Button>>, fontScale: Float = 1f): Fit {
-        val scale = fontScale.coerceAtLeast(0.5f)
-        val all = groups.flatten()
-        if (all.isEmpty() || widthDp <= 0f) return Fit(emptyList(), BASE_SP)
-        fun lines(sp: Float): List<List<Int>> {
-            val out = mutableListOf<List<Int>>()
-            var first = 0
-            for (g in groups) {
-                val indices = (first until first + g.size).toList()
-                first += g.size
-                if (g.isNotEmpty()) out.addAll(wrap(indices, all, sp, scale, widthDp))
-            }
-            return out
-        }
-        val least = lines(MIN_SP).size
-        var sp = BASE_SP
-        while (sp > MIN_SP && lines(sp).size > least) sp -= 0.5f
-        sp = sp.coerceAtLeast(MIN_SP)
-        return Fit(lines(sp).map { spread(it, all, sp, scale, widthDp) }, sp)
-    }
-
-    /**
-     * Where the bar goes on a screen [widthDp] by [heightDp].
+     * Where everything goes on a screen [widthDp] by [heightDp].
      *
      * Wider than tall: a column on the right, [SIDE_SHARE] of the width (held between
-     * [SIDE_MIN_DP] and [SIDE_MAX_DP], and never more than half), holding the strip
-     * with smaller thumbnails, the Timing link, and the buttons stacked. The picture
-     * has the rest of the width and all of the height. If the stacked lines would run
-     * past the bottom of a short screen, the buttons first give up height, down to
-     * [ROW_MIN_H_DP]; if that is not enough (large system text on a small screen) the
-     * column widens, a little at a time and never past half, until the lines fit.
+     * [SIDE_MIN_DP] and [SIDE_MAX_DP], and never more than half), holding the header,
+     * the strip with the smaller thumbnails, and the groups. The picture has the rest
+     * of the width and all of the height. A column whose words would go below
+     * [SIDE_TEXT_SP], or in which a group would wrap, widens a little at a time, never
+     * past half. The buttons then grow from [ROW_H_DP] towards [ROW_MAX_H_DP] with
+     * whatever height the column has spare; on a screen too short even for the least
+     * of them they keep their [ROW_H_DP] and scroll.
      *
-     * Otherwise: the bar along the bottom at the full width, by [fit], as before.
+     * Otherwise: the header along the top, the bar along the bottom, the picture
+     * between them. A frame off this camera is four wide to three high, and the
+     * picture's room is kept tall enough to show one at the full width before anything
+     * else is given height: the strip takes the larger thumbnails only if that still
+     * holds, and the buttons grow only with what is spare after it. On a short screen
+     * the picture has what is left, down to [PICTURE_MIN_DP]; past that the buttons
+     * scroll.
      *
      * With a camera hole ([inset]) everything is measured in what the hole leaves:
-     * the lines under the picture are fitted to the width between the insets, and the
-     * column is sized from the clear width and stacked into the clear height, and
-     * stands clear of a hole on the right (the caller pads it by [Arrangement.inset]).
-     * The picture is not held clear: under a bottom bar it still has the whole screen,
-     * and beside a column it has everything up to the column, the band of a hole on
-     * the left included. Which way round the screen is goes by the whole screen.
+     * the lines are fitted to the width between the insets, and the column is sized
+     * from the clear width and stacked into the clear height, and stands clear of a
+     * hole on the right (the caller pads it by [Arrangement.inset]). The picture is
+     * not held clear: beside a column it has everything up to the column, the band of
+     * a hole on the left included. Which way round the screen is goes by the whole
+     * screen.
      *
-     * @param bottom the buttons, grouped for a bar along the bottom
-     * @param side the same buttons, grouped (and ordered) for a column; cells index
-     *   into this list flattened when the result is a column
+     * @param groups the buttons, group by group, the transport first; cells index
+     *   into this list flattened
      */
     fun arrange(
         widthDp: Float, heightDp: Float,
-        bottom: List<List<Button>>, side: List<List<Button>>, fontScale: Float = 1f,
+        groups: List<List<Button>>, fontScale: Float = 1f,
         inset: SafeInset = SafeInset.ZERO,
     ): Arrangement {
         val clearW = widthDp - inset.l - inset.r
         val clearH = heightDp - inset.t - inset.b
         if (widthDp <= heightDp || widthDp <= 0f) {
-            val f = fit(clearW - 2 * BAR_SIDE_PAD_DP, bottom, fontScale)
-            return Arrangement(false, widthDp, barHeightDp(f), widthDp, heightDp, f,
-                ROW_H_DP, THUMB_W_DP, THUMB_H_DP, inset)
+            val f = groups(clearW - 2 * BAR_SIDE_PAD_DP, groups, fontScale)
+            val lines = f.rows.size.coerceAtLeast(1)
+            fun least(thumbDp: Float) =
+                HEADER_DP + BAR_PAD_DP + stripDp(thumbDp) + f.heightDp(ROW_H_DP + TRANSPORT_EXTRA_DP, ROW_H_DP)
+            val want = clearW * 3f / 4f
+            val big = clearH - least(THUMB_H_DP) >= want
+            val thumbH = if (big) THUMB_H_DP else SIDE_THUMB_H_DP
+            val spare = clearH - least(thumbH) - want
+            val rowH = (ROW_H_DP + spare / lines).coerceIn(ROW_H_DP, ROW_MAX_H_DP)
+            val transportH = rowH + TRANSPORT_EXTRA_DP
+            val window = minOf(f.heightDp(transportH, rowH),
+                (clearH - HEADER_DP - BAR_PAD_DP - stripDp(thumbH) - PICTURE_MIN_DP).coerceAtLeast(ROW_H_DP))
+            val bar = BAR_PAD_DP + stripDp(thumbH) + window
+            return Arrangement(false, widthDp, bar, widthDp, (clearH - HEADER_DP - bar).coerceAtLeast(0f), f,
+                rowH, transportH, if (big) THUMB_W_DP else SIDE_THUMB_W_DP, thumbH,
+                HEADER_DP, window, inset)
         }
         val half = clearW / 2f
+        val wanted = groups.count { it.isNotEmpty() }
         var column = (clearW * SIDE_SHARE).coerceIn(SIDE_MIN_DP, SIDE_MAX_DP).coerceAtMost(half)
-        val fixed = BAR_PAD_DP + SIDE_THUMB_H_DP + PROUD_DP + LABEL_LINE_DP
-        var f = stack(column - 2 * BAR_SIDE_PAD_DP, side, fontScale)
-        while (column < half && fixed + f.rows.size * (ROW_MIN_H_DP + GAP_DP) > clearH) {
+        var f = groups(column - 2 * BAR_SIDE_PAD_DP, groups, fontScale)
+        while (column < half && (f.rows.size > wanted || f.textSp < SIDE_TEXT_SP)) {
             column = (column + 8f).coerceAtMost(half)
-            f = stack(column - 2 * BAR_SIDE_PAD_DP, side, fontScale)
+            f = groups(column - 2 * BAR_SIDE_PAD_DP, groups, fontScale)
         }
-        val rows = f.rows.size.coerceAtLeast(1)
-        val rowH = ((clearH - fixed) / rows - GAP_DP).coerceIn(ROW_MIN_H_DP, ROW_H_DP)
-        return Arrangement(true, column, fixed + rows * (rowH + GAP_DP), widthDp - column - inset.r, heightDp, f,
-            rowH, SIDE_THUMB_W_DP, SIDE_THUMB_H_DP, inset)
+        val lines = f.rows.size.coerceAtLeast(1)
+        val fixed = BAR_PAD_DP + HEADER_DP + GAP_DP + stripDp(SIDE_THUMB_H_DP)
+        val window = (clearH - fixed).coerceAtLeast(ROW_H_DP)
+        val spare = window - f.heightDp(ROW_H_DP + TRANSPORT_EXTRA_DP, ROW_H_DP)
+        val rowH = (ROW_H_DP + spare / lines).coerceIn(ROW_H_DP, ROW_MAX_H_DP)
+        val transportH = rowH + TRANSPORT_EXTRA_DP
+        return Arrangement(true, column, fixed + f.heightDp(transportH, rowH), widthDp - column - inset.r, heightDp, f,
+            rowH, transportH, SIDE_THUMB_W_DP, SIDE_THUMB_H_DP, 0f, window, inset)
     }
 }
