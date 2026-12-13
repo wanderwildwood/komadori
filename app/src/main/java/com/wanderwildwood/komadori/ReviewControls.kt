@@ -22,7 +22,7 @@ import android.widget.TextView
  *
  * Views only. What each button does is the capture screen's business, handed in as
  * [Host]; where each one sits is ReviewLayout's, so the fit can be tested. Every
- * button is made by [ReviewButtons], which is where an icon goes when there is one.
+ * button is made by [ReviewButtons], which places its icon over or beside its word.
  */
 class ReviewControls(private val ctx: Context, private val host: Host) {
 
@@ -44,26 +44,29 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
     private val density = ctx.resources.displayMetrics.density
     private fun dp(v: Float) = (v * density).toInt()
 
-    private fun pill(text: String, look: ReviewButtons.Look = ReviewButtons.Look.PLAIN, onClick: () -> Unit) =
-        ReviewButtons.make(ctx, text, icon = null, look = look, onClick = onClick)
+    private fun pill(
+        text: String, icon: Icons?, look: ReviewButtons.Look = ReviewButtons.Look.PLAIN, onClick: () -> Unit,
+    ) = ReviewButtons.make(ctx, text, icon = icon, look = look, onClick = onClick)
 
-    private val prev = pill(ctx.getString(R.string.review_prev)) { host.step(-1) }
+    private val prev = pill(ctx.getString(R.string.review_prev), Icons.PREV) { host.step(-1) }
         .apply { setOnLongClickListener { host.jump(false); true } }
-    private val next = pill(ctx.getString(R.string.review_next)) { host.step(1) }
+    private val next = pill(ctx.getString(R.string.review_next), Icons.NEXT) { host.step(1) }
         .apply { setOnLongClickListener { host.jump(true); true } }
 
     /** Play, and Stop while it runs, when it is moss: the one control that is on. */
-    val play: TextView = pill(ctx.getString(R.string.review_play)) { host.playPause() }
+    val play: TextView = pill(ctx.getString(R.string.review_play), Icons.PLAY) { host.playPause() }
         .apply { typeface = EarthViews.face(ctx, 700) }
 
-    /** Play reads Stop, in moss, while the film runs. */
+    /** Play reads Stop, with Stop's icon, in moss, while the film runs. */
     fun showPlaying(on: Boolean) {
-        play.text = ctx.getString(if (on) R.string.review_stop else R.string.review_play)
+        ReviewButtons.icon(play, if (on) Icons.STOP else Icons.PLAY)
+        ReviewButtons.label(play, ctx.getString(if (on) R.string.review_stop else R.string.review_play))
         ReviewButtons.look(play, if (on) ReviewButtons.Look.ON else ReviewButtons.Look.PLAIN)
     }
 
     private fun actionButton(a: ReviewAction) =
-        a to pill(host.label(a), if (a == ReviewAction.DELETE) ReviewButtons.Look.CAUTION else ReviewButtons.Look.PLAIN) { host.act(a) }
+        a to pill(host.label(a), iconFor(a),
+            if (a == ReviewAction.DELETE) ReviewButtons.Look.CAUTION else ReviewButtons.Look.PLAIN) { host.act(a) }
 
     /** The frame's group, in ReviewActions.frame order. Delete's words are clay: it takes a frame away. */
     private val frameGroup: List<Pair<ReviewAction, TextView>> = ReviewActions.frame.map(::actionButton)
@@ -121,8 +124,8 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
     }
 
     /** Close: first on the header line. */
-    val close: TextView = ReviewButtons.make(ctx, ctx.getString(R.string.review_close_glyph), icon = null,
-        says = ctx.getString(R.string.close)) { host.close() }.apply { textSize = 18f }
+    val close: TextView = ReviewButtons.make(ctx, ctx.getString(R.string.close), icon = Icons.CLOSE,
+        iconOnly = true) { host.close() }
 
     /**
      * The film's name over "24 frames · 2.0s", on the header line. A tap opens the Film
@@ -182,18 +185,17 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
 
     private val expireUndo = Runnable { undoBar.visibility = View.GONE }
 
-    private fun historyButton(label: Int, onClick: () -> Unit) =
-        ReviewButtons.make(ctx, ctx.getString(label), icon = null, onClick = onClick).apply {
+    private fun historyButton(label: Int, icon: Icons, onClick: () -> Unit) =
+        ReviewButtons.make(ctx, ctx.getString(label), icon = icon, padHDp = 10f, onClick = onClick).apply {
             textSize = 13f
-            setPadding(dp(10f), 0, dp(10f), 0)
             ReviewButtons.enable(this, false)
         }
 
     /** Undo: the film's last edit, whatever it was. Lit only when there is one. */
-    val undo: TextView = historyButton(R.string.review_undo) { host.undo() }
+    val undo: TextView = historyButton(R.string.review_undo, Icons.UNDO) { host.undo() }
 
     /** Redo: the edit Undo last took back. Lit only when there is one. */
-    val redo: TextView = historyButton(R.string.review_redo) { host.redo() }
+    val redo: TextView = historyButton(R.string.review_redo, Icons.REDO) { host.redo() }
 
     /**
      * "Undone: moved frames 8–10 to after 14". Gone while there is nothing to say. It
@@ -216,6 +218,7 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
     val header: LinearLayout = LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
+        isBaselineAligned = false
         visibility = View.GONE
         // Its own ground, and its own taps: above the picture it lies over the viewfinder.
         setBackgroundColor(Earth.GROUND)
@@ -295,7 +298,9 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
                 column.addView(label, LinearLayout.LayoutParams(-1, dp(ReviewLayout.GROUP_LABEL_DP)))
             }
             val height = if (g == 0) a.transportHeightDp else a.rowHeightDp
-            val line = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            // Not lined up by baseline: that moved a two-line Timing down out of its line
+            // (ReviewButtons.Button says how). The buttons opt out themselves too.
+            val line = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL; isBaselineAligned = false }
             cells.forEachIndexed { k, cell ->
                 val b = buttons[cell.index]
                 // The transport is read from across the table, Play most of all.
@@ -327,6 +332,19 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
     ): ReviewLayout.Arrangement = ReviewLayout.arrange(widthDp, heightDp, groups(), fontScale, inset)
 
     companion object {
+        /** The icon that goes with each action that has a button of its own. */
+        fun iconFor(a: ReviewAction): Icons? = when (a) {
+            ReviewAction.RESHOOT -> Icons.RESHOOT
+            ReviewAction.INSERT -> Icons.INSERT
+            ReviewAction.MOVE -> Icons.MOVE
+            ReviewAction.DELETE -> Icons.DELETE
+            ReviewAction.TIMING -> Icons.TIMING
+            ReviewAction.FRAMES -> Icons.FRAMES
+            ReviewAction.EXPORT -> Icons.EXPORT
+            ReviewAction.MORE -> Icons.MORE
+            else -> null
+        }
+
         /** How long the undo bar stays up. */
         const val UNDO_MS = 6000L
         /** Play is this much wider than its word needs, and takes three shares of any spare width. */

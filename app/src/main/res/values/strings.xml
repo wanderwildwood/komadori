@@ -393,7 +393,6 @@
     <string name="dope_free_hint">up to 12 characters</string>
 
     <!-- Review: the transport line, the action row, More and Move -->
-    <string name="review_close_glyph">✕</string>
     <string name="review_summary">%1$dfps · %2$s</string>
     <string name="review_summary_desc">Film: %1$s. Opens the Film page.</string>
     <string name="film_name_link">%1$s ›</string>

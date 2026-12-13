@@ -2758,7 +2758,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 338
+        val EXPECTED_CHECKS = 340
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -3201,7 +3201,11 @@ class CaptureActivity : Activity() {
             check("play: everything else in the bar fades back",
                 dimWhilePlaying.isNotEmpty() && dimWhilePlaying.all { it.alpha < 1f },
                 dimWhilePlaying.joinToString(",") { "%.2f".format(it.alpha) })
+            val iconWhile = ReviewButtons.iconOf(playButton)
             togglePlay()
+            check("play: its icon is Stop's while it runs and Play's again after",
+                iconWhile == Icons.STOP && ReviewButtons.iconOf(playButton) == Icons.PLAY,
+                "$iconWhile then ${ReviewButtons.iconOf(playButton)}")
             check("play: the button says Play again once stopped",
                 playButton.text.toString() == getString(R.string.review_play), playButton.text.toString())
             // ⚠ isNotEmpty like its twin above. `all` on an empty list is true, so
@@ -3308,6 +3312,23 @@ class CaptureActivity : Activity() {
             check("row: no button is clipped or off the screen",
                 clipped.isEmpty() || reviewUi.arrangement?.scrolls == true,
                 clipped.joinToString(",") { it.text.toString().replace('\n', ' ') })
+            // Each wears the icon that goes with its word, over the word or (Timing, two
+            // lines) beside it, and the two together stay inside the button.
+            val bare = reviewUi.lines().flatten().filter { b ->
+                val d = b.compoundDrawablesRelative.firstOrNull { it != null }
+                val l = b.layout
+                val at = ReviewButtons.iconAt(b)
+                ReviewButtons.iconOf(b) == null || d == null || l == null || when (at) {
+                    ReviewLayout.IconAt.OVER ->
+                        b.paddingTop + d.bounds.height() + b.compoundDrawablePadding + l.height > b.height
+                    ReviewLayout.IconAt.BESIDE -> b.paddingStart + d.bounds.width() + b.compoundDrawablePadding +
+                        (0 until l.lineCount).maxOf { l.getLineWidth(it) } > b.width + 1
+                    ReviewLayout.IconAt.NONE -> true
+                }
+            }
+            check("icons: every Review button wears its icon, whole inside the button",
+                bare.isEmpty() && reviewUi.lines().flatten().size == 11,
+                bare.joinToString(",") { "${it.text.toString().substringBefore('\n')}:${ReviewButtons.iconAt(it)}" })
             // Where the bar is: under the picture upright, beside it on a screen on
             // its side, where a bar along the bottom hid most of the frame.
             val screen = reviewDock.parent as View
