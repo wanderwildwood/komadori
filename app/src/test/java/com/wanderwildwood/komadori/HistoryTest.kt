@@ -55,8 +55,11 @@ class HistoryTest {
             return true
         }
         override fun read(path: String) = files[path]
+        /** Copies fail, as on a full card, leaving nothing under the target. */
+        var failCopies = false
         override fun copy(from: String, to: String): Boolean {
             step()
+            if (failCopies) return false
             files[to] = files[from] ?: return false
             return true
         }
@@ -668,5 +671,131 @@ class HistoryTest {
         moved(undo(fs))
         assertEquals(stated(film(5)), state(fs))
         checkWhole("after the undo", fs.files)
+    }
+
+    // ------------------------------------------------- an older build's trash
+
+    /** A delete as 0.27.0 made it: the frame to .trash/, with its place, hold and data. */
+    private fun oldDelete(fs: MemFs, idx: Int) {
+        val p = Reorder.prepareDelete(fs, idx, holdsOf(fs), metaOf(fs))!!
+        assertEquals(Reorder.Outcome.Done,
+            Reorder.apply(fs, p.order, p.holds, p.meta, removedTo = Reorder.TRASH, commit = commitTo(fs)))
+    }
+
+    private val TRASHED = listOf("index", "hold", "meta", "frame.jpg", "frame.dng", "original.jpg")
+        .map { "${Reorder.TRASH}/$it" }
+
+    private fun trashEmpty(fs: MemFs) = TRASHED.none { it in fs.files }
+
+    @Test fun `a frame an older build deleted is taken into the history, and Undo brings it back`() {
+        val fs = MemFs(film(6))
+        oldDelete(fs, 2)                                // P3: a raw and a backup
+        val after = state(fs)
+        assertTrue(Reorder.TRASH + "/frame.jpg" in fs.files)
+        reopen(fs)
+        checkWhole("after the reopen", fs.files)
+        assertEquals("the film itself does not change", after, state(fs))
+        assertTrue("the trash is emptied: ${fs.files.keys.filter { it in TRASHED }}", trashEmpty(fs))
+        assertEquals(History.What(History.Kind.DELETE, listOf(3)), History.state(fs).undo)
+        moved(undo(fs))
+        checkWhole("after Undo", fs.files)
+        assertEquals(stated(film(6)), state(fs))
+        moved(redo(fs))
+        checkWhole("after Redo", fs.files)
+        assertEquals(after, state(fs))
+        // Taken in once: opening again finds nothing more to take in.
+        reopen(fs)
+        assertEquals(1, History.readHead(fs)!!.steps.size)
+        moved(undo(fs))
+        assertEquals(stated(film(6)), state(fs))
+        assertEquals(History.Walk.Nothing, undo(fs))
+    }
+
+    @Test fun `a frame from an older trash goes back at the end when its place is past the film, or not recorded`() {
+        for (index in listOf("9", null)) {
+            val fs = MemFs(film(6))
+            oldDelete(fs, 4)                            // P5
+            if (index == null) fs.files.remove("${Reorder.TRASH}/index") else fs.files["${Reorder.TRASH}/index"] = index
+            reopen(fs)
+            assertEquals(History.What(History.Kind.DELETE, listOf(6)), History.state(fs).undo)
+            moved(undo(fs))
+            checkWhole("index $index", fs.files)
+            assertEquals(listOf("P1", "P2", "P3", "P4", "P6", "P5"), pics(fs))
+            assertEquals("P5:${holdOf("P5")}", state(fs).last())
+        }
+    }
+
+    @Test fun `under a history already there, an older trash becomes the oldest step`() {
+        for (undone in 0..2) {
+            val fs = withHistory()                      // a delete, then a paste
+            repeat(undone) { moved(undo(fs)) }
+            val now = state(fs)
+            // What 0.27.0 left: a frame deleted before any of it.
+            fs.files["${Reorder.TRASH}/frame.jpg"] = "jpg:P9"
+            fs.files["${Reorder.TRASH}/frame.dng"] = "dng:P9"
+            fs.files["${Reorder.TRASH}/original.jpg"] = "orig:P9"
+            fs.files["${Reorder.TRASH}/index"] = "0"
+            fs.files["${Reorder.TRASH}/hold"] = "${holdOf("P9")}"
+            fs.files["${Reorder.TRASH}/meta"] = FrameData.encode(0, FrameMeta(label = "P9"))!!
+            reopen(fs)
+            checkWhole("$undone undone", fs.files)
+            assertEquals(now, state(fs))
+            assertTrue(trashEmpty(fs))
+            val head = History.readHead(fs)!!
+            assertEquals(3, head.steps.size)
+            assertEquals(3 - undone, head.pos)
+            // All the way back: the paste, the delete, and then the older trash.
+            repeat(3 - undone) { moved(undo(fs)); checkWhole("$undone undone, walking back", fs.files) }
+            assertEquals(listOf("P9") + (1..6).map { "P$it" }, pics(fs))
+            assertEquals(History.Walk.Nothing, undo(fs))
+            // And forward again, past where it stood, to the end.
+            repeat(3) { moved(redo(fs)); checkWhole("$undone undone, walking forward", fs.files) }
+            assertEquals(History.Walk.Nothing, redo(fs))
+            assertEquals(pics(withHistory()), pics(fs))
+        }
+    }
+
+    @Test fun `an older trash that cannot be taken in stays as it was`() {
+        val fs = MemFs(film(6))
+        oldDelete(fs, 2)
+        val trash = fs.files.filterKeys { it in TRASHED }
+        fs.failCopies = true
+        reopen(fs)
+        assertEquals("a copy refused: the trash stays", trash, fs.files.filterKeys { it in TRASHED })
+        assertTrue("and no step is left", fs.list(History.DIR).none { it.startsWith("s") })
+        fs.failCopies = false
+        fs.failWrites = History.HEAD
+        reopen(fs)
+        assertEquals("the head refused: the trash stays", trash, fs.files.filterKeys { it in TRASHED })
+        assertTrue("and no step is left", fs.list(History.DIR).none { it.startsWith("s") })
+        fs.failWrites = null
+        reopen(fs)
+        assertTrue(trashEmpty(fs))
+        moved(undo(fs))
+        assertEquals(stated(film(6)), state(fs))
+    }
+
+    @Test fun `taking in an older trash survives a kill at every step`() {
+        val start = { MemFs(film(6)).also { oldDelete(it, 2) } }
+        val line = listOf(stated(film(6)), start().let { state(it) })
+        killEverywhere("taking in the trash", start, { reopen(it) }, line to 1, line to 1)
+        // And whatever the kill, the trash ends up empty and the frame in one step only.
+        val clean = start()
+        val baseline = clean.steps
+        reopen(clean)
+        for (k in 0..(clean.steps - baseline)) {
+            val fs = start()
+            fs.killAt = fs.steps + k
+            try { reopen(fs) } catch (_: Killed) {}
+            fs.killAt = Int.MAX_VALUE
+            reopen(fs)
+            assertTrue("killed before step $k: trash left ${fs.files.keys.filter { it in TRASHED }}", trashEmpty(fs))
+            assertEquals("killed before step $k", 1, History.readHead(fs)!!.steps.size)
+            assertEquals("killed before step $k: step folders ${fs.list(History.DIR)}",
+                1, fs.list(History.DIR).count { it.startsWith("s") })
+            moved(undo(fs))
+            checkWhole("killed before step $k, undone", fs.files)
+            assertEquals(stated(film(6)), state(fs))
+        }
     }
 }

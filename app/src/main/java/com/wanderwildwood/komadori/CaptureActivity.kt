@@ -1156,7 +1156,7 @@ class CaptureActivity : Activity() {
     private fun runFileMutationTest() {
         val tag = "komadori.filetest"
         /** Measured, then pinned. Update deliberately when checks are added. */
-        val EXPECTED_CHECKS = 424
+        val EXPECTED_CHECKS = 440
         fun md5(f: File): String = runCatching {
             val d = java.security.MessageDigest.getInstance("MD5")
             f.inputStream().use { ins ->
@@ -2385,6 +2385,32 @@ class CaptureActivity : Activity() {
             check("history: where it waits, whole",
                 File(dir, History.DIR).walkTopDown().any { it.isFile && it.name.endsWith(".jpg") &&
                     !it.name.endsWith(".orig.jpg") && md5(it) == md5(last) })
+        })
+
+        // A film a 0.27.0 user deleted a frame in, then updated: that delete went to
+        // .trash/, and only the old "Undo delete" knew how to bring it back. Made here
+        // through the very path that build used, then the film is opened as after the
+        // update. Sixteen checks, made unconditionally.
+        steps.add("history: a frame an older build deleted to .trash comes back with Undo" to {
+            val dir = projectDir!!
+            val fs = sequenceFs(dir)
+            val s0 = frames().map { md5(it) }
+            FrameData.fit(frameMeta, holds.size)
+            val p = Reorder.prepareDelete(fs, 1, holds.toList(), frameMeta.toList())
+            val out = p?.let { Reorder.apply(fs, it.order, it.holds, it.meta, removedTo = Reorder.TRASH, commit = commitTiming) }
+            check("trash: the old delete put the frame in .trash", out == Reorder.Outcome.Done &&
+                File(dir, "${Reorder.TRASH}/frame.jpg").let { it.exists() && md5(it) == s0[1] }, "$out")
+            val s1 = frames().map { md5(it) }
+            switchTo(dir)
+            check("trash: opening the film takes it into the history, and empties the trash",
+                !File(dir, "${Reorder.TRASH}/frame.jpg").exists() && !File(dir, "${Reorder.TRASH}/index").exists())
+            check("trash: Undo would bring back frame 2",
+                historyState.undo == History.What(History.Kind.DELETE, listOf(2)), "${historyState.undo}")
+            undoEdit()
+            invariant("trash: the frame back where it was", s0)
+            check("trash: and Redo takes it out again", redoEdit() && frames().map { md5(it) } == s1)
+            undoEdit()
+            invariant("trash: and Undo brings it back once more", s0)
         })
 
         steps.add("finish" to {

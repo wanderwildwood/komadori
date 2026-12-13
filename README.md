@@ -144,7 +144,9 @@ files under the films folder and nothing else.
   with the film, so it is still there after the app is closed, and a line under the
   buttons says what the last Undo or Redo did. A deleted frame, or the take a reshoot
   replaced, waits in the history with its raw until the edit falls off the end. The
-  camera's **Undo shot** is the same Undo, when the last edit was a shot. (Exposure
+  camera's **Undo shot** is the same Undo, when the last edit was a shot. A frame
+  deleted before the history existed (left in `.trash/` by 0.27.0) is taken into it
+  the first time the film is opened, so Undo still brings it back. (Exposure
   match has its own Restore, and is not in the history.)
 - Delete also offers **Undo** on screen for a few seconds; move, reshoot in place,
   insert mid-film

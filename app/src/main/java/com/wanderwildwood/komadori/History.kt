@@ -448,7 +448,7 @@ object History {
     }
 
     /** What [sync] found when a film was opened. */
-    enum class Sync { NOTHING, RECORDED, RESET, HELD }
+    enum class Sync { NOTHING, RECORDED, RESET, HELD, ADOPTED }
 
     /**
      * Bring the history into line with the film as it was opened, after Reorder's
@@ -468,7 +468,100 @@ object History {
             else -> { fs.writeAtomic(HEAD, encodeHead(Head(emptyList(), 0, n))); Sync.RESET }
         }
         collect(fs)
+        if (adoptTrash(fs, holds, meta)) return Sync.ADOPTED
         return result
+    }
+
+    // ------------------------------------------------- an older build's trash
+
+    /** The names an older build's single delete left in .trash/; see [Reorder.prepareDelete]. */
+    private const val TRASH_FRAME = "${Reorder.TRASH}/frame.jpg"
+    private val TRASH_FILES = listOf("hold", "meta", "index", "frame.dng", "original.jpg")
+        .map { "${Reorder.TRASH}/$it" } + TRASH_FRAME
+
+    /** Marks a step made from an older build's trash, so the trash is never taken in twice. */
+    private fun fromTrash(id: Int) = "${stepDir(id)}/from-trash"
+
+    /**
+     * Take a frame an older build deleted into the history, so Undo still brings it
+     * back. Before the history, a delete went to .trash/ (the frame, its raw and
+     * exposure backup, its position, hold and per-frame data), and "Undo delete" put
+     * it back where it had been, or at the end of a film grown shorter since
+     * ([Projects.undoSlot]). It becomes a done step, a delete of that frame at that
+     * place: its picture, raw and backup are COPIED into the step's park, the head
+     * that names it is written, and only then is the trash emptied, the picture last.
+     *
+     * The OLDEST step, not the newest: that delete was made before anything this
+     * history holds, and the steps after it describe films without that frame. Put on
+     * top, undoing it would leave every older step describing the wrong film. At the
+     * bottom it describes the film the oldest step started from, which is the current
+     * film when there is no history yet -- the usual case, the first open after the
+     * update. What could be redone stays as it was.
+     *
+     * Killed before the head, the step is a folder no head names ([collect] clears
+     * it) and the trash still holds the frame, so the next open does it again. Killed
+     * after, the head names a step marked [fromTrash] and the next open only empties
+     * the trash. A copy that fails (a full card) leaves the trash as it was.
+     *
+     * A history already [DEPTH] steps deep, or whose oldest step cannot be read, is
+     * left alone, and so is the trash: the frame stays on disk rather than going into
+     * a step that would fall straight off the end.
+     *
+     * @return true when a frame was taken in
+     */
+    fun adoptTrash(fs: Reorder.Fs, holds: List<Int>, meta: List<FrameMeta>): Boolean {
+        if (busy(fs) || !fs.exists(TRASH_FRAME)) return false
+        val text = fs.read(HEAD)
+        if (text != null && decodeHead(text) == null) return false
+        val head = text?.let { decodeHead(it) }
+        if (head != null && head.steps.any { fs.exists(fromTrash(it)) }) {
+            clearTrash(fs)
+            return false
+        }
+        val n = Reorder.frames(fs).size
+        // The film the step leaves: the one the oldest step starts from, or this one.
+        val under = head?.takeIf { it.n == n && it.steps.isNotEmpty() }
+        if (under != null && under.steps.size >= DEPTH) return false
+        val oldest = under?.let { readStep(fs, it.steps[0]) ?: return false }
+        val n0 = oldest?.before ?: n
+        val ah = oldest?.beforeHolds ?: fitHolds(holds, n)
+        val am = oldest?.beforeMeta ?: fitMeta(meta, n)
+        val slot = fs.read("${Reorder.TRASH}/index")?.trim()?.toIntOrNull()
+            ?.let { Projects.undoSlot(it, n0) } ?: n0
+        val hold = fs.read("${Reorder.TRASH}/hold")?.trim()?.toIntOrNull()?.coerceAtLeast(1) ?: 1
+        val m = fs.read("${Reorder.TRASH}/meta")?.let { FrameData.decode(it)?.second } ?: FrameMeta.NONE
+        val bh = ah.toMutableList().also { it.add(slot, hold) }
+        val bm = am.toMutableList().also { it.add(slot, m) }
+        val step = Step(What(Kind.DELETE, listOf(slot + 1)), n0 + 1,
+            Clip.orderAfterDelete(n0 + 1, slot, slot), bh, bm, ah, am)
+        val id = nextId(fs, head)
+        val park = outSide(id)
+        val copies = listOf(
+            TRASH_FRAME to Reorder.parked(park, 1, "jpg"),
+            "${Reorder.TRASH}/frame.dng" to Reorder.parked(park, 1, "dng"),
+            "${Reorder.TRASH}/original.jpg" to Reorder.parkedOriginal(park, 1),
+        )
+        val written = fs.writeAtomic(stepFile(id), encodeStep(step)) &&
+            fs.writeAtomic(fromTrash(id), "") &&
+            copies.all { (from, to) -> !fs.exists(from) || fs.copy(from, to) }
+        if (!written) {
+            deleteTree(fs, stepDir(id))
+            return false
+        }
+        val next = if (under == null) Head(listOf(id), 1, n)
+            else Head(listOf(id) + under.steps, under.pos + 1, n)
+        if (!fs.writeAtomic(HEAD, encodeHead(next))) {
+            deleteTree(fs, stepDir(id))
+            return false
+        }
+        clearTrash(fs)
+        collect(fs)
+        return true
+    }
+
+    /** The picture last: while it is there, the trash is still a frame to be taken in. */
+    private fun clearTrash(fs: Reorder.Fs) {
+        for (f in TRASH_FILES) if (fs.exists(f)) fs.delete(f)
     }
 
     /**
