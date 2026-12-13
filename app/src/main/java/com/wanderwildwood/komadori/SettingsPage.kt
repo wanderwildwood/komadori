@@ -5,6 +5,7 @@ import android.os.Build
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -39,7 +40,27 @@ class SettingRowsBlock(
     private val density = act.resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).toInt()
 
-    val view = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+    private val column = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+
+    /** The rows, centred and no wider than [MAX_ROW_DP]. */
+    val view: View = CappedWidth(act, dp(MAX_ROW_DP)).apply {
+        addView(column, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_HORIZONTAL))
+    }
+
+    /** Holds its one child to [capPx] wide, in the middle, however wide it is itself. */
+    private class CappedWidth(ctx: android.content.Context, private val capPx: Int) : FrameLayout(ctx) {
+        override fun onMeasure(w: Int, h: Int) {
+            val room = MeasureSpec.getSize(w) - paddingLeft - paddingRight
+            val want = if (MeasureSpec.getMode(w) != MeasureSpec.UNSPECIFIED && room > capPx) capPx else -1
+            getChildAt(0)?.layoutParams?.let { if (it.width != want) it.width = want }
+            super.onMeasure(w, h)
+        }
+    }
+
+    companion object {
+        /** The widest a row of name and value is drawn. */
+        const val MAX_ROW_DP = 420
+    }
 
     private class Bound(
         val id: SettingId, val row: View, val label: TextView,
@@ -60,12 +81,12 @@ class SettingRowsBlock(
                 isAllCaps = false
             }
             sectionViews[section] = head
-            view.addView(head, LinearLayout.LayoutParams(-1, -2))
+            column.addView(head, LinearLayout.LayoutParams(-1, -2))
             for (id in ids) {
                 if (skip(id)) continue
                 val c = custom(id)
-                if (c != null) { customs[id] = c; view.addView(c, LinearLayout.LayoutParams(-1, -2)); continue }
-                view.addView(buildRow(id), LinearLayout.LayoutParams(-1, -2))
+                if (c != null) { customs[id] = c; column.addView(c, LinearLayout.LayoutParams(-1, -2)); continue }
+                column.addView(buildRow(id), LinearLayout.LayoutParams(-1, -2))
             }
         }
     }
@@ -100,7 +121,7 @@ class SettingRowsBlock(
             gravity = Gravity.END
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
-            maxWidth = (act.resources.displayMetrics.widthPixels * 0.5f).toInt()
+            maxWidth = (minOf(act.resources.displayMetrics.widthPixels, dp(MAX_ROW_DP)) * 0.5f).toInt()
         }
         row.addView(value, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(12) })
         var chevron: TextView? = null
