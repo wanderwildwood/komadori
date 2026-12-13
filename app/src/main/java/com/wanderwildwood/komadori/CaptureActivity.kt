@@ -54,6 +54,8 @@ class CaptureActivity : Activity() {
         const val REQ_IMPORT = 41
         /** Undo and Redo start here from the left, clear of Close (12 + 44 + 8). */
         const val HISTORY_LEFT_DP = 64
+        /** The running interval's bar, down from the top: under the countdown and the lens row. */
+        const val INTERVAL_BAR_TOP_DP = 92
     }
 
 
@@ -375,6 +377,18 @@ class CaptureActivity : Activity() {
 
     /** Slots an interval run could not fill. Reported, never swallowed. */
     private var intervalMisses = 0
+
+    /** The film's count when the run started, so the bar can say how many it has taken. */
+    private var intervalStartCount = 0
+
+    /**
+     * While an interval runs: what it is doing and a Stop, over the picture whether the
+     * controls are shown or hidden. The run used to be announced once, on a line the
+     * next message replaced, and nothing on screen said how to end it.
+     */
+    private lateinit var intervalBar: LinearLayout
+    private lateinit var intervalText: TextView
+    private lateinit var intervalStop: TextView
 
     private var intervalStoppedByPause = false
 
@@ -2586,7 +2600,8 @@ class CaptureActivity : Activity() {
             "status" to status, "Review" to bar.thumbTarget, "shutter" to bar.shutterTarget,
             "Settings" to bar.settingsTarget, "Compare" to compareButton, "Play" to aids.playChip,
             "Undo shot" to bar.undoTarget,
-            "Controls" to bar.toggle, "count" to bar.countTarget, "manual sliders" to manualPanel)
+            "Controls" to bar.toggle, "count" to bar.countTarget, "manual sliders" to manualPanel,
+            "interval" to intervalBar)
 
         // The camera hole: every control on the viewfinder inside the part of the
         // screen the hole leaves. Trivially true on a phone without one, so the count
@@ -2615,6 +2630,7 @@ class CaptureActivity : Activity() {
             // battery or card running out. Nothing else.
             val allowed = setOf("shutter", "Controls", "count") +
                 (if (status.text.contains('\u26A0') || intervalRunning) setOf("status") else emptySet()) +
+                (if (intervalRunning) setOf("interval") else emptySet()) +
                 (if (headroomLow) setOf("battery line") else emptySet())
             val extra = cameraControls().filter { (n, v) -> v.isShown && n !in allowed }.map { it.first }
             check("controls: hidden shows nothing but the picture, the shutter, Controls and the count",
@@ -2758,6 +2774,7 @@ class CaptureActivity : Activity() {
             intervalMs = 0
             setInterval(2000L)
             check("interval: armed", intervalMs > 0, "${intervalMs}")
+            startIntervalRun(shootFirst = false)
             openReview()
         })
         steps.add("check Review told the truth about the interval" to {
@@ -4281,6 +4298,37 @@ class CaptureActivity : Activity() {
         }
         root.addView(countdown, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
 
+        intervalText = TextView(this).apply {
+            textSize = 14f
+            setTextColor(Earth.TEXT)
+            maxLines = 2
+            setPadding(dp(12), 0, dp(12), 0)
+        }
+        intervalStop = TextView(this).apply {
+            text = getString(R.string.interval_stop)
+            textSize = 15f
+            gravity = Gravity.CENTER
+            typeface = EarthViews.face(this@CaptureActivity, 500)
+            dress()
+            setPadding(dp(18), 0, dp(18), 0)
+            setOnClickListener { stopIntervalRun() }
+        }
+        intervalBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = EarthViews.surface(this@CaptureActivity, radiusDp = 10f)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            // Taps beside Stop are not taps on the picture (focus) underneath.
+            isClickable = true
+            visibility = View.GONE
+            addView(intervalText, LinearLayout.LayoutParams(-2, -2))
+            addView(intervalStop, LinearLayout.LayoutParams(-2, dp(48)))
+        }
+        // Under the countdown and the lens row; placed in applyBarInsets.
+        root.addView(intervalBar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(INTERVAL_BAR_TOP_DP)
+        })
+
         // Confirmation the shutter fired, for when the animator is across the room.
         flash = View(this).apply {
             setBackgroundColor(Color.WHITE)
@@ -5301,6 +5349,14 @@ class CaptureActivity : Activity() {
         }
         (countdown.layoutParams as FrameLayout.LayoutParams).let {
             if (it.topMargin != c.top) { it.topMargin = c.top; countdown.layoutParams = it }
+        }
+        (intervalBar.layoutParams as FrameLayout.LayoutParams).let {
+            // Centred over the picture, not the screen: clear of the hole and the bar.
+            val r = if (land) barW else c.right
+            if (it.topMargin != dp(INTERVAL_BAR_TOP_DP) + c.top || it.leftMargin != c.left || it.rightMargin != r) {
+                it.topMargin = dp(INTERVAL_BAR_TOP_DP) + c.top; it.leftMargin = c.left; it.rightMargin = r
+                intervalBar.layoutParams = it
+            }
         }
         val ob = onionBox.layoutParams as FrameLayout.LayoutParams
         ob.leftMargin = c.left
@@ -10785,7 +10841,8 @@ class CaptureActivity : Activity() {
             }
             body.addView(chipRow("Take a frame every", chips))
             body.addView(TextView(this@CaptureActivity).apply {
-                text = "Measured on this phone: a full-resolution frame takes about " +
+                text = getString(R.string.interval_how) + "\n\n" +
+                    "Measured on this phone: a full-resolution frame takes about " +
                     "0.29s, so roughly 3.4 a second is the ceiling. A slot the camera " +
                     "cannot fill is counted and reported, not quietly skipped."
                 textSize = 11f
@@ -10801,26 +10858,61 @@ class CaptureActivity : Activity() {
             .setNegativeButton("Close", null))
     }
 
-    /** Arm or disarm the unattended run. Zero is off. */
+    /**
+     * Arm or disarm the unattended run. Zero is off.
+     *
+     * Choosing a rate only arms it; the shutter starts it. It used to start the moment it
+     * was chosen, so frames were being taken behind the Settings page, and the person
+     * who chose it then pressed the shutter believing that was what began it.
+     */
     private fun setInterval(ms: Long) {
+        if (intervalRunning) stopInterval()
+        intervalMs = ms
+        say(if (intervalMs > 0) getString(R.string.interval_armed, intervalLabel(intervalMs))
+            else getString(R.string.interval_off))
+    }
+
+    /**
+     * Start the armed run: the shutter's press when an interval is set. [shootFirst]
+     * takes the first frame now, as a press always has; the harness starts one without.
+     */
+    private fun startIntervalRun(shootFirst: Boolean = true) {
+        if (intervalMs <= 0L || intervalRunning) return
+        if (blockedByWork("shoot")) return
         // Same one countdown view. The interval is about to own it.
         cancelSelfTimer(null)
-        intervalMs = ms
+        intervalRunning = true
+        intervalMisses = 0
+        intervalStartCount = frameCount
+        if (shootFirst && !shoot()) intervalMisses++
+        intervalNextAt = SystemClock.uptimeMillis() + intervalMs
+        ui.postAtTime(intervalTick, intervalNextAt)
+        ui.post(countdownTick)
+        forecastBattStart = battNow()
+        forecastStartedAt = SystemClock.uptimeMillis()
+        forecastSpokeAt = null
+        ui.post(forecastTick)
+        paintIntervalBar()
+        say(getString(R.string.interval_started, intervalLabel(intervalMs)))
+    }
+
+    /** Stop pressed (the bar's, or the shutter while a run is going): end it and say what it took. */
+    private fun stopIntervalRun() {
+        if (!intervalRunning) return
+        val taken = (frameCount - intervalStartCount).coerceAtLeast(0)
         stopInterval()
-        if (intervalMs > 0) {
-            intervalRunning = true
-            intervalMisses = 0
-            intervalNextAt = SystemClock.uptimeMillis() + intervalMs
-            ui.postAtTime(intervalTick, intervalNextAt)
-            ui.post(countdownTick)
-            forecastBattStart = battNow()
-            forecastStartedAt = SystemClock.uptimeMillis()
-            forecastSpokeAt = null
-            ui.post(forecastTick)
-            status.text = "Interval: every ${intervalLabel(intervalMs)} — Stop to end"
-        } else {
-            status.text = "Interval off"
-        }
+        intervalMs = 0
+        say(resources.getQuantityString(R.plurals.interval_stopped, taken, taken))
+    }
+
+    /** The bar over the picture: shown exactly while a run is going, with how far it has got. */
+    private fun paintIntervalBar() {
+        if (!::intervalBar.isInitialized) return
+        if (!intervalRunning) { intervalBar.visibility = View.GONE; return }
+        val taken = (frameCount - intervalStartCount).coerceAtLeast(0)
+        intervalText.text = getString(R.string.interval_running, intervalLabel(intervalMs)) + "\n" +
+            resources.getQuantityString(R.plurals.interval_taken, taken, taken)
+        intervalBar.visibility = View.VISIBLE
     }
 
     /** How long a due frame will wait for the previous one to finish landing. */
@@ -10870,9 +10962,10 @@ class CaptureActivity : Activity() {
     private val countdownTick = object : Runnable {
         override fun run() {
             if (!intervalRunning) { countdown.visibility = View.GONE; return }
+            paintIntervalBar()
             // Under a second the number would sit on 1 and blink to 0, which tells
             // the animator less than showing nothing does.
-            if (intervalMs < 1000L) { countdown.visibility = View.GONE; return }
+            if (intervalMs < 1000L) { countdown.visibility = View.GONE; ui.postDelayed(this, 500L); return }
             val left = (intervalNextAt - SystemClock.uptimeMillis() + 999L) / 1000L
             countdown.text = left.coerceAtLeast(0L).toString()
             countdown.visibility = View.VISIBLE
@@ -10916,7 +11009,8 @@ class CaptureActivity : Activity() {
         intervalRunning = false
         ui.removeCallbacks(intervalTick)
         ui.removeCallbacks(countdownTick)
-        countdown.visibility = View.GONE
+        if (::countdown.isInitialized) countdown.visibility = View.GONE
+        paintIntervalBar()
         paintNotice()
     }
 
@@ -11346,6 +11440,10 @@ class CaptureActivity : Activity() {
         // is watching a move, not aiming, and a frame taken the instant they reach for
         // the shutter to stop the clip would be the wrong one. Press again to shoot.
         if (aids.isPlaying) { aids.stopPlay(); return }
+        // An interval: the press that starts it, and the press that stops it. Pressing
+        // during a run used to add a stray frame and leave the run going.
+        if (intervalRunning) { stopIntervalRun(); return }
+        if (intervalMs > 0L) { startIntervalRun(); return }
         if (selfTimerAt != 0L) { cancelSelfTimer(getString(R.string.timer_canceled)); return }
         if (selfTimerSeconds <= 0) { shoot(); return }
         // A remote can send a shutter before the views are built -- the key handler
@@ -11357,7 +11455,6 @@ class CaptureActivity : Activity() {
         // runnables writing the same number would show whichever wrote last, so the
         // display would name neither wait -- and an unattended run is not a shot the
         // animator needs to step out of anyway.
-        if (intervalRunning) { shoot(); return }
         // Refused here as well as inside shoot(). Counting down to a shutter that
         // will then be turned down reads exactly like a timer that silently does
         // nothing -- and by the time it happens the animator has left the shot.

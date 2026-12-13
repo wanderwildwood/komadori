@@ -111,6 +111,20 @@
     <string name="empty_title">New film · 0 frames</string>
     <string name="empty_1">1. Set the scene and tap the shutter.</string>
     <string name="empty_2">2. Move the puppet a little. Tap again. The ghost of the last frame shows through.</string>
+    <string name="interval_stop">Stop</string>
+    <string name="interval_how">The shutter starts it. Stop, or the shutter again, ends it.</string>
+    <string name="interval_off">Interval off</string>
+    <string name="interval_armed">Interval set: every %1$s. Press the shutter to start.</string>
+    <string name="interval_started">Interval started: a frame every %1$s. Stop, or the shutter, ends it.</string>
+    <string name="interval_running">Interval · every %1$s</string>
+    <plurals name="interval_taken">
+        <item quantity="one">%1$d frame taken</item>
+        <item quantity="other">%1$d frames taken</item>
+    </plurals>
+    <plurals name="interval_stopped">
+        <item quantity="one">Interval stopped · %1$d frame taken</item>
+        <item quantity="other">Interval stopped · %1$d frames taken</item>
+    </plurals>
     <string name="in_bar_more_below">More below ↓ scroll</string>
     <string name="empty_3">3. Tap Review to play it back, edit and export.</string>
     <string name="empty_3_hidden">3. Tap Controls, then Review, to play it back, edit and export.</string>
