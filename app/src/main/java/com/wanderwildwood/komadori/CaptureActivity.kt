@@ -2655,23 +2655,24 @@ class CaptureActivity : Activity() {
                 else "$failures CHECK(S) FAILED (of $made)")
         })
 
-        fun pump() {
-            if (selfTestCancelled) return
-            val next = steps.removeFirstOrNull() ?: return
-            // Wait for any background write to finish before the next step, the same
-            // way the UI refuses while busy -- except for the contention step, whose
-            // whole point is to arrive while the write is still running.
-            val racing = next.first.startsWith("start a match")
-            if (!racing && (busy || controller.isCapturing || landing.get() > 0)) {
-                ui.postDelayed({ steps.addFirst(next); pump() }, 400); return
-            }
-            android.util.Log.i(tag, "-- ${next.first}")
-            runCatching { next.second() }
-                .onFailure { failures++; android.util.Log.e(tag, "FAIL  ${next.first} threw ${it}") }
-            ui.postDelayed({ pump() }, 2500)
-        }
-        pump()
+        // Each step waits for any background write to finish first, the same way the UI
+        // refuses while busy -- except the contention step, whose whole point is to
+        // arrive while the write is still running. No wait is without end (HarnessPump).
+        HarnessPump(tag, steps, gapMs = 2500, pollMs = 400,
+            cancelled = { selfTestCancelled },
+            blockers = ::harnessBlockers,
+            races = { it.startsWith("start a match") },
+            failed = { failures++ },
+            tally = { made to failures },
+        ).start()
     }
+
+    /** What holds a harness step up now, by name: a write, a frame being taken, frames landing. */
+    private fun harnessBlockers(): List<String> = listOfNotNull(
+        "a background write (busy)".takeIf { busy },
+        "a frame being taken (isCapturing)".takeIf { controller.isCapturing },
+        landing.get().takeIf { it > 0 }?.let { "$it frame(s) landing" },
+    )
 
     /** Carried between the interrupted-renumber harness steps. */
     private var renumberHashes: List<String> = emptyList()
@@ -4804,16 +4805,12 @@ class CaptureActivity : Activity() {
                 else "$failures CHECK(S) FAILED (of $made)")
         })
 
-        fun pump() {
-            if (selfTestCancelled) return
-            val next = steps.removeFirstOrNull() ?: return
-            if (busy || controller.isCapturing || landing.get() > 0) { ui.postDelayed({ steps.addFirst(next); pump() }, 300); return }
-            android.util.Log.i(tag, "-- ${next.first}")
-            runCatching { next.second() }
-                .onFailure { failures++; android.util.Log.e(tag, "FAIL  ${next.first} threw $it") }
-            ui.postDelayed({ pump() }, 1600)
-        }
-        pump()
+        HarnessPump(tag, steps, gapMs = 1600, pollMs = 300,
+            cancelled = { selfTestCancelled },
+            blockers = ::harnessBlockers,
+            failed = { failures++ },
+            tally = { made to failures },
+        ).start()
     }
 
     /** A short tick, for confirmations the animator will feel rather than watch. */
