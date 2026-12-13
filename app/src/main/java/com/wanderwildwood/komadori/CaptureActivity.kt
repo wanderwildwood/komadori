@@ -2372,7 +2372,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 192
+        val EXPECTED_CHECKS = 208
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -2831,6 +2831,107 @@ class CaptureActivity : Activity() {
         steps.add("open the Export page from the transport line" to {
             openReview()
             reviewUi.button(ReviewAction.EXPORT)?.performClick()
+        })
+        steps.add("check the Export page's Make and fade choices" to {
+            val page = exportPage
+            val holdsNow = frames().indices.map { holdAt(it) }
+            check("export choices: a new film is a movie, and the button says so",
+                page?.currentOptions?.make == Make.MOVIE &&
+                    page.saveLabel == getString(R.string.export_save_movie), "${page?.saveLabel}")
+            page?.choose(Make.GIF)
+            check("export choices: GIF changes the button's label",
+                page?.saveLabel == getString(R.string.export_save_gif), "${page?.saveLabel}")
+            check("export choices: and the line under it says how wide it is",
+                page?.makeAboutText?.contains("${Gif.WIDTH}") == true, "${page?.makeAboutText}")
+            page?.chooseFadeIn(FadeTo.BLACK)
+            page?.chooseFadeOut(FadeTo.WHITE)
+            page?.chooseLength(FadeLength.ONE)
+            val expected = String.format(Locale.US, "%.2f",
+                Fades.durationUs(holdsNow, ExportOptions(Make.GIF, FadeTo.BLACK, FadeTo.WHITE, FadeLength.ONE), baseFps) / 1e6)
+            check("export choices: the page says how long the film runs with its fades",
+                page?.fadedText?.contains(expected) == true, "${page?.fadedText} vs $expected")
+            val timing = timingFile()?.readText() ?: ""
+            check("export choices: they are kept with the film",
+                exportOptions.make == Make.GIF && timing.contains("make=gif") &&
+                    timing.contains("fadein=black") && timing.contains("fadeout=white"), timing.take(120))
+            page?.write?.performClick()
+            val cmd = projectDir?.let { File(it, "export-command.txt") }?.takeIf { it.isFile }?.readText() ?: ""
+            check("export choices: the recipe holds the ends and fades over them",
+                cmd.contains("tpad=start_mode=clone") && cmd.contains("fade=t=in") && cmd.contains("fade=t=out"),
+                cmd.takeLast(160))
+            page?.chooseFadeIn(FadeTo.NONE)
+            check("export choices: a recipe written before a change is stale",
+                page?.recipeReady == false)
+            page?.chooseFadeOut(FadeTo.NONE)
+            page?.choose(Make.MOVIE)
+            check("export choices: with the fades off the line goes away", page?.fadedText == "",
+                "${page?.fadedText}")
+            check("export choices: and the button says Save movie again",
+                page?.saveLabel == getString(R.string.export_save_movie), "${page?.saveLabel}")
+        })
+        // A tiny GIF and a faded movie made for real, on a worker thread (the harness waits for busy).
+        var gifResult: Mp4Encoder.Result? = null
+        var gifFrames = 0
+        var gifFile: File? = null
+        var movieResult: Mp4Encoder.Result? = null
+        var movieFile: File? = null
+        val faded = ExportOptions(Make.GIF, FadeTo.BLACK, FadeTo.WHITE, FadeLength.HALF)
+        val filmBeats = intArrayOf(1, 2, 1)
+        steps.add("make a tiny GIF and a faded movie" to {
+            val fs = frames().take(3)
+            val size = Mp4Plan.Dims(320, 240)
+            val fpsNow = baseFps
+            val holdsNow = filmBeats.toList()
+            gifFile = File(cacheDir, "selftest.gif")
+            movieFile = File(cacheDir, "selftest.mp4")
+            busy = true
+            Thread {
+                val g = GifEncoder(GifEncoder.Job(fs, holdsNow, fpsNow, size, gifFile!!, options = faded))
+                gifResult = runCatching { g.run() }.getOrElse { Mp4Encoder.Result.Failed("$it") }
+                gifFrames = g.framesWritten
+                movieResult = runCatching {
+                    Mp4Encoder(Mp4Encoder.Job(fs, holdsNow, fpsNow, size, movieFile!!, options = faded)).run()
+                }.getOrElse { Mp4Encoder.Result.Failed("$it") }
+                runOnUiThread { busy = false }
+            }.start()
+        })
+        steps.add("check the GIF decodes and the movie is as long as its fades make it" to {
+            val g = gifResult
+            check("gif: the encoder says it is done", g is Mp4Encoder.Result.Done, "$g")
+            // Six fade pictures each way at 12 fps half a second, and three pictures between.
+            check("gif: it holds the fades and the film's pictures, once each",
+                gifFrames in 13..15, "$gifFrames")
+            val decoded = runCatching {
+                android.graphics.ImageDecoder.decodeDrawable(
+                    android.graphics.ImageDecoder.createSource(gifFile!!))
+            }
+            val anim = decoded.getOrNull() as? android.graphics.drawable.AnimatedImageDrawable
+            check("gif: Android's own decoder reads it as an animation", anim != null, "$decoded")
+            check("gif: at the size asked for, never above 480 wide",
+                anim?.intrinsicWidth == 320 && anim.intrinsicHeight == 240,
+                "${anim?.intrinsicWidth}x${anim?.intrinsicHeight}")
+            check("gif: and it loops forever",
+                anim?.repeatCount == android.graphics.drawable.AnimatedImageDrawable.REPEAT_INFINITE,
+                "${anim?.repeatCount}")
+            val gb = (g as? Mp4Encoder.Result.Done)?.bytes ?: 0L
+            // For fixing Gif.BYTES_PER_PIXEL against what this camera's frames really come to.
+            android.util.Log.i("komadori.uitest",
+                "gif: $gb bytes for $gifFrames pictures at 320x240 = " +
+                    "${"%.3f".format(gb.toDouble() / maxOf(1, gifFrames) / (320 * 240))} bytes a pixel " +
+                    "(estimate uses ${Gif.BYTES_PER_PIXEL})")
+            check("movie: the encoder says it is done", movieResult is Mp4Encoder.Result.Done, "$movieResult")
+            val ms = runCatching {
+                android.media.MediaMetadataRetriever().let { r ->
+                    try {
+                        r.setDataSource(movieFile!!.path)
+                        r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong()
+                    } finally { r.release() }
+                }
+            }.getOrNull() ?: -1L
+            val wantMs = Fades.durationUs(filmBeats.toList(), faded, baseFps) / 1000
+            check("movie: it runs as long as the film and both fades",
+                Math.abs(ms - wantMs) <= 150, "$ms ms vs $wantMs ms")
+            gifFile?.delete(); movieFile?.delete()
         })
         steps.add("check the Export page describes the film and writes the recipe" to {
             val page = exportPage
