@@ -1,0 +1,8 @@
+{
+  "uniqueId": "zen-kaku-gothic-new-font",
+  "name": "Zen Kaku Gothic New typeface",
+  "description": "The typeface the app's own screens are set in (Regular, Medium and Bold, subset to Latin).",
+  "developers": [{ "name": "The Zen Kaku Gothic Project Authors" }],
+  "website": "https://github.com/googlefonts/zen-kakugothic",
+  "licenses": ["OFL-1.1"]
+}

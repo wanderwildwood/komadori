@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Zen Kaku Gothic New (SIL Open Font License 1.1), subset to Latin, Latin-1, punctuation and
+     arrows. A glyph it lacks (a warning sign, a cross) is drawn by the system's own fallback. -->
+<font-family xmlns:android="http://schemas.android.com/apk/res/android">
+    <font android:fontStyle="normal" android:fontWeight="400" android:font="@font/zen_kaku_gothic_new_regular" />
+    <font android:fontStyle="normal" android:fontWeight="500" android:font="@font/zen_kaku_gothic_new_medium" />
+    <font android:fontStyle="normal" android:fontWeight="700" android:font="@font/zen_kaku_gothic_new_bold" />
+</font-family>

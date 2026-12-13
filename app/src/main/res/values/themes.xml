@@ -1,22 +1,38 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- No action bar and a black ground: the preview is the workspace, and pale
-         letterbox bars beside a frame skew how you read its exposure. -->
+    <!-- No action bar and the Earth ground: the preview is the workspace, and a dark,
+         quiet ground beside a frame skews how you read its exposure least.
+
+         The typeface is set here, once, for every view the app builds: Zen Kaku Gothic New
+         (res/font). A view built in code reads android:fontFamily from the theme when it has
+         none of its own, and the button and dialog styles below repeat it because their
+         platform text appearances name a font of their own. -->
     <style name="Theme.Komadori" parent="@android:style/Theme.Material.NoActionBar.Fullscreen">
-        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:windowBackground">@color/earth_ground</item>
+        <item name="android:colorBackground">@color/earth_ground</item>
+        <item name="android:fontFamily">@font/zen_kaku_gothic_new</item>
+        <item name="android:textColorPrimary">@color/earth_text</item>
+        <item name="android:textColorSecondary">@color/earth_quiet</item>
+        <item name="android:textColorHint">@color/earth_quiet</item>
+        <item name="android:colorAccent">@color/earth_moss</item>
+        <item name="android:colorControlActivated">@color/earth_moss</item>
+        <item name="android:colorControlNormal">@color/earth_quiet</item>
+        <item name="android:colorControlHighlight">@color/earth_edge</item>
+        <item name="android:buttonStyle">@style/Widget.Komadori.Button</item>
+        <item name="android:alertDialogTheme">@style/Theme.Komadori.Dialog</item>
 
         <!--
           No splash screen.
 
           Android 12 shows one whether or not an app asks, and the only lever is what it
-          draws, so it draws nothing: a transparent icon on black, the same ground the
+          draws, so it draws nothing: a transparent icon on the ground, the same ground the
           viewfinder opens onto. A logo flashing up ahead of the camera is only a delay
           between reaching for a shot and taking it.
 
           These live in the base theme rather than under values-v31 because minSdk is
           already 31.
         -->
-        <item name="android:windowSplashScreenBackground">@android:color/black</item>
+        <item name="android:windowSplashScreenBackground">@color/earth_ground</item>
         <item name="android:windowSplashScreenAnimatedIcon">@drawable/splash_nothing</item>
         <item name="android:windowSplashScreenAnimationDuration">0</item>
 
@@ -28,5 +44,49 @@
 
     <style name="Widget.Komadori.EditText" parent="@android:style/Widget.Material.EditText">
         <item name="android:cursorVisible">false</item>
+        <item name="android:textColor">@color/earth_text</item>
+        <item name="android:fontFamily">@font/zen_kaku_gothic_new</item>
+    </style>
+
+    <!-- Every Button the app builds: a surface with a 1 dp edge, words in the app's face,
+         sentence case, and no raised shadow. -->
+    <style name="Widget.Komadori.Button" parent="@android:style/Widget.Material.Button">
+        <item name="android:background">@drawable/earth_button</item>
+        <item name="android:textColor">@color/earth_button_text</item>
+        <item name="android:fontFamily">@font/zen_kaku_gothic_new</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:stateListAnimator">@null</item>
+        <item name="android:elevation">0dp</item>
+        <item name="android:minHeight">44dp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:paddingStart">12dp</item>
+        <item name="android:paddingEnd">12dp</item>
+    </style>
+
+    <!-- Dialogs and their lists: a surface with an edge on the ground, words off-white,
+         buttons in plain words, anything chosen in moss. -->
+    <style name="Theme.Komadori.Dialog" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:windowBackground">@drawable/earth_dialog</item>
+        <item name="android:windowElevation">0dp</item>
+        <item name="android:colorBackground">@color/earth_surface</item>
+        <item name="android:fontFamily">@font/zen_kaku_gothic_new</item>
+        <item name="android:textColorPrimary">@color/earth_text</item>
+        <item name="android:textColorSecondary">@color/earth_quiet</item>
+        <item name="android:textColorHint">@color/earth_quiet</item>
+        <item name="android:textColorAlertDialogListItem">@color/earth_text</item>
+        <item name="android:colorAccent">@color/earth_moss</item>
+        <item name="android:colorControlActivated">@color/earth_moss</item>
+        <item name="android:colorControlNormal">@color/earth_quiet</item>
+        <item name="android:colorControlHighlight">@color/earth_edge</item>
+        <item name="android:buttonBarButtonStyle">@style/Widget.Komadori.DialogButton</item>
+        <item name="android:buttonStyle">@style/Widget.Komadori.Button</item>
+        <item name="android:editTextStyle">@style/Widget.Komadori.EditText</item>
+    </style>
+
+    <style name="Widget.Komadori.DialogButton" parent="@android:style/Widget.Material.Button.Borderless.Colored">
+        <item name="android:textColor">@color/earth_button_text</item>
+        <item name="android:fontFamily">@font/zen_kaku_gothic_new</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:stateListAnimator">@null</item>
     </style>
 </resources>

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Earth palette, the same numbers as Earth.kt (EarthTest holds the two together). -->
+<resources>
+    <color name="earth_ground">#FF23211E</color>
+    <color name="earth_surface">#FF2E2B27</color>
+    <color name="earth_edge">#FF4A453E</color>
+    <color name="earth_text">#FFECE6DA</color>
+    <color name="earth_quiet">#FFB5AC9C</color>
+    <color name="earth_clay">#FFB9714A</color>
+    <color name="earth_clay_edge">#FFD08A62</color>
+    <color name="earth_moss">#FF7C8B5C</color>
+    <color name="earth_ink">#FF1B1917</color>
+</resources>

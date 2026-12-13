@@ -59,11 +59,20 @@ object Tint {
      */
     const val MARKED_WASH = 0xB38F702D.toInt()
 
-    /** There, but its thumbnail could not be read. */
-    const val UNREADABLE = 0xFF3C3C3C.toInt()
+    /**
+     * There, but its thumbnail could not be read: the surfaces' edge colour.
+     *
+     * Was (60, 60, 60), which stood 1.6 : 1 off a black strip and only **1.46 : 1** off the
+     * Earth ground; the edge colour stands 1.69 : 1, back over the line TintTest draws.
+     */
+    const val UNREADABLE = Earth.EDGE
 
-    /** The strip's own ground, which an unmarked frame shows through to. */
-    const val PLAIN = 0xFF000000.toInt()
+    /**
+     * The strip's own ground, which an unmarked frame shows through to: the Earth ground
+     * since the new look (it was black). The gold above still clears its bars on it:
+     * CURRENT 10.4 : 1, MARKED 3.46 : 1 (EarthTest).
+     */
+    const val PLAIN = Earth.GROUND
 
     private fun channel(v: Int): Double {
         val s = v / 255.0
