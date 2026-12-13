@@ -30,11 +30,14 @@ Few things on the screen, and the rest one tap away. The picture is the whole sc
 under the camera hole too, and the controls float over its edge, each on its own small
 surface, with no bar behind them. By default it shows only the picture (with its onion
 skin), the shutter, a **Controls** button and the frame count. Controls shows the rest
-and the choice is remembered: the lens picker, Onion and Lock with the film's rate and
-length on top; Play, Compare, Undo shot and Tools along the bottom; Hide, the shutter
-and Review (the last frame and the count) beside them. The onion-skin weight is a
-vertical slider on the left edge, under a thumb. Warnings and a battery or card about to
-run out still reach the screen while the controls are hidden, and a running interval
+and the choice is remembered: the lens picker and Lock with the film's rate and length
+on top; Onion under them at the left edge, with its strength as a vertical slider
+directly beneath it, under a thumb (with Onion off the slider goes and the button
+stays); Play, Compare, Undo shot and Tools along the bottom; Hide, the shutter and
+Review (the last frame and the count) beside them. While the exposure is locked the lens
+picker closes in on the lens in use and shows only that, since a lock belongs to the
+lens it was taken on; unlocking opens it out again. Warnings and a battery or card about
+to run out still reach the screen while the controls are hidden, and a running interval
 shows a bar with a Stop.
 
 The look is plain: a charcoal ground, surfaces with a thin edge, clay for the shutter
@@ -100,8 +103,9 @@ E Ink screen too.
 - **Pinch to zoom** the live view, up to 4x; tap the chip to reset. Only the preview is
   magnified: what is captured does not change
 - **Play** under the picture (with the controls shown) plays the last 6, 12 or 24 frames (or all of them)
-  over the live view, once through or back and forth, at the film's own timing. The shutter
-  stops it
+  over the live view at the film's own timing, in a loop until it is stopped. While it
+  plays the chip reads Stop; the shutter stops it too, without taking a frame. Settings
+  can have it play once, or back and forth, instead
 - **Reference picture** held faintly over the live view, with its strength set in Tools.
   It belongs to the film and is never part of a frame or an export
 - **Shoot-day safeguards.** Before an interval run the app estimates how long the battery
@@ -185,7 +189,7 @@ files under the films folder and nothing else.
 - Per-frame holds on SMS's model: one project rate plus integer hold counts
 - **Timing is a panel that stays open**, showing every option at once with the current
   one lit, because timing is worked in runs — rate, hold, play, hold again — rather
-  than set once
+  than set once. Tapping Timing again, or Back, puts it away
 - Playback at the real timing, over the marked range when there is one
 
 - **Title cards**: words on a white-on-black or black-on-white card, drawn at the film's
@@ -216,7 +220,8 @@ Settings are arranged by the moment they are wanted, in three short places:
   delivery aspect and green screen, then every film as a poster card.
 - **Settings**: how the camera and the app behave, set once and left. Resolution, raw,
   shutter sound and the camera-movement warning; rotate preview; the onion skin's look,
-  the Play chip and resting the screen; gestures and About.
+  the Play chip (how many frames, and how it plays them) and resting the screen;
+  gestures and About.
 
 How many onion-skin frames to show is the camera's own Onion button (1, 2, 3, off).
 Rows that help another (calibrate the level, undo or clear marks, tune the green
