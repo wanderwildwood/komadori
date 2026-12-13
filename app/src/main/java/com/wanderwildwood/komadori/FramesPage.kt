@@ -225,8 +225,10 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
         grid.setOnItemLongClickListener { _, _, position, _ -> holdFrame(position); true }
         // The cells are counted across the width the camera hole leaves, which
         // changes on a half turn with no change of size.
+        // Posted: the sheet is re-ruled after this layout pass, not in the middle of it.
         root.addOnLayoutChangeListener { _, l, _, r, _, _, _, _, _ ->
-            relayout(r - l - root.paddingLeft - root.paddingRight)
+            val w = r - l - root.paddingLeft - root.paddingRight
+            if (w != ruledFor) root.post { if (!closed) relayout(w) }
         }
     }
 
@@ -310,8 +312,12 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
         refresh()
     }
 
+    /** The width the sheet was last ruled for. */
+    private var ruledFor = -1
+
     private fun relayout(widthPx: Int) {
         if (widthPx <= 0) return
+        ruledFor = widthPx
         val n = FramesLayout.columns(widthPx / density)
         val h = (FramesLayout.cellHeightDp(widthPx / density, n) * density).toInt()
         if (n == across && h == cellHeight) return
@@ -416,6 +422,13 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
         and = { a, b -> act.getString(R.string.frames_list_and, a, b) },
         more = { a, k -> act.getString(R.string.frames_list_more, a, k) })
 
+    /** A question, its buttons in the case they were written in, as the capture screen's are. */
+    private fun ask(b: AlertDialog.Builder) {
+        val d = b.show()
+        for (which in intArrayOf(android.content.DialogInterface.BUTTON_POSITIVE,
+            android.content.DialogInterface.BUTTON_NEGATIVE)) d.getButton(which)?.isAllCaps = false
+    }
+
     private fun copy() {
         val p = pick.sorted()
         if (p.isEmpty()) return
@@ -431,12 +444,11 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
         val p = pick.sorted()
         if (p.isEmpty()) return
         // A cut names its frame count, because that is the number that makes the decision.
-        AlertDialog.Builder(act)
+        ask(AlertDialog.Builder(act)
             .setTitle(act.resources.getQuantityString(R.plurals.frames_cut_title, p.size, p.size))
             .setMessage(R.string.frames_cut_message)
             .setPositiveButton(R.string.frames_cut) { _, _ -> cutNow(p) }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+            .setNegativeButton(R.string.cancel, null))
     }
 
     /** The cut itself, once it has been agreed to. */
@@ -462,12 +474,11 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
     private fun delete() {
         val p = pick.sorted()
         if (p.isEmpty()) return
-        AlertDialog.Builder(act)
+        ask(AlertDialog.Builder(act)
             .setTitle(act.resources.getQuantityString(R.plurals.frames_delete_title, p.size, p.size))
             .setMessage(R.string.frames_delete_message)
             .setPositiveButton(R.string.review_delete) { _, _ -> deleteNow(p) }
-            .setNegativeButton(R.string.cancel, null)
-            .show()
+            .setNegativeButton(R.string.cancel, null))
     }
 
     /** The delete itself, once it has been agreed to. */

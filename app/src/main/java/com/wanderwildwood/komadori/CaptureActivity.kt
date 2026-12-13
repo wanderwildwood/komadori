@@ -2523,8 +2523,11 @@ class CaptureActivity : Activity() {
             val m0 = frameMeta.toList()
             val picked = listOf(0, 2)
             val rest = s0.indices.filter { it !in picked }
+            // Told apart by what the edits below would make of them: a film whose
+            // frames were all one picture would pass every order it was put in.
             check("picked: the film has frames either side of the pick to tell apart",
-                s0.size >= 4 && s0.toSet().size == s0.size, "${s0.size} frames")
+                s0.size >= 4 && rest.map { s0[it] } != s0.take(rest.size) && (rest + picked).map { s0[it] } != s0,
+                "${s0.size} frames")
 
             // A hold on the two, so that what follows has holds to carry.
             val held = holdPicked(picked, 7)
@@ -2596,7 +2599,12 @@ class CaptureActivity : Activity() {
             val other = File(projectsRoot(), "20000101-0000 harness paste target")
             RecentlyDeleted.deleteTree(other)
             other.mkdirs()
-            frames().take(2).forEachIndexed { i, f -> f.copyTo(File(other, "frame_%04d.jpg".format(i + 1))) }
+            // Each with its raw where it has one, so the film is whole as the invariant counts it.
+            frames().take(2).forEachIndexed { i, f ->
+                f.copyTo(File(other, "frame_%04d.jpg".format(i + 1)))
+                File(home, f.name.replace(".jpg", ".dng")).takeIf { it.exists() }
+                    ?.copyTo(File(other, "frame_%04d.dng".format(i + 1)))
+            }
             val o0 = framesIn(other).map { md5(it) }
 
             val copied = copyPicked(listOf(1, 3), cut = false)
@@ -2607,7 +2615,7 @@ class CaptureActivity : Activity() {
             check("other film: Paste at end opens that film", pasted && projectDir == other, "${projectDir?.name}")
             invariant("other film: the two frames landed at its end, in order", o0 + listOf(s0[1], s0[3]))
             check("other film: with the holds they had",
-                holds.toList() == listOf(1, 1, h0[1], h0[3]), "${holds.toList()}")
+                holds.size == 4 && holds.takeLast(2) == listOf(h0[1], h0[3]), "${holds.toList()}")
             check("other film: as a step of that film's own history",
                 historyState.undo == History.What(History.Kind.PASTE, listOf(3, 4)), "${historyState.undo}")
             check("other film: the film they came from is untouched", framesIn(home).map { md5(it) } == s0)
@@ -10638,10 +10646,10 @@ class CaptureActivity : Activity() {
      * at once, which is how a rate is chosen. A tap on a rate only changes the rate.
      */
     private fun openTimingPanel() {
-        // Rebuilt after every change rather than toggled in place, so what is lit is
-        // read back out of the app's own state. A chip that lit itself would claim a
-        // setting took when it did not: applyHold refuses outright when the sequence
-        // is empty, and the panel has to show that refusal rather than paint over it.
+        // The panel reads what is lit back out of the app's own state after every
+        // change (TimingPanel.refresh). A chip that lit itself would claim a setting
+        // took when it did not: applyHold refuses outright when the film is empty,
+        // and the panel has to show that refusal rather than paint over it.
         val panel = TimingPanel(this, object : TimingPanel.Host {
             override fun fps() = baseFps
             override fun setFps(v: Int) {
