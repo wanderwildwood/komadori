@@ -274,8 +274,11 @@ class ViewfinderBar(
 
         // Upright the chips sit over the shutter's row, under the picture; on its side the
         // column carries them under the shutter.
-        removeAllViews()
-        if (landscape) { addView(main); addView(chips) } else { addView(chips); addView(main) }
+        // Only when it changes: taking a view out mid-touch would cancel a held Compare.
+        if ((getChildAt(0) === main) != landscape) {
+            removeAllViews()
+            if (landscape) { addView(main); addView(chips) } else { addView(chips); addView(main) }
+        }
 
         main.orientation = if (landscape) VERTICAL else HORIZONTAL
         chips.orientation = if (landscape) VERTICAL else HORIZONTAL
@@ -293,7 +296,8 @@ class ViewfinderBar(
         toggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f * f)
         toggle.compoundDrawablePadding = px(8f)
         toggle.setPadding(px(10f), 0, px(12f), 0)
-        toggle.layoutParams = FrameLayout.LayoutParams(px(96f), px(48f), Gravity.CENTER)
+        toggle.minWidth = px(88f)
+        toggle.layoutParams = FrameLayout.LayoutParams(-2, px(48f), Gravity.CENTER)
 
         shutter.layoutParams = FrameLayout.LayoutParams(px(76f), px(76f), Gravity.CENTER)
 

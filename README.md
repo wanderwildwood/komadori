@@ -26,11 +26,19 @@ measurements below come from that phone too.
 
 ## The shooting screen
 
-Shaped after Stop Motion Studio's, which was read out of its layout XML rather than
-guessed at: the picture fills the screen and the controls float on it. A narrow strip
-on one edge carries the lens picker, the shutter, Review, Settings, the frame count
-and Lock. The onion-skin weight is a vertical slider on the opposite edge, under a
-thumb. Everything else is one tap away in Settings.
+Few things on the screen, and the rest one tap away. By default it shows only the
+picture (with its onion skin), the shutter, a **Controls** button and the frame count.
+Controls shows the rest and the choice is remembered: the lens picker, Onion and Lock
+with the film's rate and length on top; Play, Compare, Undo shot and Settings under the
+picture; Hide, the shutter and Review (the last frame and the count) at the bottom. The
+onion-skin weight is a vertical slider on the left edge, under a thumb. Warnings, a
+running interval and a battery or card about to run out still reach the screen while
+the controls are hidden. Everything else is one tap away in Settings.
+
+The look is plain: a charcoal ground, surfaces with a thin edge, clay for the shutter
+and the one main action, moss for anything switched on, set in Zen Kaku Gothic New.
+Every pair that has to be told apart is measured for lightness, so it reads on an
+E Ink screen too.
 
 - **Lens picker**, labeled by computed 35mm equivalent rather than camera id
 - **Exposure lock** by harvest-then-pin: run auto, lock it, read back what the sensor
@@ -87,7 +95,7 @@ thumb. Everything else is one tap away in Settings.
   the camera moved, disagree and it was only the puppet
 - **Pinch to zoom** the live view, up to 4x; tap the chip to reset. Only the preview is
   magnified: what is captured does not change
-- **Play chip** on the viewfinder bar plays the last 6, 12 or 24 frames (or all of them)
+- **Play** under the picture (with the controls shown) plays the last 6, 12 or 24 frames (or all of them)
   over the live view, once through or back and forth, at the film's own timing. The shutter
   stops it
 - **Reference picture** held faintly over the live view, with its strength set in Settings.

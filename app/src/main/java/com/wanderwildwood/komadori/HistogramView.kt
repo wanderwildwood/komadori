@@ -31,7 +31,7 @@ class HistogramView(context: Context) : View(context) {
     private val warnLow = Paint().apply { color = Color.argb(230, 90, 150, 255) }
     private val ground = Paint().apply { color = Color.argb(110, 0, 0, 0) }
     private val label = Paint().apply {
-        color = Color.WHITE; textSize = 22f; isAntiAlias = true
+        color = Color.WHITE; textSize = 22f; isAntiAlias = true; earthFace(context)
     }
 
     /** Sample a preview frame. Sparse on purpose: this runs several times a second. */

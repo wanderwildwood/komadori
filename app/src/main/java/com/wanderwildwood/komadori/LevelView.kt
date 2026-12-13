@@ -42,6 +42,7 @@ class LevelView(context: Context) : View(context) {
         textSize = 30f
         isAntiAlias = true
         textAlign = Paint.Align.CENTER
+        earthFace(context)
         setShadowLayer(4f, 0f, 1f, Color.BLACK)
     }
 
