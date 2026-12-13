@@ -16,14 +16,15 @@ interface SettingsHost {
     fun rows(): List<SettingRow>
     /** Runs the row's action (the same code the old menus ran). */
     fun run(id: SettingId)
-    /** A quiet link at the right of the header ("Settings ›" on Tools), or null. */
-    fun link(): Pair<String, () -> Unit>? = null
 }
 
 /**
  * The rows of some sections, grouped under their headings: built once, re-bound by
- * [refresh]. Shared by the Tools and Settings pages and the Film page's own rows, so a row
- * reads and behaves the same wherever it lives. [custom] may stand in for a row (the Film
+ * [refresh]. Shared by the Settings page and the Film page's own rows, so a row reads and
+ * behaves the same wherever it lives (Tools' rows are chips on a sheet: [ToolsSheet]).
+ *
+ * On a wide screen the rows keep to a column [MAX_ROW_DP] wide in the middle, so a value
+ * stays beside its name rather than a screen's width away from it. [custom] may stand in for a row (the Film
  * page's name, which is typed in place); [skip] leaves a row to the page.
  */
 class SettingRowsBlock(
@@ -158,7 +159,7 @@ class SettingRowsBlock(
 }
 
 /**
- * One place's rows (Tools, or Settings) as one grouped, scrolling page.
+ * One place's rows (Settings) as one grouped, scrolling page.
  *
  * An overlay on the capture screen's own window, like [FilmsPage], so the camera
  * session is never touched by opening it. A tap refreshes at once, again a moment later
@@ -197,32 +198,15 @@ class SettingsPage(
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(4), dp(4), dp(8), dp(4))
         }
+        header.addView(IconLabel.only(act, Icons.BACK, act.getString(R.string.set_back_desc)) { close() },
+            LinearLayout.LayoutParams(dp(Films.BACK_DP), dp(Films.BACK_DP)))
         header.addView(TextView(act).apply {
-            text = act.getString(R.string.films_back_glyph)
-            contentDescription = act.getString(R.string.set_back_desc)
-            textSize = 26f
-            setTextColor(Earth.TEXT)
-            gravity = Gravity.CENTER
-            setOnClickListener { close() }
-        }, LinearLayout.LayoutParams(dp(Films.BACK_DP), dp(Films.BACK_DP)))
-        header.addView(TextView(act).apply {
-            text = act.getString(if (place == SettingPlace.TOOLS) R.string.tools_title else R.string.set_title)
+            text = act.getString(R.string.set_title)
             textSize = 20f
             setTextColor(Earth.TEXT)
             typeface = EarthViews.face(act, 500)
+            IconLabel.put(this, Icons.SETTINGS, sizeDp = 20f, gapDp = 8f)
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        host.link()?.let { (words, go) ->
-            header.addView(TextView(act).apply {
-                text = words
-                textSize = 14f
-                quiet()
-                gravity = Gravity.CENTER
-                setPadding(dp(12), 0, dp(12), 0)
-                background = EarthViews.ghost(act)
-                isClickable = true
-                setOnClickListener { go() }
-            }, LinearLayout.LayoutParams(-2, dp(48)))
-        }
         root.addView(header, LinearLayout.LayoutParams(-1, -2))
 
         block = SettingRowsBlock(act, SettingsLayout.sectionsOf(place), host, { note(it) },

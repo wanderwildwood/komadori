@@ -2638,7 +2638,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 278
+        val EXPECTED_CHECKS = 301
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -4143,7 +4143,7 @@ class CaptureActivity : Activity() {
 
         // ---- this round: the interval's Stop, Tools, the Film page, typing over the keyboard
         //
-        // Twenty-seven checks, every one made whatever the phone; a phone with no soft
+        // Every check is made whatever the phone; a phone with no soft
         // keyboard up passes the two "above the keyboard" checks trivially and says so.
         var startedSaid = ""
         steps.add("an interval running with the controls hidden says so and offers Stop" to {
@@ -4174,23 +4174,139 @@ class CaptureActivity : Activity() {
             setControlsShown(true, store = false)
         })
 
-        steps.add("Tools opens from the shown controls" to {
+        // ---- Tools, a sheet over the live picture ----
+        //
+        // Every check is made whatever the phone; one with no camera hole passes the
+        // band check trivially, as the viewfinder's own does.
+        var toolsFramesAtOpen = -1L
+        var toolsFirst: ToolsSheet? = null
+        steps.add("Tools opens over the picture from the shown controls" to {
             closeAllPages()
             bar.toolsTarget.performClick()
-            val page = toolsPage
-            check("tools: one tap from the shown controls opens Tools", page?.isOpen == true)
-            val levelWas = levelOn
+            val sheet = toolsSheet
+            toolsFirst = sheet
+            toolsFramesAtOpen = previewFrames
+            check("tools: one tap from the shown controls opens Tools", sheet?.isOpen == true)
+        })
+        steps.add("check the sheet stands over the live picture" to {
+            val sheet = toolsSheet
+            val panel = sheet?.sheetView
+            val full = screenRoot.width to screenRoot.height
+            check("tools: the sheet is over the picture, which is still the whole screen",
+                sheet?.isOpen == true && panel?.isShown == true && sheet.isSettled && preview.isShown &&
+                    preview.width to preview.height == full,
+                "picture ${preview.width to preview.height}, screen $full, settled=${sheet?.isSettled}")
+            val covered = (panel?.width ?: 0).toLong() * (panel?.height ?: 0)
+            val whole = full.first.toLong() * full.second
+            check("tools: it covers no more than about half of the picture",
+                covered > 0 && covered * 100 <= whole * 51, "$covered of $whole")
+            val r = android.graphics.Rect()
+            panel?.getGlobalVisibleRect(r)
+            val onSide = full.first > full.second
+            check("tools: upright it stands along the bottom, on its side down the right-hand edge",
+                if (onSide) r.right == full.first && r.height() == full.second && r.left > 0
+                else r.bottom == full.second && r.width() == full.first && r.top > 0, "$r in $full")
+            check("tools: the camera goes on running behind it", previewFrames > toolsFramesAtOpen,
+                "frames $previewFrames, at open $toolsFramesAtOpen")
+            val band = onTheHoleBand(sheet?.controls().orEmpty())
+            check("cutout: nothing on the Tools sheet is in the camera hole's band",
+                sheet != null && band.isEmpty(), "$band in $cutoutPx")
+            val want = SettingsLayout.sectionsOf(SettingPlace.TOOLS).flatMap { it.second }
+            val rows = rowsHost.rows()
+            val apart = want.filter { id ->
+                val row = SettingsLayout.rowFor(id, rows)
+                val words = sheet?.chipText(id).orEmpty()
+                val state = ToolsSheetRule.value(row, getString(R.string.set_on), getString(R.string.set_off))
+                sheet?.isChipShown(id) != row.shown || !words.startsWith(getString(id.labelRes)) || state !in words
+            }
+            check("tools: every Tools row is a chip that carries its name and its state together",
+                sheet?.chipIds == want && apart.isEmpty(), "$apart of ${sheet?.chipIds?.size}")
             check("tools: Calibrate level is there exactly while Level is on",
-                page?.isRowShown(SettingId.CALIBRATE_LEVEL) == levelOn, "level=$levelOn")
-            page?.tap(SettingId.LEVEL)
+                sheet?.isChipShown(SettingId.CALIBRATE_LEVEL) == levelOn, "level=$levelOn")
+        })
+        steps.add("switch Level on the sheet" to {
+            val sheet = toolsSheet
+            val levelWas = levelOn
+            fun levelAgrees() = sheet?.isChipLit(SettingId.LEVEL) == levelOn &&
+                sheet.chipText(SettingId.LEVEL).endsWith(onOff(levelOn)) &&
+                (levelView.visibility == View.VISIBLE) == levelOn
+            sheet?.tap(SettingId.LEVEL)
+            check("tools: switching Level changes its chip and the level on the picture behind, at once",
+                levelOn != levelWas && levelAgrees() && sheet?.isOpen == true,
+                "level=$levelOn chip='${sheet?.chipText(SettingId.LEVEL)}' lit=${sheet?.isChipLit(SettingId.LEVEL)}")
             check("tools: switching Level brings its helper in or takes it out",
-                levelOn != levelWas && page?.isRowShown(SettingId.CALIBRATE_LEVEL) == levelOn, "level=$levelOn")
-            page?.tap(SettingId.LEVEL)
-            check("tools: and switching it back puts it as it was", levelOn == levelWas &&
-                page?.isRowShown(SettingId.CALIBRATE_LEVEL) == levelOn, "level=$levelOn")
-            openSettings()
-            check("tools: Settings is reached from Tools", settingsPage?.isOpen == true)
+                levelOn != levelWas && sheet?.isChipShown(SettingId.CALIBRATE_LEVEL) == levelOn, "level=$levelOn")
+            sheet?.tap(SettingId.LEVEL)
+            check("tools: and switching it back puts it as it was", levelOn == levelWas && levelAgrees() &&
+                sheet?.isChipShown(SettingId.CALIBRATE_LEVEL) == levelOn, "level=$levelOn")
+        })
+        steps.add("step Guides and switch Histogram and Draw marks on the sheet" to {
+            val sheet = toolsSheet
+            val guidesWas = guides.mode
+            sheet?.tap(SettingId.GUIDES)
+            check("tools: Guides steps on the picture behind, and its chip says which and is lit while any are drawn",
+                guides.mode != guidesWas &&
+                    sheet?.chipText(SettingId.GUIDES).orEmpty().contains(guides.mode.name.lowercase()) &&
+                    sheet?.isChipLit(SettingId.GUIDES) == (guides.mode != GuideView.Mode.NONE),
+                "${guides.mode} '${sheet?.chipText(SettingId.GUIDES)}'")
+            repeat(GuideView.Mode.values().size - 1) { sheet?.tap(SettingId.GUIDES) }
+            check("tools: and round to where they were", guides.mode == guidesWas, "${guides.mode} vs $guidesWas")
+            val histWas = histogramOn
+            sheet?.tap(SettingId.HISTOGRAM)
+            check("tools: Histogram shows or goes on the picture behind with its chip",
+                histogramOn != histWas && (histogram.visibility == View.VISIBLE) == histogramOn &&
+                    sheet?.isChipLit(SettingId.HISTOGRAM) == histogramOn,
+                "histogram=$histogramOn visible=${histogram.visibility == View.VISIBLE}")
+            sheet?.tap(SettingId.HISTOGRAM)
+            check("tools: and back", histogramOn == histWas && (histogram.visibility == View.VISIBLE) == histWas)
+            val drawWas = marks.drawing
+            fun incrementsAgree() =
+                sheet?.isChipShown(SettingId.PATH_INCREMENTS) == (marks.drawing || marks.incrementCount > 1)
+            sheet?.tap(SettingId.DRAW_MARKS)
+            check("tools: Draw marks lights its chip and brings Path increments in or takes it out",
+                marks.drawing != drawWas && sheet?.isChipLit(SettingId.DRAW_MARKS) == marks.drawing &&
+                    incrementsAgree(), "drawing=${marks.drawing}")
+            sheet?.tap(SettingId.DRAW_MARKS)
+            check("tools: and back", marks.drawing == drawWas && incrementsAgree(), "drawing=${marks.drawing}")
+            check("tools: through all of that the sheet stayed open over the picture",
+                sheet != null && sheet === toolsFirst && sheet.isOpen && sheet.sheetView.isShown)
+        })
+        steps.add("tap the picture beside the sheet" to {
+            val sheet = toolsSheet
+            sheet?.pictureLayer?.performClick()
+            check("tools: a tap on the picture closes it", sheet != null && !sheet.isOpen && toolsSheet == null)
+        })
+        steps.add("check it has left the screen, then Back, then Tools again" to {
+            check("tools: and it has left the screen", toolsFirst?.sheetView?.isShown == false)
+            bar.toolsTarget.performClick()
+            val second = toolsSheet
+            // Only with the sheet open: Back with nothing open would leave the app.
+            if (second?.isOpen == true) onBackPressed()
+            check("tools: Back closes it", second != null && !second.isOpen && toolsSheet == null)
+            bar.toolsTarget.performClick()
+            val third = toolsSheet
+            bar.toolsTarget.performClick()
+            check("tools: Tools again closes it", third != null && third !== second && !third.isOpen && toolsSheet == null)
+        })
+        steps.add("Settings from the sheet, and the sheet's own Close" to {
             closeAllPages()
+            bar.toolsTarget.performClick()
+            val sheet = toolsSheet
+            sheet?.settingsLinkView?.performClick()
+            check("tools: Settings is reached from Tools", settingsPage?.isOpen == true && sheet?.isOpen == true)
+            if (settingsPage?.isOpen == true) onBackPressed()
+            check("tools: and Back from Settings is the sheet again", settingsPage == null && sheet?.isOpen == true)
+            sheet?.closeView?.performClick()
+            check("tools: its own Close closes it", sheet != null && !sheet.isOpen && toolsSheet == null)
+            // The harness's panel names still find their section, on the sheet now.
+            openMenu(SettingsLayout.sectionForPanel("focus"))
+            val named = toolsSheet
+            openMenu(SettingsLayout.sectionForPanel("marks"))
+            check("tools: a panel name opens the sheet, and a second one scrolls it rather than closing it",
+                named?.isOpen == true && toolsSheet === named)
+            closeAllPages()
+            check("tools: and every page closed takes it off the camera screen at once",
+                toolsSheet == null && named?.sheetView?.isShown == false)
         })
         steps.add("manual controls stay as set" to {
             val was = manualPanel.visibility == View.VISIBLE
@@ -5377,7 +5493,10 @@ class CaptureActivity : Activity() {
     // ------------------------------------------------------- Settings page
 
     private var settingsPage: SettingsPage? = null
-    private var toolsPage: SettingsPage? = null
+    private var toolsSheet: ToolsSheet? = null
+
+    /** Pictures the camera has put on the screen: the harness's proof it is still running. */
+    private var previewFrames = 0L
 
     private val versionName: String by lazy {
         runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
@@ -5406,7 +5525,9 @@ class CaptureActivity : Activity() {
     private fun openSettings(section: SettingSection? = null) {
         val open = settingsPage
         if (open?.isOpen == true) { section?.let { open.scrollTo(it) }; return }
-        val page = SettingsPage(rowsHost, SettingPlace.SETTINGS) { settingsPage = null; afterPage() }
+        val page = SettingsPage(rowsHost, SettingPlace.SETTINGS) {
+            settingsPage = null; toolsSheet?.refresh(); afterPage()
+        }
         settingsPage = page
         page.show()
         section?.let { page.scrollTo(it) }
@@ -5414,29 +5535,54 @@ class CaptureActivity : Activity() {
 
     /**
      * Tools: what is switched while shooting, one tap from the shown controls (two from
-     * the hidden ones: Controls, Tools). Settings is a quiet link in its corner.
+     * the hidden ones: Controls, Tools). A sheet over the live picture, so each chip shows
+     * what it does at once; Settings is a quiet link at its foot. Tools again puts it away.
      */
     private fun openTools(section: SettingSection? = null) {
-        val open = toolsPage
-        if (open?.isOpen == true) { section?.let { open.scrollTo(it) }; return }
-        val host = object : SettingsHost by rowsHost {
-            override fun link(): Pair<String, () -> Unit> =
-                getString(R.string.tools_settings_link) to { openSettings() }
+        val open = toolsSheet
+        if (open?.isOpen == true) {
+            if (section != null) open.scrollTo(section) else open.close()
+            return
         }
-        val page = SettingsPage(host, SettingPlace.TOOLS) { toolsPage = null; afterPage() }
-        toolsPage = page
-        page.show()
-        section?.let { page.scrollTo(it) }
+        val sheet = ToolsSheet(toolsHost) { toolsSheet = null; afterPage() }
+        toolsSheet = sheet
+        sheet.show()
+        section?.let { sheet.scrollTo(it) }
+    }
+
+    /** The sheet's chips: the rows' own state and actions, and what a page did not need. */
+    private val toolsHost = object : ToolsSheet.Host, SettingsHost by rowsHost {
+        override fun active(id: SettingId) = toolActive(id)
+        // The camera's own controls follow at once: the picture is in view behind the sheet.
+        override fun changed() { refreshToggles(); paintOnionBadge() }
+        override fun openSettings() = this@CaptureActivity.openSettings()
+    }
+
+    /**
+     * Whether what a Tools chip sets is doing something now, for the chips that are not
+     * plain switches: lit like a switch that is on, so the sheet shows at a glance what
+     * is armed or drawn. (A switch answers for itself, through its row.)
+     */
+    private fun toolActive(id: SettingId): Boolean = when (id) {
+        SettingId.SELF_TIMER -> selfTimerSeconds > 0
+        SettingId.INTERVAL -> intervalMs != 0L
+        SettingId.FOCUS_LOCK -> focusLockedAt != null
+        SettingId.FOCUS_PULL -> pullActive
+        SettingId.GUIDES -> guides.mode != GuideView.Mode.NONE
+        SettingId.REFERENCE -> projectDir?.let { ReferenceStill.has(it) } == true
+        SettingId.PATH_INCREMENTS -> ::marks.isInitialized && marks.incrementCount > 1
+        else -> false
     }
 
     /** Every page over the screen closed, for the harness. */
     private fun closeAllPages() {
-        deletedPage?.close(); filmsPage?.close(); settingsPage?.close(); toolsPage?.close()
+        deletedPage?.close(); filmsPage?.close(); settingsPage?.close(); toolsSheet?.close(slide = false)
     }
 
     /** Back on the viewfinder from a page: whatever was switched there shows at once. */
     private fun afterPage() {
-        if (filmsPage?.isOpen == true || settingsPage?.isOpen == true || toolsPage?.isOpen == true) return
+        // Not held back by the Tools sheet: the viewfinder is in view behind it.
+        if (filmsPage?.isOpen == true || settingsPage?.isOpen == true) return
         refreshToggles()
         paintOnionBadge()
         if (reviewBar.visibility != View.VISIBLE) current?.let { idle(describe(it)) }
@@ -11018,13 +11164,13 @@ class CaptureActivity : Activity() {
     override fun onBackPressed() {
         // The page on top closes first. Export and the dope sheet both open over
         // Review and never over each other; Recently deleted over Film, Film over
-        // Settings or Review, Settings over Tools.
+        // Settings or Review, Settings over the Tools sheet.
         if (exportPage?.close() == true) return
         if (dopePage?.close() == true) return
         if (deletedPage?.close() == true) return
         if (filmsPage?.close() == true) return
         if (settingsPage?.close() == true) return
-        if (toolsPage?.close() == true) return
+        if (toolsSheet?.close() == true) return
         // Then a panel standing in Review's bar (Timing, More, Move): Back puts the
         // buttons back and leaves Review open.
         if (inBarPanelOpen()) { closeInBar(); return }
@@ -11611,7 +11757,7 @@ class CaptureActivity : Activity() {
             }
             override fun onSurfaceTextureSizeChanged(st: SurfaceTexture, w: Int, h: Int) {}
             override fun onSurfaceTextureDestroyed(st: SurfaceTexture) = true
-            override fun onSurfaceTextureUpdated(st: SurfaceTexture) {}
+            override fun onSurfaceTextureUpdated(st: SurfaceTexture) { previewFrames++ }
         }
         if (preview.isAvailable) {
             select(rememberedLens() ?: lenses.firstOrNull { it.equivMm in 20..30 } ?: lenses.first())
@@ -11847,7 +11993,7 @@ class CaptureActivity : Activity() {
             deletedPage?.isOpen == true -> deletedPage?.note(msg)
             filmsPage?.isOpen == true -> filmsPage?.note(msg)
             settingsPage?.isOpen == true -> settingsPage?.note(msg)
-            toolsPage?.isOpen == true -> toolsPage?.note(msg)
+            toolsSheet?.isOpen == true -> toolsSheet?.note(msg)
         }
     }
 

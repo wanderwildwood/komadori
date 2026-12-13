@@ -257,6 +257,8 @@
     <string name="set_film_page">Film: name, sound, all films</string>
     <string name="tools_title">Tools</string>
     <string name="tools_settings_link">Settings ›</string>
+    <string name="tools_close_desc">Close tools</string>
+    <string name="tools_chip_sep">" · "</string>
     <string name="film_title">Film</string>
     <plurals name="deleted_entry">
         <item quantity="one">Recently deleted · %1$d film ›</item>
