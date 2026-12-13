@@ -612,11 +612,17 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
 
     // ------------------------------------------------------------- how it looks
 
+    /**
+     * A button of the header or the bar. [padHDp] is the room either side of its words:
+     * the header's buttons are as wide as their words and keep 10dp; the bar's share its
+     * width out evenly, five across on a 320dp screen, and keep 4dp so "Delete" stays one
+     * line with its icon over it.
+     */
     private fun button(
-        label: String, look: ReviewButtons.Look = ReviewButtons.Look.PLAIN, on: Boolean = true, run: () -> Unit,
-    ): TextView = ReviewButtons.make(act, label, icon = null, look = look, onClick = run).apply {
+        label: String, look: ReviewButtons.Look = ReviewButtons.Look.PLAIN, on: Boolean = true,
+        icon: Icons? = null, padHDp: Float = 10f, run: () -> Unit,
+    ): TextView = ReviewButtons.make(act, label, icon = icon, look = look, padHDp = padHDp, onClick = run).apply {
         textSize = 13f
-        setPadding(dp(10f), 0, dp(10f), 0)
         if (!on) ReviewButtons.enable(this, false)
     }
 
@@ -699,9 +705,9 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
                 title.gravity = Gravity.START
                 title.text = act.getString(R.string.frames_selected, pick.size)
                 header.addView(title, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(4f) })
-                header.addView(button(act.getString(R.string.frames_all)) { said = null; pick.all(); refresh() },
+                header.addView(button(act.getString(R.string.frames_all), icon = Icons.SELECT) { said = null; pick.all(); refresh() },
                     LinearLayout.LayoutParams(-2, h))
-                header.addView(button(act.getString(R.string.frames_done), ReviewButtons.Look.LIGHT) { back() }
+                header.addView(button(act.getString(R.string.frames_done), ReviewButtons.Look.LIGHT, icon = Icons.CHECK) { back() }
                     .apply { typeface = EarthViews.face(act, 700) },
                     LinearLayout.LayoutParams(-2, h).apply { leftMargin = dp(8f) })
             }
@@ -742,9 +748,12 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
             Mode.BROWSE -> {
                 val n = host.clipCount()
                 val views = mutableListOf<View>()
-                if (n > 0) views += button(act.resources.getQuantityString(R.plurals.frames_paste_waiting, n, n)) { placeClipboard() }
-                if (edited && host.canUndo()) views += button(act.getString(R.string.review_undo)) { undo() }
-                if (frames.isNotEmpty()) views += button(act.getString(R.string.frames_play_from, host.current() + 1)) {
+                if (n > 0) views += button(act.resources.getQuantityString(R.plurals.frames_paste_waiting, n, n),
+                    icon = Icons.PASTE, padHDp = BAR_PAD_DP) { placeClipboard() }
+                if (edited && host.canUndo()) views += button(act.getString(R.string.review_undo),
+                    icon = Icons.UNDO, padHDp = BAR_PAD_DP) { undo() }
+                if (frames.isNotEmpty()) views += button(act.getString(R.string.frames_play_from, host.current() + 1),
+                    icon = Icons.PLAY, padHDp = BAR_PAD_DP) {
                     val at = host.current(); close(); host.open(at, true)
                 }
                 if (views.isEmpty()) bar.visibility = View.GONE else even(views)
@@ -768,18 +777,22 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
                     bar.addView(button(act.getString(R.string.frames_hold_back)) { choosingHold = false; refresh() },
                         LinearLayout.LayoutParams(-2, h).apply { leftMargin = dp(ReviewLayout.GAP_DP) })
                 } else even(listOf(
-                    button(act.getString(R.string.frames_copy), on = any) { copy() },
-                    button(act.getString(R.string.frames_cut), on = any) { cut() },
-                    button(act.getString(R.string.review_move), on = any) { move() },
-                    button(act.getString(R.string.review_delete), ReviewButtons.Look.CAUTION, on = any) { delete() },
-                    button(act.getString(R.string.frames_hold), on = any) { said = null; choosingHold = true; refresh() },
+                    button(act.getString(R.string.frames_copy), on = any, icon = Icons.COPY, padHDp = BAR_PAD_DP) { copy() },
+                    button(act.getString(R.string.frames_cut), on = any, icon = Icons.CUT, padHDp = BAR_PAD_DP) { cut() },
+                    button(act.getString(R.string.review_move), on = any, icon = Icons.MOVE, padHDp = BAR_PAD_DP) { move() },
+                    button(act.getString(R.string.review_delete), ReviewButtons.Look.CAUTION, on = any,
+                        icon = Icons.DELETE, padHDp = BAR_PAD_DP) { delete() },
+                    button(act.getString(R.string.frames_hold), on = any, icon = Icons.HOLD, padHDp = BAR_PAD_DP) {
+                        said = null; choosingHold = true; refresh()
+                    },
                 ))
             }
             Mode.PLACE -> {
                 val p = placing
                 val ready = p?.gap != null
                 val words = act.getString(if (p?.moving != null) R.string.frames_move_here else R.string.frames_paste_here, p?.count ?: 0)
-                val go = button(words, if (ready) ReviewButtons.Look.MAIN else ReviewButtons.Look.PLAIN, on = ready) { place() }
+                val go = button(words, if (ready) ReviewButtons.Look.MAIN else ReviewButtons.Look.PLAIN, on = ready,
+                    icon = if (p?.moving != null) Icons.MOVE else Icons.PASTE, padHDp = BAR_PAD_DP) { place() }
                     .apply { textSize = 16f; typeface = EarthViews.face(act, 700) }
                 if (p?.moving != null) even(listOf(go))
                 else {
@@ -871,7 +884,7 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
             textSize = 12f
             quiet()
         })
-        else row.addView(button(act.getString(R.string.frames_paste_end), ReviewButtons.Look.MAIN) { pasteAtEndOf(film.dir) }
+        else row.addView(button(act.getString(R.string.frames_paste_end), ReviewButtons.Look.MAIN, icon = Icons.PASTE) { pasteAtEndOf(film.dir) }
             .apply { typeface = EarthViews.face(act, 700) }, LinearLayout.LayoutParams(-2, dp(ReviewLayout.ROW_H_DP)))
         return FrameLayout(act).apply {
             setPadding(dp(16f), dp(6f), dp(16f), dp(6f))
@@ -924,6 +937,9 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
     companion object {
         const val HEADER_DP = 56f
         const val BAR_BUTTON_DP = 52f
+
+        /** The room either side of the words of a button in the bar. */
+        const val BAR_PAD_DP = 4f
         /** The holds offered for a selection, in beats. */
         val HOLDS = listOf(1, 2, 3, 4, 5, 6, 8, 12)
         /** What the decoded thumbnails may take, in all: about sixty of them. */
