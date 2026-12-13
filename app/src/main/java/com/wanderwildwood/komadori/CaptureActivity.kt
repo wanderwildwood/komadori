@@ -211,6 +211,8 @@ class CaptureActivity : Activity() {
     private var pendingGuides = 0
     private var pendingOnionMode = 0
 
+    private val MANUAL_PANEL_KEY = "manualPanel"
+
     private fun remember(key: String, value: Int) =
         getPreferences(MODE_PRIVATE).edit().putInt(key, value).apply()
 
@@ -566,6 +568,11 @@ class CaptureActivity : Activity() {
         onion.mode = if (pendingOnionMode == 1) OnionView.Mode.DIFFERENCE else OnionView.Mode.FADE
         guides.mode = GuideView.Mode.entries.getOrElse(pendingGuides) { GuideView.Mode.NONE }
         applyAspect()
+        // The manual controls open as they were left (see MANUAL_CONTROLS).
+        if (prefs.getInt(MANUAL_PANEL_KEY, 0) == 1) {
+            manualPanel.visibility = View.VISIBLE
+            updateManualGating()
+        }
         // The resumed sequence may carry marks; they belong to it, not to the session.
         loadMarks()
         aids.loadReference()
@@ -4921,7 +4928,8 @@ class CaptureActivity : Activity() {
 
     /** The lines of the menu open in the bar, each a row of entries; empty when it is not a menu. */
     private fun inBarMenuLines(): List<LinearLayout> {
-        val grid = (reviewPanel.getChildAt(1) as? ScrollView)?.getChildAt(0) as? LinearLayout ?: return emptyList()
+        val grid = ((reviewPanel.getChildAt(1) as? FrameLayout)?.getChildAt(0) as? ScrollView)
+            ?.getChildAt(0) as? LinearLayout ?: return emptyList()
         return (0 until grid.childCount).mapNotNull { grid.getChildAt(it) as? LinearLayout }
     }
 
@@ -5085,6 +5093,10 @@ class CaptureActivity : Activity() {
                 // gated once it is open.
                 manualPanel.visibility =
                     if (manualPanel.visibility == View.GONE) View.VISIBLE else View.GONE
+                // Kept, so it stays as set: the panel was only ever a view's visibility,
+                // and anything that rebuilt the screen (another app taking the front for
+                // a moment was enough) brought it back closed and the row back to Off.
+                remember(MANUAL_PANEL_KEY, if (manualPanel.visibility == View.VISIBLE) 1 else 0)
                 if (manualPanel.visibility == View.VISIBLE) updateManualGating()
                 say(getString(if (manualPanel.visibility == View.VISIBLE) R.string.set_manual_msg_on
                     else R.string.set_manual_msg_off))
@@ -6905,16 +6917,17 @@ class CaptureActivity : Activity() {
             setText(sequenceNote)
             hint = "light, set, what happened"
         }
-        show(AlertDialog.Builder(this)
-            .setTitle("Note for this film")
+        val d = show(AlertDialog.Builder(this)
+            .setTitle(R.string.set_film_note)
             .setView(input)
-            .setPositiveButton("Keep") { _, _ ->
+            .setPositiveButton(R.string.film_note_keep) { _, _ ->
                 sequenceNote = input.text.toString()
                     .replace(Regex("[\\r\\n]+"), " ").trim().take(200)
                 saveTimings()
                 say(if (sequenceNote.isEmpty()) "Note cleared" else "Noted")
             }
-            .setNegativeButton("Cancel", null))
+            .setNegativeButton(R.string.cancel, null))
+        Typing.reachable(d, input, getString(R.string.film_note_keep))
     }
 
     /**
@@ -7512,9 +7525,9 @@ class CaptureActivity : Activity() {
         if (blockedByWork("make a card")) return
         val at = reviewIndex
         val existing = if (at in frames().indices) metaAt(at).card else null
-        show(TitleCard.dialog(this, existing) { card, seconds ->
+        Typing.resizeForKeyboard(show(TitleCard.dialog(this, existing) { card, seconds ->
             placeCard(card, if (existing != null) at else null, seconds ?: 2)
-        })
+        }))
     }
 
     /**
@@ -7916,12 +7929,36 @@ class CaptureActivity : Activity() {
         reviewPanel.addView(panelTitle)
         // A fixed height under the picture; in the side column, whatever the column
         // has left, so the panel's Close button is never pushed off the bottom.
-        reviewPanel.addView(ScrollView(this).apply {
+        // A list longer than its window says so in words: More in Review held eleven
+        // entries in a window of five, and nothing said the other six were there.
+        val below = TextView(this).apply {
+            text = getString(R.string.in_bar_more_below)
+            textSize = 12f
+            quiet()
+            gravity = Gravity.CENTER
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            visibility = View.GONE
+        }
+        val scroller = ScrollView(this).apply {
             addView(content)
             // In the column the list is longer than its window more often than not,
             // and a bar that fades away leaves a cut entry looking like the last one.
             isVerticalScrollBarEnabled = true
-            isScrollbarFadingEnabled = !reviewSide
+            isScrollbarFadingEnabled = false
+            isVerticalFadingEdgeEnabled = true
+            setFadingEdgeLength(dp(24))
+        }
+        fun cue() {
+            below.visibility = if (scroller.canScrollVertically(1)) View.VISIBLE else View.GONE
+        }
+        scroller.setOnScrollChangeListener { _, _, _, _, _ -> cue() }
+        scroller.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> scroller.post { cue() } }
+        // Laid over the window's foot rather than under it, so the panel is no taller
+        // than it was and Close stays where the arrangement put it.
+        below.setBackgroundColor(Earth.GROUND)
+        reviewPanel.addView(FrameLayout(this).apply {
+            addView(scroller, FrameLayout.LayoutParams(-1, -1))
+            addView(below, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         }, LinearLayout.LayoutParams(-1,
             if (reviewSide) 0 else dp(ReviewLayout.PANEL_SCROLL_DP.toInt()), if (reviewSide) 1f else 0f))
         reviewPanel.addView(button("Close") { closeInBar() })
@@ -9409,7 +9446,7 @@ class CaptureActivity : Activity() {
             hint = getString(R.string.move_to_hint, n)
             setSingleLine()
         }
-        show(AlertDialog.Builder(this)
+        val d = show(AlertDialog.Builder(this)
             .setTitle(getString(R.string.move_to_title, from + 1))
             .setView(input)
             .setPositiveButton(R.string.review_move) { _, _ ->
@@ -9418,6 +9455,7 @@ class CaptureActivity : Activity() {
                 else moveFrameTo(from, want - 1)
             }
             .setNegativeButton(R.string.cancel, null))
+        Typing.reachable(d, input, getString(R.string.review_move))
     }
 
     /**
@@ -10524,15 +10562,20 @@ class CaptureActivity : Activity() {
         if (blockedByWork("rename it")) return
         val input = android.widget.EditText(this).apply {
             setText(Projects.givenName(dir.name))
-            hint = "name"
+            hint = getString(R.string.film_name_hint)
         }
-        AlertDialog.Builder(this)
-            .setTitle("Name this film")
+        val d = AlertDialog.Builder(this)
+            .setTitle(R.string.film_name_title)
             .setView(input)
-            .setPositiveButton("Rename") { _, _ -> applyRename(input.text.toString(), dir) }
-            .setNegativeButton("Cancel", null)
+            .setPositiveButton(R.string.film_rename) { _, _ -> applyRename(input.text.toString(), dir) }
+            .setNegativeButton(R.string.cancel, null)
             .let { show(it) }
+        Typing.reachable(d, input, getString(R.string.film_rename))
+        renameDialog = d
     }
+
+    /** The last name dialog opened, for the harness's keyboard check. */
+    private var renameDialog: AlertDialog? = null
 
     /**
      * The rename itself, with no dialog around it.

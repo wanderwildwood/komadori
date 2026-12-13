@@ -12,6 +12,10 @@
     <string name="films_rename">Rename</string>
     <string name="films_duplicate">Duplicate</string>
     <string name="films_delete">Delete</string>
+    <string name="film_name_title">Name this film</string>
+    <string name="film_name_hint">A name for this film</string>
+    <string name="film_rename">Rename</string>
+    <string name="film_note_keep">Keep</string>
 
     <string name="menu_about">About</string>
     <string name="page_arrow_previous">Previous page</string>
@@ -107,13 +111,15 @@
     <string name="empty_title">New film · 0 frames</string>
     <string name="empty_1">1. Set the scene and tap the shutter.</string>
     <string name="empty_2">2. Move the puppet a little. Tap again. The ghost of the last frame shows through.</string>
-    <string name="empty_3">3. Tap the thumbnail to play it back, edit and export.</string>
+    <string name="in_bar_more_below">More below ↓ scroll</string>
+    <string name="empty_3">3. Tap Review to play it back, edit and export.</string>
+    <string name="empty_3_hidden">3. Tap Controls, then Review, to play it back, edit and export.</string>
     <string name="empty_foot">This note goes away after frame 1.</string>
     <string name="first_1">1 · Tap to take frame 1. Volume keys work too.</string>
     <string name="first_2">2 · Frames collect here. Tap to review, edit and export.</string>
     <string name="first_3">3 · Everything else</string>
     <string name="first_2_hidden">2 · Your frames are counted here.</string>
-    <string name="first_3_hidden">3 · Controls: review, play, settings and the rest.</string>
+    <string name="first_3_hidden">3 · Controls: review, play, tools and the rest.</string>
     <string name="first_got_it">Got it</string>
 
     <!-- Shared buttons -->

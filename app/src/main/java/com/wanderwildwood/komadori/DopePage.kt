@@ -462,12 +462,13 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
             setSingleLine()
             hint = act.getString(R.string.dope_free_hint)
         }
-        AlertDialog.Builder(act)
+        val d = AlertDialog.Builder(act)
             .setTitle(R.string.dope_free_title)
             .setView(input)
             .setPositiveButton(android.R.string.ok) { _, _ -> setLabel(input.text.toString()) }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
+        Typing.reachable(d, input, act.getString(android.R.string.ok))
     }
 
     // ------------------------------------------------------------ audio

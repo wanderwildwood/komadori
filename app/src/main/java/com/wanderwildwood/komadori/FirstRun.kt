@@ -28,6 +28,9 @@ class FirstRun(
     private val markSeen: () -> Unit,
 ) {
     private var d1Showing = firstLaunch
+
+    /** The card's third line: where Review is, which depends on whether the controls are shown. */
+    private lateinit var reviewLine: TextView
     private var frames = 0
 
     private val card = LinearLayout(ctx).apply {
@@ -44,6 +47,7 @@ class FirstRun(
         line(R.string.empty_1)
         line(R.string.empty_2)
         line(R.string.empty_3)
+        reviewLine = getChildAt(childCount - 1) as TextView
         line(R.string.empty_foot, size = 12f)
         (getChildAt(childCount - 1) as TextView).quiet()
         visibility = View.GONE
@@ -106,6 +110,8 @@ class FirstRun(
     /** Say what the callouts point at: the count and Controls while hidden, Review and Settings while shown. */
     fun setHidden(hidden: Boolean) {
         (if (hidden) hiddenWords else shownWords).forEachIndexed { i, res -> callouts[i].text = ctx.getString(res) }
+        // With the controls hidden there is no Review thumbnail to tap: Controls first.
+        reviewLine.text = ctx.getString(if (hidden) R.string.empty_3_hidden else R.string.empty_3)
     }
 
     /** Review covers the picture; neither piece of help belongs over it. */

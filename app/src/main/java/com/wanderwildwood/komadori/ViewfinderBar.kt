@@ -123,6 +123,9 @@ class ViewfinderBar(
     var shown = false
         private set
 
+    /** As [layoutFor] was last told. */
+    private var landscape = false
+
     private var shownKey: String? = null
     private var gen = 0
 
@@ -201,6 +204,11 @@ class ViewfinderBar(
         layoutFor(false, 1f)
     }
 
+    companion object {
+        /** The height of the cells above and below the shutter in the side column: Review's. */
+        const val LANDSCAPE_CELL_DP = 64f
+    }
+
     private fun styleChip(t: TextView) {
         t.dress()
         t.gravity = Gravity.CENTER
@@ -215,7 +223,10 @@ class ViewfinderBar(
      */
     fun setShown(on: Boolean) {
         shown = on
-        chips.visibility = if (on) View.VISIBLE else View.INVISIBLE
+        // Upright the empty row keeps its place, so the picture above does not move. In
+        // the side column it takes no width, and kept there it pushed the shutter up
+        // towards the top: gone, the shutter sits at the column's middle, under a thumb.
+        chips.visibility = if (on) View.VISIBLE else if (landscape) View.GONE else View.INVISIBLE
         review.visibility = if (on) View.VISIBLE else View.GONE
         countBox.visibility = if (on) View.GONE else View.VISIBLE
         toggle.text = context.getString(if (on) R.string.bar_hide else R.string.bar_controls)
@@ -268,6 +279,7 @@ class ViewfinderBar(
     fun layoutFor(landscape: Boolean, f: Float, clear: Insets = Insets.NONE) {
         val c = context
         fun px(v: Float) = c.dpPx(v * f)
+        this.landscape = landscape
 
         setPadding(px(8f) + clear.left, px(8f) + clear.top, px(8f) + clear.right, px(8f) + clear.bottom)
         gravity = if (landscape) Gravity.CENTER_VERTICAL else Gravity.CENTER_HORIZONTAL
@@ -287,9 +299,12 @@ class ViewfinderBar(
             if (landscape) topMargin = px(6f) else bottomMargin = px(8f)
         }
 
-        for (cell in cells) {
+        for ((i, cell) in cells.withIndex()) {
+            // On its side the cells above and below the shutter are the same height, so
+            // the shutter is the column's centre whatever stands in them (Controls is
+            // shorter than Review or the count).
             cell.layoutParams = if (landscape)
-                LayoutParams(-1, -2).apply { topMargin = px(4f); bottomMargin = px(4f) }
+                LayoutParams(-1, if (i == 1) -2 else px(LANDSCAPE_CELL_DP)).apply { topMargin = px(4f); bottomMargin = px(4f) }
             else LayoutParams(0, -2, 1f)
         }
 
@@ -313,6 +328,8 @@ class ViewfinderBar(
         thumbFrame.layoutParams = LinearLayout.LayoutParams(px(36f), px(48f)).apply { rightMargin = px(8f) }
         reviewCount.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f * f)
         reviewLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * f)
+
+        setShown(shown)
 
         val chipList = listOf(play, compare, undo, settings)
         chipList.forEachIndexed { i, t ->
