@@ -26,14 +26,16 @@ measurements below come from that phone too.
 
 ## The shooting screen
 
-Few things on the screen, and the rest one tap away. By default it shows only the
-picture (with its onion skin), the shutter, a **Controls** button and the frame count.
-Controls shows the rest and the choice is remembered: the lens picker, Onion and Lock
-with the film's rate and length on top; Play, Compare, Undo shot and Settings under the
-picture; Hide, the shutter and Review (the last frame and the count) at the bottom. The
-onion-skin weight is a vertical slider on the left edge, under a thumb. Warnings, a
-running interval and a battery or card about to run out still reach the screen while
-the controls are hidden. Everything else is one tap away in Settings.
+Few things on the screen, and the rest one tap away. The picture is the whole screen,
+under the camera hole too, and the controls float over its edge, each on its own small
+surface, with no bar behind them. By default it shows only the picture (with its onion
+skin), the shutter, a **Controls** button and the frame count. Controls shows the rest
+and the choice is remembered: the lens picker, Onion and Lock with the film's rate and
+length on top; Play, Compare, Undo shot and Tools along the bottom; Hide, the shutter
+and Review (the last frame and the count) beside them. The onion-skin weight is a
+vertical slider on the left edge, under a thumb. Warnings and a battery or card about to
+run out still reach the screen while the controls are hidden, and a running interval
+shows a bar with a Stop.
 
 The look is plain: a charcoal ground, surfaces with a thin edge, clay for the shutter
 and the one main action, moss for anything switched on, set in Zen Kaku Gothic New.
@@ -86,7 +88,9 @@ E Ink screen too.
 - **Onion skin**, up to three ghosts fading with age, or a difference blend where
   identical pixels go black and anything that moved glows
 - **Guides and a delivery aspect mask** — the sensor is 4:3 and the films are 16:9
-- **Interval capture** with a visible countdown
+- **Interval capture** with a visible countdown: choose the rate in Tools, the shutter
+  starts it, and a bar over the picture says it is running and offers Stop (the shutter
+  stops it too)
 - **Shutter** on volume keys and Bluetooth remotes, with a flash and a sound
 - **Drift warning** after every frame, and a check across the whole film
 - **Camera-movement warning**, which is the other half of that. A knocked tripod is
@@ -98,7 +102,7 @@ E Ink screen too.
 - **Play** under the picture (with the controls shown) plays the last 6, 12 or 24 frames (or all of them)
   over the live view, once through or back and forth, at the film's own timing. The shutter
   stops it
-- **Reference picture** held faintly over the live view, with its strength set in Settings.
+- **Reference picture** held faintly over the live view, with its strength set in Tools.
   It belongs to the film and is never part of a frame or an export
 - **Shoot-day safeguards.** Before an interval run the app estimates how long the battery
   and the card will last and warns when either would run out within six hours; the
@@ -200,20 +204,34 @@ files under the films folder and nothing else.
   of up to twelve characters, such as a mouth shape, on a frame. Frames not shot yet can
   carry planning labels, and the sheet says "not shot yet" for them
 
-**Films** is a page of poster cards rather than a list of names: each film shows its first
-frame, its length and its rate, with the open one outlined. A name says when a thing was
-shot and nothing about what it is.
+Settings are arranged by the moment they are wanted, in three short places:
 
-Whole films are handled from each card's ⋯ menu (Rename, Duplicate, Delete), one step
-further in than opening a take, because deleting a film is the most destructive thing here. Delete is a rename into `deleted-sequences/` rather than an erase,
-and its confirmation names the frame count — a name is a name, but "104 frames" is an
-afternoon. Duplicate copies everything except the derived and the discarded, checks
-there is room, and refuses rather than half-copying onto a full card.
+- **Tools**, one tap from the shown controls (Controls, then Tools, from the hidden
+  ones): what is switched while shooting. Self-timer, interval and test shots; manual
+  controls, focus lock, focus peaking, histogram and focus pull; guides, level, the
+  reference picture and drawn marks with their path increments. Settings is a quiet
+  link in its corner.
+- **Film**, opened by the film's name in Review and on Export (and from Settings): the
+  film's name, typed in place, its note, its sound track, importing pictures, the
+  delivery aspect and green screen, then every film as a poster card.
+- **Settings**: how the camera and the app behave, set once and left. Resolution, raw,
+  shutter sound and the camera-movement warning; rotate preview; the onion skin's look,
+  the Play chip and resting the screen; gestures and About.
 
-**Settings** is its own page, in sections (While shooting, Focus and exposure, Framing and
-marks, Picture, Green screen, Film, About), each row showing its current value. Rows that
-cannot apply yet say why. The film's name, its note, importing images, the sound track
-and New film are all there.
+How many onion-skin frames to show is the camera's own Onion button (1, 2, 3, off).
+Rows that help another (calibrate the level, undo or clear marks, tune the green
+screen, the live matte, restore the previous lock) appear under it only while they
+can do something.
+
+On the Film page each film shows its first frame, its length and its rate, with the open
+one outlined. A name says when a thing was shot and nothing about what it is. Whole films
+are handled from each card's ⋯ menu (Rename, Duplicate, Delete). Delete's confirmation
+names the frame count — a name is a name, but "104 frames" is an afternoon — and the
+film then waits in **Recently deleted**, a quiet entry at the foot of the films, for 30
+days, with Restore and Delete now; after that it is removed for good. Restore brings it
+back whole, its Undo history included. Duplicate copies everything except the derived
+and the discarded, checks there is room, and refuses rather than half-copying onto a
+full card.
 
 ## Layout on disk
 
@@ -240,9 +258,16 @@ when the film is next opened. Without that, Android killing the app in the
 background brought it back reading "not locked" with nothing to say it ever had been —
 and the following frames would not have matched the ones before them.
 
-A deleted film is moved to `deleted-sequences/` rather than removed, so a copy pulled
-off the phone afterwards still has it. Pull the whole app folder, deleted films
-included, and nothing deleted on the phone is gone until you decide it is.
+A deleted film is moved whole to `deleted-sequences/` (a rename, so it is never in two
+places or in none) with a `.deleted` note of when, and is removed 30 days later, when
+the app starts or the films are opened. Only folders there that are named like a film
+are ever removed, never through a link, and a removal is a rename out of the list first,
+so a film half removed when the phone died is never offered back as whole. A film
+deleted by an earlier version gets its 30 days from when this one first sees it.
+
+The copy clipboard (`clipboard/`, full-size frames) lasts the session: it is emptied
+when the app is closed for good, or at the next fresh start, and never while the screen
+that could paste it is still open.
 
 ## Things that had to be measured rather than reasoned about
 
