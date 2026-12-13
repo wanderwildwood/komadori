@@ -34,7 +34,8 @@ and the choice is remembered: the lens picker and Lock with the film's rate and 
 on top; Onion under them at the left edge, with its strength as a vertical slider
 directly beneath it, under a thumb (with Onion off the slider goes and the button
 stays); Play, Compare, Undo shot and Tools along the bottom; Hide, the shutter and
-Review (the last frame and the count) beside them. While the exposure is locked the lens
+Review (the last frame and the count) beside them. Every button keeps its word, with a
+small line-drawn icon to go with it. While the exposure is locked the lens
 picker closes in on the lens in use and shows only that, since a lock belongs to the
 lens it was taken on; unlocking opens it out again. Warnings and a battery or card about
 to run out still reach the screen while the controls are hidden, and a running interval
@@ -211,10 +212,15 @@ files under the films folder and nothing else.
 Settings are arranged by the moment they are wanted, in three short places:
 
 - **Tools**, one tap from the shown controls (Controls, then Tools, from the hidden
-  ones): what is switched while shooting. Self-timer, interval and test shots; manual
-  controls, focus lock, focus peaking, histogram and focus pull; guides, level, the
-  reference picture and drawn marks with their path increments. Settings is a quiet
-  link in its corner.
+  ones): what is switched while shooting, as a sheet over the live picture, so guides,
+  the level, the histogram, focus peaking and the marks show the moment they are
+  switched. It stands along the bottom of a phone held upright and down the right-hand
+  side of one on its side, and never takes more than half of the picture. Each tool is
+  one chip that carries its name and its state together ("Level · On", "Interval · 2s"),
+  moss while it is on. Self-timer, interval and test shots; manual controls, focus lock,
+  focus peaking, histogram and focus pull; guides, level, the reference picture and drawn
+  marks with their path increments. Back, a tap on the picture, or its Close puts it
+  away; Settings is a quiet link at its foot.
 - **Film**, opened by the film's name in Review and on Export (and from Settings): the
   film's name, typed in place, its note, its sound track, importing pictures, the
   delivery aspect and green screen, then every film as a poster card.

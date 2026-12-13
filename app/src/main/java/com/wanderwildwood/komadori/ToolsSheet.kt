@@ -172,7 +172,9 @@ class ToolsSheet(private val host: Host, private val onClosed: () -> Unit) {
         }
         content.addView(settingsLink, LinearLayout.LayoutParams(-2, dp(CHIP_DP)))
 
+        // The bar stays in view: it is what says there are more chips below.
         scroll.isVerticalScrollBarEnabled = true
+        scroll.isScrollbarFadingEnabled = false
         scroll.addView(content, ViewGroup.LayoutParams(-1, -2))
         panel.addView(scroll)
         root.addView(panel)
@@ -182,6 +184,8 @@ class ToolsSheet(private val host: Host, private val onClosed: () -> Unit) {
         textSize = 13f
         gravity = Gravity.CENTER
         maxLines = 1
+        // A long value is cut short rather than running off the sheet (see arrange).
+        ellipsize = TextUtils.TruncateAt.END
         includeFontPadding = false
         setPadding(dp(14f), 0, dp(14f), 0)
         ToolsSheetRule.icon(id)?.let { IconLabel.put(this, it, sizeDp = 16f, gapDp = 6f) }
@@ -333,6 +337,10 @@ class ToolsSheet(private val host: Host, private val onClosed: () -> Unit) {
             cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
         }
         scroll.layoutParams = if (p.onSide) LinearLayout.LayoutParams(-1, 0, 1f) else LinearLayout.LayoutParams(-1, -2)
+        // No chip is wider than a line of the sheet.
+        val line = (if (p.onSide) px(p.widthDp) else w) - px(p.pad.l) - px(p.pad.r) -
+            content.paddingLeft - content.paddingRight - dp(6f)
+        for (c in chips) c.view.maxWidth = line
         panel.layoutParams = if (p.onSide) FrameLayout.LayoutParams(px(p.widthDp), -1, Gravity.END)
             else FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM)
     }
