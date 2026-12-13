@@ -438,7 +438,12 @@ class CaptureActivity : Activity() {
             level >= PowerManager.THERMAL_STATUS_SEVERE -> {
                 // Do not shoot on into a throttle. Stop the timer, keep every frame
                 // already taken, and let the animator decide when to carry on.
-                if (intervalRunning) {
+                if (autoRun != null) {
+                    // Recording is the hottest work the phone does. The run ends here and
+                    // what it took is saved, as a Stop would.
+                    autoRun?.stop()
+                    say(getString(R.string.auto_too_hot), warn = true)
+                } else if (intervalRunning) {
                     stopInterval()
                     intervalMs = 0
                     say("⚠ Phone too hot — interval stopped. Frames are safe; let it cool.", warn = true)
@@ -592,6 +597,7 @@ class CaptureActivity : Activity() {
 
         setContentView(buildUi())
         refreshHistory()
+        AutoRun.orphan = autoOrphan
         goFullscreen()
         // Restore what was remembered, after the views that hold it exist.
         onion.opacity = pendingOnionOpacity / 100f
@@ -1209,7 +1215,7 @@ class CaptureActivity : Activity() {
     private fun runFileMutationTest() {
         val tag = "komadori.filetest"
         /** Measured, then pinned. Update deliberately when checks are added. */
-        val EXPECTED_CHECKS = 569
+        val EXPECTED_CHECKS = 635
         fun md5(f: File): String = runCatching {
             val d = java.security.MessageDigest.getInstance("MD5")
             f.inputStream().use { ins ->
@@ -1967,9 +1973,11 @@ class CaptureActivity : Activity() {
             val dir = projectDir!!
             val before = frames().map { md5(it) }
             val root = File(getExternalFilesDir(null), "clipboard")
-            // Keep the real frames on the clipboard, but claim a size this sequence
-            // does not have. That is exactly the shape of an imported Stop Motion
-            // Studio run: real 1920x1080 frames offered to a 4096x3072 film.
+            // Keep the real frames on the clipboard, but claim a shape this film
+            // does not have. That is exactly the case of an imported Stop Motion
+            // Studio run: real 1920x1080 frames offered to a 4096x3072 film. Sixteen
+            // pixels wider at the same height, the tele lens's difference: the same
+            // shape at another size is taken, and has its own step further down.
             val real = readClip()
             check("size guard: there is a clipboard to doctor", real != null)
             // Doctored unconditionally. Checks made only on one side of a branch
@@ -1978,7 +1986,7 @@ class CaptureActivity : Activity() {
             // pinned total exists to catch.
             val fake = real ?: Clip.Manifest("nothing", 1, 1, listOf(1))
             File(root, "manifest.txt").writeText(Clip.encodeManifest(
-                fake.copy(width = fake.width + 8, height = fake.height + 8)))
+                fake.copy(width = fake.width + 16)))
             reviewIndex = 0
             pasteClip()
             invariant("after a refused paste", before)
@@ -2634,6 +2642,152 @@ class CaptureActivity : Activity() {
         })
 
         // Last but finish: it empties the clipboard the steps above copied to.
+        // ---- auto shoot: how a run's frames join the film, on the real file system ----
+        //
+        // The run itself needs a camera and is the other harness's. Here its frames are
+        // staged as a run leaves them and joined through the same code, so the count of
+        // checks does not depend on the phone: 66 in these five steps. A run's frames
+        // carry no raw, so a film that holds them is checked by filmWithRun() and not
+        // by invariant(), which wants a raw beside every frame while raw is on.
+
+        /** The film's own file system, killed before one of its renames. */
+        class Dying(private val real: Reorder.Fs, private var renames: Int) : Reorder.Fs by real {
+            override fun rename(from: String, to: String): Boolean {
+                if (renames-- <= 0) throw IllegalStateException("killed")
+                return real.rename(from, to)
+            }
+        }
+        /** What a run leaves once [n] of its frames are out: the frames, its recording, a frame part written. */
+        fun stageRun(dir: File, n: Int): List<String> {
+            File(dir, AutoLanding.DIR).mkdirs()
+            val fs = frames()
+            for (k in 1..n) fs[(k - 1) % fs.size].copyTo(File(dir, AutoLanding.waiting(k)), overwrite = true)
+            File(dir, AutoLanding.STREAM).writeText("a recording")
+            File(dir, AutoLanding.PART).writeText("half a frame")
+            return (1..n).map { md5(File(dir, AutoLanding.waiting(it))) }
+        }
+        /** Three checks: the pictures in order, numbered without a gap, each with its hold. */
+        fun filmWithRun(step: String, expected: List<String>, wantHolds: List<Int>) {
+            val fs = frames()
+            val got = fs.map { md5(it) }
+            check("$step: pictures in the right order", got == expected,
+                "\n   expected ${expected}\n   got      ${got}")
+            check("$step: contiguous", fs.mapIndexed { i, f ->
+                f.name == "frame_%04d.jpg".format(i + 1) }.all { it }, fs.joinToString(",") { it.name })
+            check("$step: holds and per-frame data match frames",
+                holds.toList() == wantHolds && frameMeta.size == fs.size,
+                "${holds.toList()}, ${frameMeta.size} vs $wantHolds")
+        }
+
+        // 25 checks.
+        steps.add("auto: a run's saved frames join the film as one step" to {
+            markIn = null; markOut = null; scope = Scope.FRAME
+            val dir = projectDir!!
+            val s0 = frames().map { md5(it) }
+            val h0 = holds.toList()
+            val want = stageRun(dir, 6)
+            val n = joinAutoFrames(dir)
+            check("auto: all six frames joined", n == 6, "$n")
+            filmWithRun("auto: the run joined", s0 + want, h0 + List(6) { 1 })
+            check("auto: nothing of the run is left beside the film", !File(dir, AutoLanding.DIR).exists(),
+                "${File(dir, AutoLanding.DIR).list()?.toList()}")
+            val step = historyState.undo
+            check("auto: the whole run is one step of the history",
+                step?.kind == History.Kind.AUTO && step.args == listOf(s0.size + 1, s0.size + 6), "$step")
+            check("auto: and it is named as a run",
+                step != null && describeEdit(step) == resources.getQuantityString(R.plurals.history_auto, 6, 6),
+                step?.let { describeEdit(it) } ?: "no step")
+            check("auto: its frames took no raw that was another frame's",
+                (s0.size + 1..s0.size + 6).none { File(dir, "frame_%04d.dng".format(it)).exists() })
+            undoEdit()
+            invariant("auto: Undo takes the whole run back", s0)
+            check("auto: and every hold is as it was", holds.toList() == h0, "${holds.toList()} vs $h0")
+            redoEdit()
+            filmWithRun("auto: Redo puts the whole run back", s0 + want, h0 + List(6) { 1 })
+            undoLastShot()
+            invariant("auto: Undo shot takes a run back too", s0)
+            check("auto: and the run is there to redo", historyState.redo?.kind == History.Kind.AUTO,
+                "${historyState.redo}")
+        })
+
+        // 13 checks.
+        steps.add("auto: killed part way through joining, the next open finishes it" to {
+            val dir = projectDir!!
+            val s0 = frames().map { md5(it) }
+            val h0 = holds.toList()
+            val want = stageRun(dir, 5)
+            // The process dies as the third frame is about to move.
+            runCatching { AutoLanding.land(Dying(sequenceFs(dir), 2)) }
+            check("auto kill: two frames are in the film and three still wait",
+                frames().size == s0.size + 2 && AutoLanding.waitingCount(sequenceFs(dir)) == 3,
+                "${frames().size - s0.size} in, ${AutoLanding.waitingCount(sequenceFs(dir))} waiting")
+            switchTo(dir)
+            filmWithRun("auto kill: after the next open", s0 + want, h0 + List(5) { 1 })
+            check("auto kill: nothing waits any more", !File(dir, AutoLanding.DIR).exists())
+            check("auto kill: the frames are written down as one step, a run",
+                historyState.undo?.kind == History.Kind.AUTO &&
+                    historyState.undo?.args == listOf(s0.size + 1, s0.size + 5), "${historyState.undo}")
+            undoEdit()
+            invariant("auto kill: Undo takes all five back", s0)
+            check("auto kill: and every hold is as it was", holds.toList() == h0, "${holds.toList()} vs $h0")
+        })
+
+        // 11 checks.
+        steps.add("auto: killed while its frames were being saved, the finished ones join" to {
+            val dir = projectDir!!
+            val s0 = frames().map { md5(it) }
+            val h0 = holds.toList()
+            // Four frames were out, a fifth was half written, and nothing had joined.
+            val want = stageRun(dir, 4)
+            switchTo(dir)
+            filmWithRun("auto saved: after the next open", s0 + want, h0 + List(4) { 1 })
+            check("auto saved: the recording and the part frame are gone", !File(dir, AutoLanding.DIR).exists())
+            check("auto saved: the frames are written down as one step, a run",
+                historyState.undo?.kind == History.Kind.AUTO &&
+                    historyState.undo?.args == listOf(s0.size + 1, s0.size + 4), "${historyState.undo}")
+            undoEdit()
+            invariant("auto saved: Undo takes them back", s0)
+        })
+
+        // 8 checks.
+        steps.add("auto: killed while recording, the film is untouched" to {
+            val dir = projectDir!!
+            val s0 = frames().map { md5(it) }
+            val before = historyState.undo
+            File(dir, AutoLanding.DIR).mkdirs()
+            File(dir, AutoLanding.STREAM).writeText("half a recording")
+            File(dir, AutoLanding.PART).writeText("half a frame")
+            switchTo(dir)
+            invariant("auto recording: after the next open", s0)
+            check("auto recording: what was left of the run is cleared", !File(dir, AutoLanding.DIR).exists())
+            check("auto recording: and the history has nothing new", historyState.undo == before,
+                "${historyState.undo} vs $before")
+        })
+
+        // 9 checks.
+        steps.add("auto: copied frames of the film's shape at another size are pasted" to {
+            val s0 = frames().map { md5(it) }
+            markIn = 0; markOut = 1; scope = Scope.RANGE
+            copyRange(cut = false)
+            markIn = null; markOut = null; scope = Scope.FRAME
+            val root = File(getExternalFilesDir(null), "clipboard")
+            val real = readClip()
+            check("shape: there is a clipboard to doctor", real != null)
+            // The real frames, said to be half the size: an auto-shoot run beside full stills.
+            val fake = real ?: Clip.Manifest("nothing", 2, 2, listOf(1))
+            File(root, "manifest.txt").writeText(Clip.encodeManifest(
+                fake.copy(width = fake.width / 2, height = fake.height / 2)))
+            reviewIndex = frames().lastIndex
+            val pasted = pasteClip()
+            check("shape: frames of the same shape and another size are taken", pasted)
+            check("shape: and are in the film, after its last frame",
+                frames().map { md5(it) } == s0 + s0.take(2), "${frames().size} vs ${s0.size + 2}")
+            if (real != null) File(root, "manifest.txt").writeText(Clip.encodeManifest(real))
+            else File(root, "manifest.txt").delete()
+            if (pasted) undoEdit()
+            invariant("shape: Undo takes the paste back", s0)
+        })
+
         steps.add("the clipboard empties when the app is closed for good" to {
             val base = getExternalFilesDir(null)!!
             val clip = File(base, ClipboardLife.DIR).apply { mkdirs() }
@@ -2757,7 +2911,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 338
+        val EXPECTED_CHECKS = 402
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -4526,6 +4680,279 @@ class CaptureActivity : Activity() {
             setControlsShown(true, store = false)
         })
 
+        // ---- auto shoot: real runs, a second each at 12 and at 24, and one ended by Stop ----
+        //
+        // Every check is made whatever the phone: 64 in this block. A camera that does
+        // not deliver a rate at the film's shape passes that rate's checks with a note
+        // saying so, and the log on komadori.auto has what it offered and delivered.
+        val autoTag = AutoRun.TAG
+        fun autoAble(rate: Int): Boolean {
+            val o = autoOptions() ?: return false
+            return rate in o.choices(baseFps) && AutoRun.plan(o, rate, 1, controller.jpegOrientation) != null
+        }
+        /** A check that needs the camera to deliver the rate: made, or passed with a note where it cannot. */
+        fun autoCheck(able: Boolean, what: String, ok: () -> Boolean, detail: () -> String = { "" }) {
+            if (able) check(what, ok(), detail())
+            else check("$what (not made: this camera does not deliver that rate at the film's shape)", true)
+        }
+        /**
+         * How far apart two frames of one scene are, as saved and with the first flipped
+         * top to bottom, side to side and both: the mean difference of a 32 x 32
+         * reduction, each about its own mean, 0-255.
+         */
+        fun autoMatch(a: File, b: File): List<Int>? {
+            fun small(f: File): IntArray? {
+                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(f.absolutePath, o)
+                var by = 1
+                while (o.outWidth / (by * 2) >= 64) by *= 2
+                val full = BitmapFactory.decodeFile(f.absolutePath,
+                    BitmapFactory.Options().apply { inSampleSize = by }) ?: return null
+                val t = android.graphics.Bitmap.createScaledBitmap(full, 32, 32, true)
+                val px = IntArray(32 * 32)
+                t.getPixels(px, 0, 32, 0, 0, 32, 32)
+                if (t !== full) t.recycle()
+                full.recycle()
+                val luma = IntArray(px.size) { i ->
+                    val c = px[i]
+                    (((c shr 16) and 255) * 3 + ((c shr 8) and 255) * 6 + (c and 255)) / 10
+                }
+                val mean = luma.sum() / luma.size
+                return IntArray(luma.size) { luma[it] - mean }
+            }
+            val x = small(a) ?: return null
+            val y = small(b) ?: return null
+            fun diff(at: (Int, Int) -> Int): Int {
+                var sum = 0
+                for (r in 0 until 32) for (c in 0 until 32) sum += kotlin.math.abs(x[at(r, c)] - y[r * 32 + c])
+                return sum / (32 * 32)
+            }
+            return listOf(diff { r, c -> r * 32 + c }, diff { r, c -> (31 - r) * 32 + c },
+                diff { r, c -> r * 32 + (31 - c) }, diff { r, c -> (31 - r) * 32 + (31 - c) })
+        }
+
+        // 8 checks.
+        steps.add("auto shoot: its chip, arming it, and one unattended run at a time" to {
+            stopInterval(); intervalMs = 0
+            autoRate = 0; autoLengthS = 0
+            val o = autoOptions()
+            val choices = o?.choices(baseFps) ?: emptyList()
+            android.util.Log.i(autoTag, "harness: stills ${o?.filmW}x${o?.filmH}, turned ${controller.jpegOrientation}, " +
+                "the film at $baseFps a second, rates offered $choices, up to ${o?.maxFps} a second; streams " +
+                "${o?.streams?.joinToString { "${it.w}x${it.h}@${it.maxFps}" }}; ranges ${o?.camera?.ranges}; " +
+                "by hand ${o?.camera?.manual}")
+            check("auto: the open camera says what it can deliver", o != null)
+            check("auto: off, its chip says Off and is not lit",
+                settingRowState(SettingId.AUTO_SHOOT).value == getString(R.string.set_off) &&
+                    !toolActive(SettingId.AUTO_SHOOT), "${settingRowState(SettingId.AUTO_SHOOT).value}")
+            val able = choices.isNotEmpty()
+            val r = AutoShoot.defaultRate(baseFps, choices)
+            autoCheck(able, "auto: the rate to begin with is the film's own, or the nearest the camera delivers",
+                { r in choices && (baseFps !in choices || r == baseFps) }, { "$r of $choices at $baseFps" })
+            setInterval(5000L)
+            if (able) setAutoRate(r)
+            val said = statusText()
+            autoCheck(able, "auto: arming it says so and names the shutter",
+                { said.startsWith(getString(R.string.auto_armed, r, getString(R.string.auto_until_stop_phrase))) }, { said })
+            autoCheck(able, "auto: arming it takes the interval off",
+                { intervalMs == 0L && autoRate == r }, { "interval=$intervalMs auto=$autoRate" })
+            autoCheck(able, "auto: armed, its chip says the rate and is lit",
+                { settingRowState(SettingId.AUTO_SHOOT).value == getString(R.string.auto_rate, r) &&
+                    toolActive(SettingId.AUTO_SHOOT) }, { "${settingRowState(SettingId.AUTO_SHOOT).value}" })
+            // A run adds to the film, so it is refused, with the reason, while test shots are on.
+            val wasTest = testMode
+            testMode = true
+            val refused = able && !startAutoRun()
+            testMode = wasTest
+            autoCheck(able, "auto: refused while test shots are on, and nothing starts",
+                { refused && autoRun == null && !busy }, { statusText() })
+            setInterval(5000L)
+            autoCheck(able, "auto: setting an interval takes auto shoot off",
+                { autoRate == 0 && intervalMs == 5000L }, { "interval=$intervalMs auto=$autoRate" })
+            stopInterval(); intervalMs = 0; autoRate = 0
+        })
+
+        // 25 checks for each rate: 17 on the run, 8 on the still after it and on Undo.
+        fun autoRunSteps(rate: Int) {
+            var able = false
+            var before = emptyList<String>()
+            var holdsBefore = emptyList<Int>()
+            var barShown = false
+            var stopShown = false
+            var barText = ""
+            var band = listOf("not looked at")
+            var extra = listOf("not looked at")
+            var timerBefore = 0
+            steps.add("auto shoot: a second at $rate, started by the shutter with the controls hidden" to {
+                able = autoAble(rate)
+                before = frames().map { it.name }
+                holdsBefore = holds.toList()
+                autoLast = null; autoLastAdded = 0
+                timerBefore = selfTimerSeconds; selfTimerSeconds = 0
+                stopInterval(); intervalMs = 0
+                setControlsShown(false, store = false)
+                if (able) {
+                    autoLengthS = 1
+                    setAutoRate(rate)
+                    // Looked at while the run is going: the pump waits for the run to end.
+                    autoProbe = {
+                        barShown = intervalBar.isShown
+                        stopShown = intervalStop.isShown &&
+                            intervalStop.text.toString() == getString(R.string.interval_stop)
+                        barText = intervalText.text.toString()
+                        band = onTheHoleBand(listOf("interval" to intervalBar))
+                        // The line of news and the battery line may stand; nothing else.
+                        val allowed = setOf("shutter", "Controls", "count", "interval", "status", "battery line")
+                        extra = cameraControls().filter { (n, v) -> v.isShown && n !in allowed }.map { it.first }
+                    }
+                    shutterPressed()
+                }
+            })
+            steps.add("check the run at $rate, then take a plain frame" to {
+                val dir = projectDir
+                val e = autoLast
+                val added = autoLastAdded
+                val now = frames()
+                val fresh = now.drop(before.size)
+                autoShortDialog?.let { android.util.Log.i(autoTag, "harness: at $rate the could-not-keep-up dialog came up"); it.dismiss() }
+                autoShortDialog = null
+                autoCheck(able, "auto $rate: the shutter started a run, and its length ended it",
+                    { e != null && e.began && e.end == AutoRun.End.LENGTH }, { "${e?.end} ${e?.trouble ?: ""}" })
+                autoCheck(able, "auto $rate: its bar was over the picture with the controls hidden", { barShown })
+                autoCheck(able, "auto $rate: the bar named the rate",
+                    { barText.startsWith(getString(R.string.auto_running, rate) + "\n") }, { barText })
+                autoCheck(able, "auto $rate: and offered Stop", { stopShown })
+                autoCheck(able, "auto $rate: the bar was clear of the camera hole", { band.isEmpty() }, { "$band in $cutoutPx" })
+                autoCheck(able, "auto $rate: nothing else came up over the picture", { extra.isEmpty() }, { "$extra" })
+                autoCheck(able, "auto $rate: a second of film arrived, give or take a frame",
+                    { added in rate - 1..rate + 1 }, { "$added frames" })
+                autoCheck(able, "auto $rate: every frame it saved joined the film, after its last frame",
+                    { e != null && added == e.waiting && now.size == before.size + added &&
+                        now.take(before.size).map { it.name } == before },
+                    { "saved ${e?.waiting}, joined $added, film ${before.size} -> ${now.size}" })
+                val sizes = fresh.map { frameSize(it) }
+                autoCheck(able, "auto $rate: each frame is the size the run chose",
+                    { e != null && sizes.isNotEmpty() && sizes.all { it == Export.Size(e.w, e.h) } },
+                    { "${sizes.distinct()} vs ${e?.w}x${e?.h}" })
+                val decoded = fresh.map { f ->
+                    BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = 8 })
+                        ?.also { it.recycle() } != null
+                }
+                autoCheck(able, "auto $rate: each frame decodes",
+                    { decoded.isNotEmpty() && decoded.all { it } }, { "${decoded.count { !it }} of ${decoded.size} did not" })
+                val still = controller.autoCamera()?.still
+                val upright = still?.let {
+                    if ((controller.jpegOrientation / 90) % 2 != 0) Export.Size(it.height, it.width)
+                    else Export.Size(it.width, it.height)
+                }
+                autoCheck(able, "auto $rate: each frame is the film's shape, standing as a still stands",
+                    { upright != null && sizes.isNotEmpty() && sizes.all { it != null && Export.sameShape(it, upright) } },
+                    { "${sizes.distinct()} vs $upright" })
+                autoCheck(able, "auto $rate: and carries no turn for a viewer to apply",
+                    { fresh.isNotEmpty() && fresh.all { Upright.orientationOf(it.readBytes()) == Upright.NORMAL } })
+                autoCheck(able, "auto $rate: the run is one step of the history",
+                    { historyState.undo?.kind == History.Kind.AUTO &&
+                        historyState.undo?.args == listOf(before.size + 1, before.size + added) }, { "${historyState.undo}" })
+                autoCheck(able, "auto $rate: each frame is held one beat, with nothing else set",
+                    { holds.toList() == holdsBefore + List(added) { 1 } &&
+                        frameMeta.takeLast(added).all { it == FrameMeta.NONE } }, { "${holds.takeLast(added + 1)}" })
+                autoCheck(able, "auto $rate: the bar has gone and auto shoot is off again",
+                    { !intervalBar.isShown && autoRate == 0 && autoRun == null }, { "rate=$autoRate" })
+                autoCheck(able, "auto $rate: nothing of the run is left beside the film",
+                    { dir != null && !File(dir, AutoLanding.DIR).exists() })
+                autoCheck(able, "auto $rate: the camera is a stills camera again", { !controller.autoActive })
+                e?.pick?.let { p ->
+                    android.util.Log.i(autoTag, "harness: at $rate the camera delivered " +
+                        String.format(java.util.Locale.US, "%.2f", p.sourceFps) + " a second; ${p.frames} frames, " +
+                        "${p.filled} filled; saved at ${e.w}x${e.h}; said: ${statusText()}")
+                }
+                setControlsShown(true, store = false)
+                selfTimerSeconds = timerBefore
+                autoLengthS = 0
+                // A plain frame next, which only a camera put back as it was can take.
+                if (able) shoot()
+            })
+            steps.add("check the still after the run at $rate, then take both back" to {
+                val e = autoLast
+                val added = autoLastAdded
+                val now = frames()
+                val stillSize = now.lastOrNull()?.let { frameSize(it) }
+                autoCheck(able, "auto $rate: the next press is one plain frame, after the run",
+                    { now.size == before.size + added + 1 }, { "${now.size} vs ${before.size} + $added + 1" })
+                autoCheck(able, "auto $rate: a full still, no smaller than the run's frames and the same shape",
+                    { e != null && stillSize != null && stillSize.w >= e.w &&
+                        Export.sameShape(stillSize, Export.Size(e.w, e.h)) }, { "$stillSize vs ${e?.w}x${e?.h}" })
+                autoCheck(able, "auto $rate: with no wrong-size warning between them",
+                    { !statusText().contains("frame size changed") }, { statusText() })
+                // One scene, a moment apart: the run's last frame matches the still as it
+                // was saved at least as well as it does flipped or turned over.
+                val scores = if (able && added > 0 && now.size >= 2) autoMatch(now[now.size - 2], now.last()) else null
+                scores?.let {
+                    android.util.Log.i(autoTag, "harness: at $rate the run's last frame against the still after it: " +
+                        "as saved ${it[0]}, flipped top to bottom ${it[1]}, side to side ${it[2]}, turned over ${it[3]} " +
+                        "(mean difference, 0-255; a flat scene tells nothing)")
+                }
+                autoCheck(able, "auto $rate: the run's frames are the way up the still is",
+                    { scores != null && scores[0] <= scores.drop(1).min() }, { "$scores" })
+                if (able) undoLastShot()
+                autoCheck(able, "auto $rate: Undo shot takes the still",
+                    { frames().size == before.size + added }, { "${frames().size}" })
+                if (able && added > 0) undoLastShot()
+                autoCheck(able, "auto $rate: and again takes the whole run",
+                    { frames().map { it.name } == before && holds.toList() == holdsBefore },
+                    { "${frames().size} vs ${before.size}" })
+                if (able && added > 0) redoEdit()
+                autoCheck(able, "auto $rate: Redo puts the whole run back",
+                    { frames().size == before.size + added && historyState.undo?.kind == History.Kind.AUTO },
+                    { "${frames().size}, ${historyState.undo}" })
+                if (able && added > 0) undoEdit()
+                autoCheck(able, "auto $rate: and Undo leaves the film as it was",
+                    { frames().map { it.name } == before && holds.toList() == holdsBefore },
+                    { "${frames().size} vs ${before.size}" })
+            })
+        }
+        autoRunSteps(12)
+        autoRunSteps(24)
+
+        // 6 checks.
+        var stopAble = false
+        var stopBefore = emptyList<String>()
+        var stopRate = 0
+        steps.add("auto shoot: an open run, ended by Stop" to {
+            val choices = autoOptions()?.choices(baseFps) ?: emptyList()
+            stopRate = AutoShoot.defaultRate(baseFps, choices)
+            stopAble = stopRate > 0 && autoAble(stopRate)
+            stopBefore = frames().map { it.name }
+            autoLast = null; autoLastAdded = 0
+            stopInterval(); intervalMs = 0
+            if (stopAble) {
+                autoLengthS = 0
+                setAutoRate(stopRate)
+                // Half a second after its first frames, as a finger would.
+                autoProbe = { ui.postDelayed({ intervalStop.performClick() }, 500) }
+                startAutoRun()
+            }
+        })
+        steps.add("check the run Stop ended, and take it back" to {
+            val e = autoLast
+            val added = autoLastAdded
+            autoShortDialog?.dismiss()
+            autoShortDialog = null
+            autoCheck(stopAble, "auto stop: Stop ended the run", { e?.end == AutoRun.End.STOP }, { "${e?.end}" })
+            autoCheck(stopAble, "auto stop: what it had taken is in the film",
+                { added >= 1 && frames().size == stopBefore.size + added }, { "$added, ${frames().size}" })
+            autoCheck(stopAble, "auto stop: about as many frames as the time it ran",
+                { added in 2..stopRate * 5 }, { "$added at $stopRate" })
+            autoCheck(stopAble, "auto stop: it said how many frames it added, and how long they run",
+                { statusText().startsWith(resources.getQuantityString(R.plurals.auto_added, added, added,
+                    Length.of(added, stopRate))) }, { statusText() })
+            autoCheck(stopAble, "auto stop: the bar has gone", { !intervalBar.isShown && autoRun == null })
+            if (stopAble && added > 0) undoLastShot()
+            autoCheck(stopAble, "auto stop: Undo shot takes the run back",
+                { frames().map { it.name } == stopBefore }, { "${frames().size} vs ${stopBefore.size}" })
+            autoLengthS = 0; autoRate = 0
+        })
+
         // ---- Tools, a sheet over the live picture ----
         //
         // Every check is made whatever the phone; one with no camera hole passes the
@@ -4785,7 +5212,7 @@ class CaptureActivity : Activity() {
             check("size: an unchanged size says nothing",
                 Export.sizeChangeNote(onDisk, onDisk) == null)
             check("size: a changed one does",
-                Export.sizeChangeNote(onDisk, Export.Size(640, 480)) != null)
+                Export.sizeChangeNote(onDisk, onDisk?.let { Export.Size(it.w - 16, it.h) }) != null)
         })
 
         steps.add("finish" to {
@@ -4955,6 +5382,9 @@ class CaptureActivity : Activity() {
             // answer: the renumber repair reads tmp_ names as already-final
             // positions, which is true of a delete and not of a paste.
             finishInterruptedRange(latest)?.let { pendingNotice = it }
+            // An auto-shoot run the process died inside: the frames it had finished join
+            // the film here, before the count is taken, and the rest of it is cleared.
+            landAutoRun(latest)
             frameCount = frameCountIn(latest)
             val nums = latest.listFiles { f: File -> f.name.startsWith("frame_") && f.name.endsWith(".jpg") }
                 ?.map { Projects.frameIndex(it.name) }?.sorted() ?: emptyList()
@@ -5167,7 +5597,7 @@ class CaptureActivity : Activity() {
             typeface = EarthViews.face(this@CaptureActivity, 500)
             dress()
             setPadding(dp(18), 0, dp(18), 0)
-            setOnClickListener { stopIntervalRun() }
+            setOnClickListener { if (autoRun != null) stopAutoRun() else stopIntervalRun() }
         }
         intervalBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -5912,6 +6342,7 @@ class CaptureActivity : Activity() {
     private fun toolActive(id: SettingId): Boolean = when (id) {
         SettingId.SELF_TIMER -> selfTimerSeconds > 0
         SettingId.INTERVAL -> intervalMs != 0L
+        SettingId.AUTO_SHOOT -> autoRate > 0 || autoRun != null
         SettingId.FOCUS_LOCK -> focusLockedAt != null
         SettingId.FOCUS_PULL -> pullActive
         SettingId.GUIDES -> guides.mode != GuideView.Mode.NONE
@@ -5980,6 +6411,8 @@ class CaptureActivity : Activity() {
                 selfTimerSeconds, getString(R.string.set_off)) { getString(R.string.set_seconds, it) })
             SettingId.INTERVAL -> SettingRow(id, value =
                 if (intervalMs == 0L) getString(R.string.set_off) else intervalLabel(intervalMs))
+            SettingId.AUTO_SHOOT -> SettingRow(id, value =
+                if (autoRate == 0) getString(R.string.set_off) else getString(R.string.auto_rate, autoRate))
             SettingId.TEST_SHOTS -> SettingRow(id, on = testMode)
             SettingId.MANUAL_CONTROLS -> SettingRow(id, on = manualPanel.visibility == View.VISIBLE)
             SettingId.PLAY_CHIP -> SettingRow(id, value = aids.quickLabel())
@@ -6069,6 +6502,7 @@ class CaptureActivity : Activity() {
                     else getString(R.string.set_timer_msg, selfTimerSeconds))
             }
             SettingId.INTERVAL -> openIntervalPanel()
+            SettingId.AUTO_SHOOT -> openAutoPanel()
             SettingId.TEST_SHOTS -> {
                 testMode = !testMode
                 status.text = getString(if (testMode) R.string.set_test_msg_on else R.string.set_test_msg_off)
@@ -6871,7 +7305,21 @@ class CaptureActivity : Activity() {
         while (holds.size < n) holds.add(1)
         while (holds.size > n) holds.removeAt(holds.lastIndex)
         FrameData.fit(frameMeta, n)
-        if (had && stated != n && stated > 0) {
+        // Frames of an interrupted auto-shoot run that joined the film as it was opened
+        // are not a timing file gone wrong: they are held one beat each, which is what
+        // they would have been given, and the file is brought up to them here.
+        val landed = autoJustLanded
+        autoJustLanded = 0
+        val afterRun = landed > 0 && stated < n
+        if (had && afterRun) saveTimings()
+        // And they are written down as the run they were, one step for Undo, before
+        // the history is brought into line with the film.
+        if (landed > 0) projectDir?.let { dir ->
+            runCatching {
+                History.recordGrowth(sequenceFs(dir), History.Kind.AUTO, holds.toList(), frameMeta.toList(), added = landed)
+            }.onFailure { android.util.Log.e("komadori", "a recovered run could not be written down", it) }
+        }
+        if (had && stated != n && stated > 0 && !afterRun) {
             android.util.Log.w("komadori",
                 "timing.txt held $stated holds for $n frames; adjusted from the end")
             pendingNotice = "The timing file did not match the film ($stated holds, " +
@@ -7101,6 +7549,10 @@ class CaptureActivity : Activity() {
      * window. Refusing from the UI side is what closes it.
      */
     private fun blockedByWork(what: String, evenWhileLanding: Boolean = true): Boolean {
+        if (autoRun != null) {
+            say(getString(R.string.auto_busy, what))
+            return true
+        }
         if (busy) {
             say("Still working on the last frame — $what again in a moment")
             return true
@@ -8239,8 +8691,13 @@ class CaptureActivity : Activity() {
         // film that renders squashed. With every frame unreadable it reported success
         // over a sequence nothing could open at all.
         val unreadable = sized.count { it == null }
-        val mixed = Export.mixedSizes(sizes)
-        val common = Export.commonSize(sizes)
+        // More than one SHAPE is more than one lens, and is warned about. Smaller frames
+        // of the same shape are an auto-shoot run among full stills: no mistake, so
+        // they are brought up to the film's size without a warning ([Export.fit]).
+        val fit = Export.fit(sizes)
+        val common = fit?.size
+        val mixed = fit?.mixedShapes == true
+        val scaled = fit?.scaled ?: 0
 
         // Crop to the delivery aspect that was composed against. Without this the
         // mask is only a guide and the exported film is the wrong shape.
@@ -8269,8 +8726,13 @@ class CaptureActivity : Activity() {
         // Prepended to whichever command is written below. It is a shell pre-pass
         // rather than a filter because the demuxer's rescale happens at decode, before
         // any -vf could undo it.
-        val preamble = if (!mixed || common == null) "" else
-            getString(R.string.export_mixed_preamble, Export.sizeSummary(sizes), common.w, common.h)
+        // A crop alone while it is enough (two lenses), because a crop is exact; the
+        // scale only once some frame is smaller than the film.
+        val preamble = when {
+            common == null || fit?.uneven != true -> ""
+            scaled == 0 -> getString(R.string.export_mixed_preamble, Export.sizeSummary(sizes), common.w, common.h)
+            else -> getString(R.string.export_fit_preamble, Export.sizeSummary(sizes), common.w, common.h)
+        }
 
         // Keying goes in the export rather than the capture: the frames stay exactly
         // as shot, and the key can be re-run with different tolerances without
@@ -8345,7 +8807,9 @@ class CaptureActivity : Activity() {
             val faded = Fades.totalBeats(holds, exportOptions, baseFps)
             say("Wrote export.txt — ${fs.size} frames, $total at ${baseFps}fps, " +
                 Length.of(total, baseFps) +
-                (if (exportOptions.hasFades) ", ${Length.of(faded, baseFps)} with fades" else ""))
+                (if (exportOptions.hasFades) ", ${Length.of(faded, baseFps)} with fades" else "") +
+                (if (scaled > 0 && common != null) " · " + resources.getQuantityString(
+                    R.plurals.export_scaled_note, scaled, scaled, common.toString()) else ""))
         }
     }
 
@@ -8410,10 +8874,11 @@ class CaptureActivity : Activity() {
         if (blockedByWork("export it")) return
         val fs = frames()
         if (fs.isEmpty()) { say(getString(R.string.mp4_no_frames)); return }
-        // The size every frame can supply, as the desktop export crops to: frames
-        // from two lenses differ by sixteen pixels, and the encoder crops each one
-        // to this shape rather than squashing it.
-        val common = Export.commonSize(fs.mapNotNull { frameSize(it) })
+        // The film's size, as the desktop export has it ([Export.fit]): frames from two
+        // lenses differ by sixteen pixels, and the encoder crops each one to this
+        // shape rather than squashing it; the smaller frames of an auto-shoot run are
+        // the same shape, and the encoder scales each one up to it.
+        val common = Export.fit(fs.mapNotNull { frameSize(it) })?.size
             ?: run { say(getString(R.string.mp4_no_size), true); return }
         val ratio = ASPECTS.getOrElse(aspectIndex) { ASPECTS[0] }.second
         val size = Mp4Plan.deliverySize(Mp4Plan.Dims(common.w, common.h), ratio)
@@ -9338,7 +9803,8 @@ class CaptureActivity : Activity() {
      */
     private fun paintShutter() {
         if (!::shutter.isInitialized) return
-        val refused = busy || controller.isCapturing
+        // While an auto-shoot run is recording, the shutter is how it is stopped.
+        val refused = (busy && autoRun?.recording != true) || controller.isCapturing
         (shutter.background as? android.graphics.drawable.GradientDrawable)?.setColor(
             if (refused) Earth.SHUTTER_REFUSED else Earth.CLAY)
     }
@@ -10077,7 +10543,7 @@ class CaptureActivity : Activity() {
                 say(getString(R.string.paste_size_unreadable), warn = true)
                 return false
             }
-            if (here.w != clip.width || here.h != clip.height) {
+            if (!Clip.fitsFilm(here, clip.width, clip.height)) {
                 show(AlertDialog.Builder(this)
                     .setTitle("Different frame size")
                     .setMessage(
@@ -10125,7 +10591,7 @@ class CaptureActivity : Activity() {
                 say(getString(R.string.frames_other_unreadable, name), warn = true)
                 return false
             }
-            if (there.w != clip.width || there.h != clip.height) {
+            if (!Clip.fitsFilm(there, clip.width, clip.height)) {
                 say(getString(R.string.frames_other_size, "${clip.width}x${clip.height}", clip.from,
                     name, there.toString()), warn = true)
                 return false
@@ -11005,6 +11471,8 @@ class CaptureActivity : Activity() {
             History.Kind.SHOT -> one(R.string.history_shot, R.string.history_shots)
             History.Kind.ADDED -> one(R.string.history_added, R.string.history_added_run)
             History.Kind.IMPORT -> one(R.string.history_import, R.string.history_import_run)
+            History.Kind.AUTO -> (n(1) - n(0) + 1).coerceAtLeast(1).let {
+                resources.getQuantityString(R.plurals.history_auto, it, it) }
             History.Kind.RESHOOT -> getString(R.string.history_reshoot, n(0))
             History.Kind.INSERT -> getString(R.string.history_insert, n(0))
             History.Kind.DELETE -> getString(R.string.history_delete, n(0))
@@ -12071,6 +12539,7 @@ class CaptureActivity : Activity() {
         if (recoverSwaps(dir) > 0) say("Put back a frame move that was interrupted — nothing was lost")
         repairInterruptedRenumber(dir)
         finishInterruptedRange(dir)?.let { say(it, warn = true) }
+        landAutoRun(dir)
         framesAtStart = Headroom.rebase(framesAtStart, frameCount, frameCountIn(dir))
         frameCount = frameCountIn(dir)
         val dngBefore = controller.dngEnabled
@@ -12178,6 +12647,8 @@ class CaptureActivity : Activity() {
     private fun setInterval(ms: Long) {
         if (intervalRunning) stopInterval()
         intervalMs = ms
+        // One unattended run at a time: an interval set takes auto shoot off.
+        if (ms > 0L && autoRun == null) autoRate = 0
         say(if (intervalMs > 0) getString(R.string.interval_armed, intervalLabel(intervalMs))
             else getString(R.string.interval_off))
     }
@@ -12215,9 +12686,377 @@ class CaptureActivity : Activity() {
         say(resources.getQuantityString(R.plurals.interval_stopped, taken, taken))
     }
 
+    // ---- Auto shoot: the film's own rate, in real time, by itself ----
+
+    /** Frames a second of the armed run; 0 is off. Armed in Tools, started by the shutter. */
+    private var autoRate = 0
+
+    /** The rate chosen in the panel, kept while auto shoot is off; 0 is the film's own. */
+    private var autoChosenRate = 0
+
+    /** Seconds of film a run takes; 0 is until Stop. */
+    private var autoLengthS = 0
+
+    /** The run going now: from the press that starts it until its frames have joined the film. */
+    private var autoRun: AutoRun? = null
+    private var autoFrames = 0
+    private var autoSaveDone = 0
+    private var autoSaveTotal = 0
+    private var autoStoppedByPause = false
+
+    /** The harness's look at a run while it is going: called once, at its first frames. */
+    private var autoProbe: (() -> Unit)? = null
+
+    /** The could-not-keep-up dialog, while it is up. */
+    private var autoShortDialog: AlertDialog? = null
+
+    /** What the last run came to, for the harness. */
+    private var autoLast: AutoRun.Ended? = null
+    private var autoLastAdded = 0
+
+    /** Frames [landAutoRun] has just joined to the film being opened, for the timing load that follows. */
+    private var autoJustLanded = 0
+
+    private var autoOptionsKey = ""
+    private var autoOptionsCached: AutoRun.Options? = null
+
+    /** What the open camera can do for auto shoot, or null while no camera is open. */
+    private fun autoOptions(): AutoRun.Options? {
+        val cam = controller.autoCamera() ?: return null
+        val key = "${cam.still.width}x${cam.still.height}/${cam.streams.hashCode()}/${cam.ranges.hashCode()}"
+        autoOptionsCached?.let { if (key == autoOptionsKey) return it }
+        return AutoRun.options(cam).also { autoOptionsCached = it; autoOptionsKey = key }
+    }
+
+    private fun autoLengthPhrase() =
+        if (autoLengthS <= 0) getString(R.string.auto_until_stop_phrase)
+        else getString(R.string.auto_length_phrase, autoLengthS)
+
+    /**
+     * Arm or disarm auto shoot. Zero is off. Arming only arms: the shutter starts the
+     * run, as it starts an interval, so nothing is taken behind the Tools sheet.
+     */
+    private fun setAutoRate(rate: Int) {
+        if (autoRun != null) return
+        autoRate = rate
+        if (rate > 0) {
+            autoChosenRate = rate
+            // One unattended run at a time: arming this takes the interval off.
+            if (intervalRunning) stopInterval()
+            intervalMs = 0
+            say(getString(R.string.auto_armed, rate, autoLengthPhrase()))
+        } else say(getString(R.string.auto_off))
+    }
+
+    private fun openAutoPanel() {
+        val o = autoOptions()
+        val choices = o?.choices(baseFps) ?: emptyList()
+        if (o == null || choices.isEmpty()) {
+            show(AlertDialog.Builder(this)
+                .setTitle(getString(R.string.set_auto_shoot))
+                .setMessage(getString(if (o == null) R.string.auto_no_camera else R.string.auto_none))
+                .setNegativeButton("Close", null))
+            return
+        }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(4), dp(16), dp(4))
+        }
+        val dialog = arrayOfNulls<AlertDialog>(1)
+        fun title() =
+            if (autoRate == 0) getString(R.string.auto_title_off) else getString(R.string.auto_title_on, autoRate)
+        fun rebuild() {
+            body.removeAllViews()
+            // The rate a run would take: the one chosen, else the film's own, and never
+            // more than this camera delivers.
+            val rate = (if (autoRate > 0) autoRate else autoChosenRate).takeIf { it in choices }
+                ?: AutoShoot.defaultRate(baseFps, choices)
+            body.addView(chipRow(getString(R.string.set_auto_shoot), listOf(
+                chip(getString(R.string.set_off), autoRate == 0) { setAutoRate(0); rebuild() },
+                chip(getString(R.string.auto_on), autoRate != 0) { setAutoRate(rate); rebuild() })))
+            body.addView(chipRow(getString(R.string.auto_rate_title), choices.map { r ->
+                chip("$r", r == rate) { setAutoRate(r); rebuild() }
+            }))
+            body.addView(chipRow(getString(R.string.auto_length_title), AutoShoot.LENGTHS.map { l ->
+                chip(if (l == 0) getString(R.string.auto_until_stop) else getString(R.string.set_seconds, l),
+                    l == autoLengthS) {
+                    autoLengthS = l
+                    if (autoRate > 0) say(getString(R.string.auto_armed, autoRate, autoLengthPhrase()))
+                    rebuild()
+                }
+            }))
+            val first = AutoRun.plan(o, rate, autoLengthS, controller.jpegOrientation)?.tries?.firstOrNull()?.framing
+            val turned = (controller.jpegOrientation / 90) % 2 != 0
+            val lines = listOfNotNull(
+                getString(R.string.auto_how),
+                first?.let { getString(R.string.auto_size, if (turned) it.h else it.w, if (turned) it.w else it.h) },
+                getString(R.string.auto_film_rate, baseFps) +
+                    (if (o.maxFps < minOf(baseFps, AutoShoot.MAX_RATE)) " " + getString(R.string.auto_camera_top, o.maxFps) else ""),
+            )
+            body.addView(TextView(this@CaptureActivity).apply {
+                text = lines.joinToString("\n\n")
+                textSize = 11f
+                quiet()
+                setPadding(0, dp(12), 0, dp(4))
+            })
+            dialog[0]?.setTitle(title())
+        }
+        rebuild()
+        dialog[0] = show(AlertDialog.Builder(this)
+            .setTitle(title())
+            .setView(ScrollView(this).apply { addView(body) })
+            .setNegativeButton("Close", null))
+    }
+
+    /**
+     * Start the armed run: the shutter's press while auto shoot is armed. Refused, with
+     * the reason, when the film is being worked on, when the camera has no stream for
+     * it, when the battery is nearly flat, or when there is no room for the run.
+     */
+    private fun startAutoRun(): Boolean {
+        val rate = autoRate
+        if (rate <= 0 || autoRun != null) return false
+        if (blockedByWork("shoot")) return false
+        if (testMode) { say(getString(R.string.auto_no_test), warn = true); return false }
+        if (aim != Aim.APPEND) { say(getString(R.string.auto_no_aim), warn = true); return false }
+        aids.stopPlay()
+        val o = autoOptions() ?: run { say(getString(R.string.auto_no_camera), warn = true); return false }
+        val plan = AutoRun.plan(o, rate, autoLengthS, controller.jpegOrientation)
+            ?: run { say(getString(R.string.auto_no_stream, rate), warn = true); return false }
+        val batt = battNow()
+        val charging = runCatching {
+            getSystemService(android.os.BatteryManager::class.java).isCharging }.getOrDefault(false)
+        if (AutoShoot.batteryTooLow(batt, charging)) {
+            say(getString(R.string.auto_low_battery, batt), warn = true)
+            return false
+        }
+        val dir = requireProjectDir()
+        // Room for the recording and for the frames made from it, counted before the
+        // first picture: a run that fills the card half way through is a run lost.
+        val first = plan.tries.first()
+        val fits = AutoShoot.secondsThatFit(dir.usableSpace, first.framing.w, first.framing.h, first.bitrate, rate)
+        val need = if (autoLengthS > 0) autoLengthS else AutoShoot.MIN_OPEN_S
+        if (need > fits) {
+            say(if (autoLengthS > 0) getString(R.string.auto_no_room_for, autoLengthS, rate, fits)
+                else getString(R.string.auto_no_room), warn = true)
+            return false
+        }
+        cancelSelfTimer(null)
+        // Held from here until the frames have joined the film: no edit, shot or
+        // export starts under a run, and none of them is told "in a moment" either.
+        busy = true
+        autoFrames = 0
+        autoSaveDone = 0
+        autoSaveTotal = 0
+        val run = AutoRun(controller, dir, plan, autoListener)
+        autoRun = run
+        paintIntervalBar()
+        run.start()
+        return true
+    }
+
+    /** Stop pressed (the bar's, or the shutter while a run is going). */
+    private fun stopAutoRun() {
+        val run = autoRun ?: return
+        if (run.saving) { say(getString(R.string.auto_saving_wait)); return }
+        run.stop()
+        paintIntervalBar()
+    }
+
+    private val autoListener = object : AutoRun.Listener {
+        override fun autoStarted(run: AutoRun, tried: AutoRun.Try) {
+            if (autoRun !== run) return
+            paintIntervalBar()
+            say(getString(R.string.auto_started, run.plan.rate))
+        }
+        override fun autoProgress(run: AutoRun, frames: Int) {
+            if (autoRun !== run) return
+            autoFrames = frames
+            paintIntervalBar()
+            autoProbe?.let { autoProbe = null; runCatching(it) }
+        }
+        override fun autoSaving(run: AutoRun, done: Int, total: Int) {
+            if (autoRun !== run) return
+            autoSaveDone = done
+            autoSaveTotal = total
+            paintIntervalBar()
+        }
+        override fun autoEnded(run: AutoRun, ended: AutoRun.Ended) = finishAutoRun(run, ended)
+    }
+
+    /** The bar while an auto-shoot run is going: the rate, how far it has got, and Stop. */
+    private fun paintAutoBar() {
+        val run = autoRun ?: return
+        val rate = run.plan.rate
+        val line = when {
+            run.saving ->
+                if (autoSaveTotal > 0) getString(R.string.auto_saving, autoSaveDone, autoSaveTotal)
+                else getString(R.string.auto_finishing)
+            !run.recording -> getString(R.string.auto_starting)
+            else -> resources.getQuantityString(R.plurals.auto_frames, autoFrames, autoFrames) +
+                " · " + Length.of(autoFrames, rate)
+        }
+        intervalText.text = getString(R.string.auto_running, rate) + "\n" + line
+        // Once the run has ended there is nothing left for Stop to stop.
+        intervalStop.visibility = if (run.saving) View.GONE else View.VISIBLE
+        intervalBar.visibility = View.VISIBLE
+        paintShutter()
+    }
+
+    /**
+     * The run's waiting frames become the film's last frames, and one step of its
+     * history: Undo takes the whole run back, Redo puts it back.
+     *
+     * In this order because of what a kill leaves at each point. Killed while the
+     * frames are renamed: the next open renames the rest ([landAutoRun]) and writes
+     * down the ones it finds as frames that were added. Killed after the renames and
+     * before the record: the same, with nothing left to rename. Either way the film is
+     * whole, and every frame the run saved is in it.
+     */
+    private fun joinAutoFrames(dir: File): Int {
+        val fs = sequenceFs(dir)
+        val added = AutoLanding.land(fs)
+        if (added <= 0) return 0
+        FrameData.fit(frameMeta, holds.size)
+        repeat(added) { frameCount++; holds.add(1); frameMeta.add(FrameMeta.NONE) }
+        saveTimings()
+        History.recordGrowth(fs, History.Kind.AUTO, holds.toList(), frameMeta.toList(), added = added)
+        refreshHistory("")
+        val all = frames()
+        all.lastOrNull()?.let { last ->
+            // No raw was taken for these, and none is owed: the mark says so, or the
+            // next start would report every one of them as a save that did not finish.
+            Bookmark.write(dir, Bookmark.Mark(Projects.frameIndex(last.name), all.size, false))
+            lastLuma = thumbFor(last)?.let { Luma.of(it) } ?: lastLuma
+            if (lastFrameSize == null) lastFrameSize = frameSize(last)
+        }
+        updateHeadroom()
+        refreshOnion()
+        if (::reviewBar.isInitialized && reviewBar.visibility == View.VISIBLE) {
+            reviewIndex = reviewIndex.coerceIn(0, (all.size - 1).coerceAtLeast(0))
+            showReviewFrame()
+        }
+        repaintStatus()
+        return added
+    }
+
+    /** A run has ended: its frames join the film, and what happened is said plainly. */
+    private fun finishAutoRun(run: AutoRun, e: AutoRun.Ended) {
+        if (autoRun !== run) return
+        autoRun = null
+        autoLast = e
+        autoLastAdded = 0
+        if (isDestroyed) {
+            // This screen is gone. The frames wait in the film's folder; the screen that
+            // is up now takes them, or the film does when it is next opened.
+            busy = false
+            AutoRun.orphan?.invoke(run.film)
+            return
+        }
+        val here = projectDir == run.film
+        var added = 0
+        try {
+            if (e.waiting > 0 && here) added = joinAutoFrames(run.film)
+        } catch (t: Throwable) {
+            android.util.Log.e("komadori", "an auto-shoot run could not join the film", t)
+        } finally {
+            busy = false
+        }
+        autoLastAdded = added
+        paintIntervalBar()
+        android.util.Log.i(AutoRun.TAG, "run over: ${e.end}, ${e.waiting} frames saved, $added joined the film" +
+            (e.pick?.let { ", ${it.filled} filled" } ?: "") + (e.trouble?.let { " -- $it" } ?: ""))
+        if (!e.began) {
+            // Still armed: nothing was taken, and the next press may well work.
+            say(getString(when (e.end) {
+                AutoRun.End.BUSY -> R.string.auto_busy_camera
+                AutoRun.End.NO_STREAM -> R.string.auto_failed_start
+                else -> R.string.auto_no_camera
+            }), warn = true)
+            return
+        }
+        // As an interval is: the run is over, and the next press is a plain frame.
+        autoRate = 0
+        if (e.waiting > 0 && !here) { say(getString(R.string.auto_other_film), warn = true); return }
+        val rate = run.plan.rate
+        val pick = e.pick
+        val notes = mutableListOf<String>()
+        when (e.end) {
+            AutoRun.End.CEILING -> notes.add(getString(R.string.auto_end_ceiling, AutoShoot.CEILING_S))
+            AutoRun.End.ROOM -> notes.add(getString(R.string.auto_end_room))
+            AutoRun.End.CAMERA -> notes.add(getString(R.string.auto_end_camera))
+            AutoRun.End.FAILED -> notes.add(getString(R.string.auto_end_failed))
+            else -> {}
+        }
+        if (pick != null && added < pick.frames) notes.add(getString(
+            if (e.outOfRoom) R.string.auto_partial_room else R.string.auto_partial, added, pick.frames))
+        e.info?.let { i ->
+            if (i.darker) notes.add(getString(R.string.auto_darker))
+            else if (i.shortened) notes.add(getString(R.string.auto_shortened))
+        }
+        // Never silently: a phone that could not hold the rate says so, with the
+        // figures, and is offered the rate it did hold for next time. A picture or
+        // two repeated in a run that otherwise held the rate is said in the line.
+        val report = pick?.takeIf { added > 0 }
+            ?.let { AutoShoot.report(it, rate, autoOptions()?.choices(baseFps) ?: AutoShoot.RATES) }
+        if (report != null && report.short && report.managed >= rate) notes.add(
+            resources.getQuantityString(R.plurals.auto_filled, report.filled, report.filled))
+        val size = if (added > 0 && e.w > 0) Export.Size(e.w, e.h) else null
+        Export.sizeChangeNote(lastFrameSize, size)?.let { notes.add(it) }
+        val head = if (added > 0) resources.getQuantityString(R.plurals.auto_added, added, added, Length.of(added, rate))
+            else getString(R.string.auto_none_taken)
+        say((listOf(head) + notes).joinToString(" · "), warn = notes.isNotEmpty() || added == 0)
+        if (report != null && report.short && report.managed < rate) {
+            val b = AlertDialog.Builder(this)
+                .setTitle(getString(R.string.auto_short_title))
+                .setMessage(getString(R.string.auto_short_body, report.managed, rate, report.filled, report.frames))
+                .setNegativeButton("Close", null)
+            report.suggest?.let { lower ->
+                b.setPositiveButton(getString(R.string.auto_short_lower, lower)) { _, _ ->
+                    autoChosenRate = lower
+                    say(getString(R.string.auto_lower_set, lower))
+                }
+            }
+            autoShortDialog = show(b)
+        }
+    }
+
+    /**
+     * A film being opened: frames an auto-shoot run had finished saving when the app
+     * was killed join the film's end, and whatever else the run left is cleared. Before
+     * the frames are counted; the timing load that follows gives each its beat and
+     * writes them down as one step ([loadTimings]). Not while a run in this film is
+     * still being saved.
+     */
+    private fun landAutoRun(dir: File): Int {
+        if (AutoRun.inFlight(dir)) return 0
+        val fs = sequenceFs(dir)
+        val n = runCatching { AutoLanding.land(fs) }.getOrDefault(0)
+        if (n <= 0) return 0
+        android.util.Log.i(AutoRun.TAG, "an interrupted run: $n finished frames joined ${dir.name}")
+        // Whole frames with no raw owed, so the mark moves past them.
+        val count = Reorder.frames(fs).size
+        Bookmark.read(dir)?.let { Bookmark.write(dir, Bookmark.Mark(count, count, it.dng)) }
+        autoJustLanded = n
+        val note = resources.getQuantityString(R.plurals.auto_recovered, n, n)
+        if (::status.isInitialized) say(note, warn = true) else pendingNotice = note
+        return n
+    }
+
+    /** A run that outlived the screen that started it has finished saving into [dir]. */
+    private val autoOrphan: (File) -> Unit = { dir ->
+        if (!isDestroyed && projectDir == dir && autoRun == null && !busy && landing.get() == 0) {
+            val n = runCatching { joinAutoFrames(dir) }.getOrDefault(0)
+            if (n > 0) say(resources.getQuantityString(R.plurals.auto_added, n, n, Length.of(n, baseFps)))
+        }
+    }
+
     /** The bar over the picture: shown exactly while a run is going, with how far it has got. */
     private fun paintIntervalBar() {
         if (!::intervalBar.isInitialized) return
+        // The same bar says an auto-shoot run: only one of the two can be going.
+        if (autoRun != null) { paintAutoBar(); return }
+        intervalStop.visibility = View.VISIBLE
         if (!intervalRunning) { intervalBar.visibility = View.GONE; return }
         val taken = (frameCount - intervalStartCount).coerceAtLeast(0)
         intervalText.text = getString(R.string.interval_running, intervalLabel(intervalMs)) + "\n" +
@@ -12816,17 +13655,22 @@ class CaptureActivity : Activity() {
         // cost two presses; the loop runs until it is stopped, and the hand that reaches
         // for the shutter has seen what it wanted and is ready for the next frame.
         if (aids.isPlaying) aids.stopPlay()
+        // An auto-shoot run: the press that ends it. Once it has ended and its frames
+        // are being saved there is nothing for a press to do, and it says so.
+        if (autoRun != null) { stopAutoRun(); return }
         // An interval: the press that starts it, and the press that stops it. Pressing
         // during a run used to add a stray frame and leave the run going.
         if (intervalRunning) { stopIntervalRun(); return }
         if (intervalMs > 0L) { startIntervalRun(); return }
         if (selfTimerAt != 0L) { cancelSelfTimer(getString(R.string.timer_canceled)); return }
-        if (selfTimerSeconds <= 0) { shoot(); return }
+        // With auto shoot armed the press starts the run, and a self-timer counts down
+        // to the run's start: time to get a hand out of the picture.
+        if (selfTimerSeconds <= 0) { if (autoRate > 0) startAutoRun() else shoot(); return }
         // A remote can send a shutter before the views are built -- the key handler
         // guards reviewBar with isInitialized for exactly that reason, one screen up.
         // countdown is lateinit, so counting down on it would be the crash that guard
         // exists to avoid. With nothing to count down on, take the frame directly.
-        if (!::countdown.isInitialized) { shoot(); return }
+        if (!::countdown.isInitialized) { if (autoRate > 0) startAutoRun() else shoot(); return }
         // There is one countdown view and the interval is already driving it. Two
         // runnables writing the same number would show whichever wrote last, so the
         // display would name neither wait -- and an unattended run is not a shot the
@@ -12854,7 +13698,7 @@ class CaptureActivity : Activity() {
             if (left <= 0L) {
                 selfTimerAt = 0L
                 countdown.visibility = View.GONE
-                shoot()
+                if (autoRate > 0) startAutoRun() else shoot()
                 return
             }
             // Rounded up, so a 3s timer reads 3, 2, 1 rather than opening on 2.
@@ -13267,6 +14111,10 @@ class CaptureActivity : Activity() {
         ui.removeCallbacks(warningExpiry)
         warningUntil = 0L
         if (intervalRunning) intervalStoppedByPause = true
+        // An auto-shoot run ends when the camera closes, just below, and what it took
+        // is still saved; one that was only armed is disarmed, like the interval.
+        if (autoRun?.recording == true) autoStoppedByPause = true
+        autoRate = 0
         // A countdown left running would fire the shutter into a camera that onPause
         // has already closed, or land a frame in a sequence nobody is looking at.
         if (selfTimerAt != 0L) timerStoppedByPause = true
@@ -13703,6 +14551,7 @@ class CaptureActivity : Activity() {
         // coincided with either of the others.
         val cancelled = mutableListOf<String>()
         if (intervalStoppedByPause) cancelled.add("the interval")
+        if (autoStoppedByPause) cancelled.add(getString(R.string.away_auto))
         if (aimStoppedByPause) cancelled.add("the armed reshoot")
         if (timerStoppedByPause) cancelled.add("the self-timer countdown")
         val nextNotice = if (cancelled.isEmpty()) null else {
@@ -13713,6 +14562,7 @@ class CaptureActivity : Activity() {
         }
         if (nextNotice != null) pendingNotice = nextNotice
         intervalStoppedByPause = false
+        autoStoppedByPause = false
         aimStoppedByPause = false
         timerStoppedByPause = false
         runCatching {
@@ -13735,6 +14585,9 @@ class CaptureActivity : Activity() {
         // Queued frames still finish: shutdown lets them run and only refuses new ones.
         uprightWorker.shutdown()
         runCatching { shutterSound.release() }
+        // A run still going ends here; what it took is saved and joins the film later.
+        autoRun?.stop()
+        if (AutoRun.orphan === autoOrphan) AutoRun.orphan = null
         stopInterval()
         stopPlayback()
         // Everything, rather than a list that has to be kept in step with the posts.

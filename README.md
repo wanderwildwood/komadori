@@ -95,6 +95,14 @@ E Ink screen too.
 - **Interval capture** with a visible countdown: choose the rate in Tools, the shutter
   starts it, and a bar over the picture says it is running and offers Stop (the shutter
   stops it too)
+- **Auto shoot**, for a puppet that holds a pose while the world around it moves: the
+  camera shoots by itself in real time, at 8 to 30 frames a second (the film's own rate
+  to begin with), until Stop or for a set length of film, so the shot cuts in at the
+  film's own pace. Focus, exposure and color are held for the run. Its frames come from
+  the camera's video stream: the film's shape, a little softer than a full still. They
+  join the film as ordinary frames and the whole run is one step for Undo. A phone that
+  could not hold the rate says so afterwards and offers the rate it did hold; the
+  exports bring the run's smaller frames up to the film's size
 - **Shutter** on volume keys and Bluetooth remotes, with a flash and a sound
 - **Drift warning** after every frame, and a check across the whole film
 - **Camera-movement warning**, which is the other half of that. A knocked tripod is
