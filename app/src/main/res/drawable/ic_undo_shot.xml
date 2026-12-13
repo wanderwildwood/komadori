@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A lens with an arrow back: take the last shot back. Fine even line, 24 grid; the colour comes from the tint. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:pathData="M20 13 C20 16.314 17.314 19 14 19 C10.686 19 8 16.314 8 13 C8 9.686 10.686 7 14 7 C17.314 7 20 9.686 20 13 Z M8 6 L4 10 L8 14 M4 10 L10 10"
+        android:strokeColor="@color/earth_text" android:strokeWidth="1.5"
+        android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000" />
+</vector>

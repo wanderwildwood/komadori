@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Three lines: the Controls button (show the controls). -->
+<!-- Three sliders: the Controls button (show the controls). Fine even line, 24 grid; the colour comes from the tint. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="16dp" android:height="16dp" android:viewportWidth="16" android:viewportHeight="16">
-    <path android:pathData="M2,4h12M2,8h12M2,12h12"
-        android:strokeColor="@color/earth_text" android:strokeWidth="1.5" android:fillColor="#00000000" />
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:pathData="M4 7 L20 7 M4 12 L20 12 M4 17 L20 17 M11 7 C11 8.105 10.105 9 9 9 C7.895 9 7 8.105 7 7 C7 5.895 7.895 5 9 5 C10.105 5 11 5.895 11 7 Z M17 12 C17 13.105 16.105 14 15 14 C13.895 14 13 13.105 13 12 C13 10.895 13.895 10 15 10 C16.105 10 17 10.895 17 12 Z M10 17 C10 18.105 9.105 19 8 19 C6.895 19 6 18.105 6 17 C6 15.895 6.895 15 8 15 C9.105 15 10 15.895 10 17 Z"
+        android:strokeColor="@color/earth_text" android:strokeWidth="1.5"
+        android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000" />
 </vector>

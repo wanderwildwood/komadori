@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Two overlapping frames with a line between: flip to the last frame. Fine even line, 24 grid; the colour comes from the tint. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="24" android:viewportHeight="24">
+    <path android:pathData="M3 6 L14 6 L14 18 L3 18 Z M10 6 L21 6 L21 18 L10 18 Z M12 3 L12 21"
+        android:strokeColor="@color/earth_text" android:strokeWidth="1.5"
+        android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000" />
+</vector>

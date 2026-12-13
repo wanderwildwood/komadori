@@ -128,6 +128,7 @@ class ViewfinderBar(
 
     /** As [layoutFor] was last told. */
     private var onSide = false
+    private var scale = 1f
 
     private var shownKey: String? = null
     private var gen = 0
@@ -238,8 +239,7 @@ class ViewfinderBar(
         countBox.visibility = if (on) View.GONE else View.VISIBLE
         toggle.text = context.getString(if (on) R.string.bar_hide else R.string.bar_controls)
         toggle.contentDescription = context.getString(if (on) R.string.bar_hide_desc else R.string.bar_controls_desc)
-        val icon = context.getDrawable(if (on) R.drawable.ic_hide else R.drawable.ic_controls)
-        toggle.setCompoundDrawablesRelativeWithIntrinsicBounds(icon, null, null, null)
+        IconLabel.put(toggle, if (on) Icons.HIDE else Icons.CONTROLS, sizeDp = 18f * scale, gapDp = 6f * scale)
     }
 
     /** Show the last frame (or an empty box) and the count. */
@@ -287,6 +287,7 @@ class ViewfinderBar(
         val c = context
         fun px(v: Float) = c.dpPx(v * f)
         onSide = landscape
+        scale = f
 
         setPadding(px(8f) + clear.left, px(8f) + clear.top, px(8f) + clear.right, px(8f) + clear.bottom)
         gravity = if (landscape) Gravity.CENTER_VERTICAL else Gravity.CENTER_HORIZONTAL
@@ -316,8 +317,7 @@ class ViewfinderBar(
         }
 
         toggle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f * f)
-        toggle.compoundDrawablePadding = px(8f)
-        toggle.setPadding(px(10f), 0, px(12f), 0)
+        toggle.setPadding(px(10f), 0, px(10f), 0)
         toggle.minWidth = px(88f)
         toggle.layoutParams = FrameLayout.LayoutParams(-2, px(48f), Gravity.CENTER)
 
