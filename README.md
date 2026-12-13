@@ -8,6 +8,15 @@ reaches only some of a phone's lenses and this one reaches all of them.
 `com.wanderwildwood.komadori` · release-signed from its first install · Android 12+
 (API 31), developed against Android 16 / API 36.
 
+<p>
+<img src="screenshots/capture.png" width="49%" alt="The capture screen over a film of a felted bear holding a small carved wooden spoon: exposure locked (Lock · on), onion skin on (Onion 1) with the previous frame showing faintly over the live picture, the round shutter and the Review, Play, Compare, Undo shot and Tools buttons on the right.">
+<img src="screenshots/review.png" width="49%" alt="Review for a film called spoon study, 130 frames and 5.4 seconds: the current frame on the left, with a strip of thumbnails, Prev, Play and Next, then Reshoot, Insert, Move and Delete, and Timing, Frames, Export and More.">
+</p>
+<p>
+<img src="screenshots/frames.png" width="49%" alt="The Frames view of the same film, a grid of numbered frames with five of them selected, and Copy, Cut, Move, Delete and Hold along the bottom.">
+<img src="screenshots/tools.png" width="49%" alt="The Tools sheet open over the capture screen: Self-timer, Interval and Test shots, then Manual controls, Focus lock, Focus peaking, Histogram and Focus pull, then Guides, Level and Reference picture.">
+</p>
+
 **Tested on:** Xiaomi 17 Ultra (where it began, and the phone it is most tested on),
 Pixel 4a, Mudita Kompakt.
 

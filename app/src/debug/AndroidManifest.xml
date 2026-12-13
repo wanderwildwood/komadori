@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Debug builds only: starts the demo feed (DemoFeed.kt), used to make the website and README pictures. -->
+    <application>
+        <provider
+            android:name=".DemoFeedInit"
+            android:authorities="${applicationId}.demofeed"
+            android:exported="false" />
+    </application>
+</manifest>
