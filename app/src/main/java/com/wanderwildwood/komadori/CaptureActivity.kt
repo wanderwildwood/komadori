@@ -54,8 +54,11 @@ class CaptureActivity : Activity() {
         const val REQ_IMPORT = 41
         /** Undo and Redo start here from the left, clear of Close (12 + 44 + 8). */
         const val HISTORY_LEFT_DP = 64
-        /** The running interval's bar, down from the top: under the countdown and the lens row. */
-        const val INTERVAL_BAR_TOP_DP = 92
+        /**
+         * The running interval's bar, down from the top: under the countdown, the lens row
+         * and the Onion button beneath that row (42 + 40 + 6 + 40, and a gap).
+         */
+        const val INTERVAL_BAR_TOP_DP = 134
         /** Review's corner shows the film's name cut to this many letters: no wider than the line under it, so Undo and Redo keep their room. */
         const val REVIEW_NAME_MAX = 12
         /** Recently deleted, on disk. The old name, kept so films deleted before still show. */
@@ -4667,7 +4670,7 @@ class CaptureActivity : Activity() {
             addView(intervalText, LinearLayout.LayoutParams(-2, -2))
             addView(intervalStop, LinearLayout.LayoutParams(-2, dp(48)))
         }
-        // Under the countdown and the lens row; placed in applyBarInsets.
+        // Under the countdown, the lens row and the Onion button; placed in fitBar.
         root.addView(intervalBar, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
             topMargin = dp(INTERVAL_BAR_TOP_DP)
         })
