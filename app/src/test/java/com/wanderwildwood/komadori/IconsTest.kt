@@ -83,7 +83,7 @@ class IconsTest {
 
     // No icon file is left out of the list (the launcher's own drawings aside).
     @Test fun `no icon file is outside the list`() {
-        val own = setOf("ic_frame", "ic_frame_mono", "ic_launcher_background")
+        val own = setOf("ic_robin", "ic_robin_mono", "ic_launcher_background")
         val files = dir.listFiles { f: File -> f.name.startsWith("ic_") && f.name.endsWith(".xml") }!!
             .map { it.name.removeSuffix(".xml") }.filter { it !in own }
         assertEquals(Icons.values().map { it.file }.sorted(), files.sorted())
