@@ -66,11 +66,14 @@ object Soundtrack {
      * The two halves of the desktop command that bring the sound in: the input, and
      * the output options. The track is cut at the film's end ([durationUs]) and the
      * film is never cut short to the track. [fromNormalised] is for the mixed-size
-     * pre-pass, which runs the command from a subdirectory.
+     * pre-pass, which runs the command from a subdirectory. [audioFilter] is an ffmpeg
+     * audio filter for the sound, such as the delay a fade in puts before it.
      */
-    fun commandArgs(trackName: String, durationUs: Long, fromNormalised: Boolean): Pair<String, String> {
+    fun commandArgs(trackName: String, durationUs: Long, fromNormalised: Boolean,
+                    audioFilter: String? = null): Pair<String, String> {
         val path = if (fromNormalised) "../$trackName" else trackName
         return "-i \"$path\" " to
-            "-map 0:v -map 1:a -c:a aac -b:a 192k -t ${seconds(durationUs)} "
+            "-map 0:v -map 1:a " + (audioFilter?.let { "-af $it " } ?: "") +
+                "-c:a aac -b:a 192k -t ${seconds(durationUs)} "
     }
 }
