@@ -50,7 +50,11 @@ private const val DEFAULT_FPS = 24
 
 class CaptureActivity : Activity() {
 
-    private companion object { const val REQ_IMPORT = 41 }
+    private companion object {
+        const val REQ_IMPORT = 41
+        /** Undo and Redo start here from the left, clear of Close (12 + 44 + 8). */
+        const val HISTORY_LEFT_DP = 64
+    }
 
 
     private lateinit var cm: CameraManager
@@ -534,8 +538,12 @@ class CaptureActivity : Activity() {
         pendingIncSeq = prefs.getInt("incSeq", 0)
         resumeOrDefer()
         loadTimings()
+        // After the recovery and the timing load: a shot that landed and was not
+        // written down before the process died is written down now.
+        projectDir?.let { syncHistory(it) }
 
         setContentView(buildUi())
+        refreshHistory()
         goFullscreen()
         // Restore what was remembered, after the views that hold it exist.
         onion.opacity = pendingOnionOpacity / 100f
@@ -1145,7 +1153,7 @@ class CaptureActivity : Activity() {
     private fun runFileMutationTest() {
         val tag = "komadori.filetest"
         /** Measured, then pinned. Update deliberately when checks are added. */
-        val EXPECTED_CHECKS = 346
+        val EXPECTED_CHECKS = 424
         fun md5(f: File): String = runCatching {
             val d = java.security.MessageDigest.getInstance("MD5")
             f.inputStream().use { ins ->
@@ -1243,7 +1251,7 @@ class CaptureActivity : Activity() {
         deleteCurrent()
         invariant("after delete of frame 3", start.filterIndexed { i, _ -> i != 2 })
 
-        undoDelete()
+        undoEdit()
         invariant("after undo", start)
 
         reviewIndex = 1
@@ -1259,14 +1267,14 @@ class CaptureActivity : Activity() {
         reviewIndex = frames().lastIndex
         deleteCurrent()
         invariant("after delete of the last frame", start.dropLast(1))
-        undoDelete()
+        undoEdit()
         invariant("after undoing that", start)
 
         // And the first.
         reviewIndex = 0
         deleteCurrent()
         invariant("after delete of the first frame", start.drop(1))
-        undoDelete()
+        undoEdit()
         invariant("after undoing that", start)
 
         // ---- the paths that need a capture, and the .originals path ----------
@@ -1298,6 +1306,15 @@ class CaptureActivity : Activity() {
             check("reshoot: no stale exposure backup left behind", !original(3).exists())
             invariantLoose("after reshoot", now.size).let { failures += it.failed; made += it.made }
         })
+        steps.add("take the reshoot back, then make it again" to {
+            // The take a reshoot replaced waits in the film's history, with its raw and
+            // its backup: Undo gives it back exactly, and Redo the new one.
+            val now = frames().map { md5(it) }
+            undoEdit()
+            invariant("after undoing the reshoot", start)
+            check("reshoot: Redo puts the new take back",
+                redoEdit() && frames().map { md5(it) } == now, "${frames().map { md5(it) }} vs $now")
+        })
         steps.add("reshoot frame 3 again, with the placement rigged to fail" to {
             reshootGuard = frames().map { md5(it) }
             reviewIndex = 2
@@ -1310,7 +1327,9 @@ class CaptureActivity : Activity() {
             // which nothing has ever looked for. The seam makes the placement refuse
             // without touching the target, which is the shape that matters: the
             // question is whether the old picture is still there afterwards.
-            placeFailFor = projectDir!!.path + "/frame_0003.jpg"
+            // A reshoot stages its picture under a new_ name and Reorder puts it in, as an
+            // insert does, so that is where the placement is made to refuse.
+            placeFailFor = projectDir!!.path + "/new_0001.jpg"
             shoot()
         })
         steps.add("check the reshoot that could not be placed cost nothing" to {
@@ -1749,9 +1768,14 @@ class CaptureActivity : Activity() {
             invariant("after cut", before.filterIndexed { i, _ -> i != 4 && i != 5 })
             check("cut: the frames are on the clipboard",
                 readClip()?.holds?.size == 2, "${readClip()?.holds?.size}")
-            val removed = projectDir?.let { File(it, ".removed") }
-            check("cut: a copy was kept in .removed",
-                (removed?.listFiles { f: File -> f.name.endsWith(".jpg") }?.size ?: 0) >= 2)
+            // Kept in the film's history now, in the cut's own step, for Undo.
+            val kept = projectDir?.let { d ->
+                History.readHead(sequenceFs(d))?.steps?.lastOrNull()?.let { id ->
+                    File(d, History.outSide(id)).listFiles { f: File ->
+                        f.name.endsWith(".jpg") && !f.name.endsWith(".orig.jpg") }?.size
+                }
+            } ?: 0
+            check("cut: the cut frames wait in the film's history", kept >= 2, "$kept")
         })
 
         steps.add("move a run to a different place in the film" to {
@@ -1912,7 +1936,8 @@ class CaptureActivity : Activity() {
             // the film should contain, so anything that comes out different is the
             // renumbering and nothing else.
             val order = Clip.identity(n0)
-            applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()))
+            applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
+                what = History.What(History.Kind.MOVE_FRAME, listOf(1, 1)))
             invariant("after renumbering a gapped sequence", before)
             check("gap: nothing survived under its old name",
                 (dir.listFiles { f: File -> f.name.startsWith("frame_") &&
@@ -2097,7 +2122,7 @@ class CaptureActivity : Activity() {
             reviewIndex = 2
             deleteCurrent()
             follows("a delete takes the deleted frame's data with it", n - 1)
-            undoDelete()
+            undoEdit()
             follows("an undo brings it back to the same picture", n)
 
             reviewIndex = 1
@@ -2155,16 +2180,15 @@ class CaptureActivity : Activity() {
             follows("a placed card carries its own", n + 1)
             deleteCurrent()      // insertCard left the review on the card
 
-            // An undo after a range cut has shortened the film goes back at the end
-            // (Projects.undoSlot), and its data with it.
+            // A delete and then a range cut, both taken back: the cut first, then the
+            // delete, each frame with its own data.
             reviewIndex = frames().lastIndex
             deleteCurrent()
             markIn = 0; markOut = 1; scope = Scope.RANGE
             copyRange(cut = true)
-            undoDelete()
-            follows("an undo after a range cut brings it back with its frame", n - 2)
-            reviewIndex = frames().lastIndex
-            pasteClip()
+            undoEdit()
+            undoEdit()
+            follows("two undos after a delete and a cut bring back both, with their data", n)
 
             // A move killed after its first rename: the frame waits under its swap
             // name, the timing was never rewritten, and recovery puts the picture
@@ -2259,6 +2283,105 @@ class CaptureActivity : Activity() {
             for (i in frameMeta.indices) frameMeta[i] = FrameMeta.NONE
             for (i in holds.indices) holds[i] = holdsBefore.getOrElse(i) { 1 }
             saveTimings()
+        })
+
+        // ------------------------------------------------- the film's history
+        //
+        // Every edit is a step of one history, walked by Undo and Redo through the same
+        // journaled path as the edits themselves (History, Reorder). The JVM tests kill
+        // it at every step; these check, by hash on real frames, that a walk back and
+        // forward lands on exactly the films it should, that the history outlives
+        // reopening the film, and that a shot the history never heard of -- the process
+        // killed between the frame landing and its record -- is written down then.
+        // Forty-two, twenty and nine checks, made unconditionally.
+        steps.add("history: five kinds of edit, walked back and forward by hash" to {
+            markIn = null; markOut = null; scope = Scope.FRAME
+            val s0 = frames().map { md5(it) }
+            val h0 = holds.toList()
+            check("history: enough frames to work with", s0.size >= 5, "${s0.size}")
+            reviewIndex = 1
+            deleteCurrent()
+            val s1 = frames().map { md5(it) }
+            reviewIndex = 0
+            moveFrame(1)
+            val s2 = frames().map { md5(it) }
+            val h2 = holds.toList()
+            reviewIndex = 2
+            applyHold(holdAt(2) + 1)
+            val h3 = holds.toList()
+            markIn = 0; markOut = 1; scope = Scope.RANGE
+            copyRange(cut = false)
+            reviewIndex = 2
+            pasteClip()
+            val s4 = frames().map { md5(it) }
+            markIn = 3; markOut = 4; scope = Scope.RANGE
+            copyRange(cut = true)
+            markIn = null; markOut = null; scope = Scope.FRAME
+            val s5 = frames().map { md5(it) }
+            val h5 = holds.toList()
+
+            undoEdit()
+            invariant("history: the cut undone", s4)
+            undoEdit()
+            invariant("history: the paste undone", s2)
+            check("history: and the hold set before it is still on its frame", holds.toList() == h3,
+                "${holds.toList()} vs $h3")
+            undoEdit()
+            check("history: the hold undone", holds.toList() == h2, "${holds.toList()} vs $h2")
+            undoEdit()
+            invariant("history: the nudge undone", s1)
+            undoEdit()
+            invariant("history: the delete undone", s0)
+            check("history: and every hold is as it was", holds.toList() == h0, "${holds.toList()} vs $h0")
+            repeat(5) { redoEdit() }
+            invariant("history: all five redone", s5)
+            check("history: with the holds they ended on", holds.toList() == h5, "${holds.toList()} vs $h5")
+            check("history: and the line says what the last Redo did",
+                historyLine.startsWith("Redone") && historyLine.contains("cut"), historyLine)
+            repeat(5) { undoEdit() }
+            invariant("history: all five undone again", s0)
+        })
+
+        steps.add("history: it outlives reopening the film" to {
+            val dir = projectDir!!
+            val s0 = frames().map { md5(it) }
+            reviewIndex = 1
+            deleteCurrent()
+            val s1 = frames().map { md5(it) }
+            // What opening the film from the catalogue does: recovery, timing, history.
+            switchTo(dir)
+            check("history: after reopening, the delete is there to undo",
+                historyState.undo?.kind == History.Kind.DELETE, "${historyState.undo}")
+            undoEdit()
+            invariant("history: the delete undone after reopening", s0)
+            check("history: and it can be made again", historyState.redo?.kind == History.Kind.DELETE,
+                "${historyState.redo}")
+            redoEdit()
+            invariant("history: the delete redone after reopening", s1)
+            undoEdit()
+            invariant("history: and undone once more", s0)
+        })
+
+        steps.add("history: a shot it never heard of is written down when the film is opened" to {
+            val dir = projectDir!!
+            val s0 = frames().map { md5(it) }
+            val last = frames().last()
+            // What a kill between a frame landing and its record leaves: the picture and
+            // its hold are in the film, and the history does not know.
+            last.copyTo(File(dir, "frame_%04d.jpg".format(s0.size + 1)))
+            holds.add(1)
+            FrameData.fit(frameMeta, holds.size)
+            saveTimings()
+            check("history: it does not know of the new frame",
+                History.readHead(sequenceFs(dir))?.n == s0.size, "${History.readHead(sequenceFs(dir))}")
+            switchTo(dir)
+            check("history: reopening wrote it down", historyState.undo?.kind == History.Kind.ADDED,
+                "${historyState.undo}")
+            undoEdit()
+            invariant("history: and Undo takes it back off the end", s0)
+            check("history: where it waits, whole",
+                File(dir, History.DIR).walkTopDown().any { it.isFile && it.name.endsWith(".jpg") &&
+                    !it.name.endsWith(".orig.jpg") && md5(it) == md5(last) })
         })
 
         steps.add("finish" to {
@@ -2369,7 +2492,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 192
+        val EXPECTED_CHECKS = 207
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -2763,6 +2886,7 @@ class CaptureActivity : Activity() {
                 "picture to ${reviewImage.right}, bar from ${reviewDock.left}, " +
                     "length ${reviewUi.summary.left}..${reviewUi.summary.right}, bar to ${reviewBar.bottom}")
             val inBand = onTheHoleBand(listOf("Close" to reviewUi.close, "length" to reviewUi.summary,
+                "Undo" to reviewUi.undo, "Redo" to reviewUi.redo,
                 "strip" to stripScroll, "label" to reviewLabel, "Timing" to reviewUi.timing, "Play" to playButton) +
                 row.filterNotNull().map { it.text.toString() to it })
             check("cutout: no Review control is in the camera hole's band", inBand.isEmpty(),
@@ -2815,13 +2939,61 @@ class CaptureActivity : Activity() {
                 frames().map { it.length() } == before, "${frames().size} vs ${before.size}")
             check("undo bar: and the bar goes away", !reviewUi.undoShowing)
             reviewImage.performLongClick()
-            check("chrome: bare takes Close and the length away with the bar",
-                reviewUi.close.visibility == View.GONE && reviewUi.summary.visibility == View.GONE)
+            check("chrome: bare takes Close, Undo, Redo and the length away with the bar",
+                reviewUi.close.visibility == View.GONE && reviewUi.summary.visibility == View.GONE &&
+                    reviewUi.history.visibility == View.GONE)
             reviewImage.performClick()
             closeReview()
             check("chrome: nothing of Review is left over the viewfinder",
                 reviewUi.close.visibility == View.GONE && reviewUi.summary.visibility == View.GONE &&
-                    !reviewUi.undoShowing)
+                    reviewUi.history.visibility == View.GONE && !reviewUi.undoShowing)
+        })
+
+        // ---- Undo and Redo at the top of Review ----
+        steps.add("open Review on the second frame, for Undo and Redo" to {
+            openReview()
+            reviewIndex = 1.coerceAtMost(maxOf(frames().lastIndex, 0))
+            showReviewFrame()
+        })
+        steps.add("Undo and Redo at the top take back an edit and make it again" to {
+            val before = frames().map { it.length() }
+            val at = reviewIndex
+            fun overlaps(a: View, b: View): Boolean {
+                val ra = android.graphics.Rect()
+                val rb = android.graphics.Rect()
+                return a.getGlobalVisibleRect(ra) && b.getGlobalVisibleRect(rb) && android.graphics.Rect.intersects(ra, rb)
+            }
+            check("history: Undo and Redo are at the top, labelled",
+                reviewUi.history.isShown && reviewUi.undo.text == getString(R.string.review_undo) &&
+                    reviewUi.redo.text == getString(R.string.review_redo),
+                "${reviewUi.undo.text} / ${reviewUi.redo.text}")
+            check("history: clear of Close and of the film's length",
+                listOf(reviewUi.undo, reviewUi.redo).none { overlaps(it, reviewUi.close) || overlaps(it, reviewUi.summary) },
+                "undo ${reviewUi.undo.left}..${reviewUi.undo.right}, redo ${reviewUi.redo.left}..${reviewUi.redo.right}, " +
+                    "close to ${reviewUi.close.right}, length from ${reviewUi.summary.left}")
+            reviewUi.button(ReviewAction.DELETE)?.performClick()
+            check("history: after an edit Undo is lit and Redo is not",
+                reviewUi.undo.isEnabled && !reviewUi.redo.isEnabled)
+            reviewUi.undo.performClick()
+            check("history: Undo puts the deleted frame back", frames().map { it.length() } == before,
+                "${frames().size} vs ${before.size}")
+            check("history: and the line under it says what it did, by number",
+                reviewUi.historyLine.visibility == View.VISIBLE &&
+                    reviewUi.historyLine.text.startsWith("Undone") && reviewUi.historyLine.text.contains("${at + 1}"),
+                "${reviewUi.historyLine.text}")
+            check("history: Redo is lit now", reviewUi.redo.isEnabled)
+            reviewUi.redo.performClick()
+            check("history: Redo takes it out again",
+                frames().map { it.length() } == before.filterIndexed { i, _ -> i != at }, "${frames().size}")
+            check("history: and says so", reviewUi.historyLine.text.startsWith("Redone"), "${reviewUi.historyLine.text}")
+            reviewUi.undo.performClick()
+            check("history: Undo once more, and the film is as it was", frames().map { it.length() } == before)
+            openFrameMenu()
+            check("history: Undo delete is no longer under More",
+                texts(reviewPanel).none { it == "Undo delete" }, "${texts(reviewPanel)}")
+            closeInBar()
+            closeReview()
+            check("history: closing Review takes Undo and Redo away", reviewUi.history.visibility == View.GONE)
         })
 
         // ---- Export, as its own page ----
@@ -3447,14 +3619,22 @@ class CaptureActivity : Activity() {
             updateHeadroom()
         })
 
-        steps.add("the frame just shot can be taken back from the capture screen" to {
+        // Undo shot is the film's Undo, taken only when the last edit was a shot, so
+        // the last edit is made one here.
+        steps.add("take a frame, so the last edit to the film is a shot" to {
             closeReview()
+            clearAim()
+            shoot()
+        })
+        steps.add("the frame just shot can be taken back from the capture screen" to {
             // ⚠ Lengths, not hashes: the hashing helper is a local of the FILE
             // harness and does not exist here. Renumbering makes the names identical
             // either way, so something about the CONTENT is needed to show the right
             // frame went, and no two frames off this camera come out the same size.
             val before = frames().map { it.length() }
             check("undo: there is something to take back", before.size >= 2, "${before.size}")
+            check("undo: the last edit is the shot", historyState.undo?.kind == History.Kind.SHOT,
+                "${historyState.undo}")
             // Aimed at the LAST frame whatever review was last looking at, because on
             // the capture screen reviewIndex is not where the animator just shot.
             reviewIndex = 0
@@ -3464,11 +3644,23 @@ class CaptureActivity : Activity() {
                 "${after.size} vs ${before.size}")
             check("undo: and it is the LAST frame that went, not the one review was on",
                 after == before.dropLast(1), "took the wrong frame")
-            // ⚠ To the trash, not gone: it is the same delete the menu does, so the
-            // menu's "Undo delete" still puts it back.
-            undoDelete()
-            check("undo: and the menu's undo puts it back", frames().map { it.length() } == before,
+            // Into the film's history, not gone: Redo puts it back.
+            redoEdit()
+            check("undo: and Redo puts it back", frames().map { it.length() } == before,
                 "${frames().size} vs ${before.size}")
+            // Only a shot: after a hold change it takes nothing back.
+            val held = holds.toList()
+            markIn = null; markOut = null; scope = Scope.FRAME; reviewIndex = 0
+            applyHold(holdAt(0) + 1)
+            undoLastShot()
+            check("undo: after a hold change, Undo shot takes nothing back",
+                frames().map { it.length() } == before && holds.toList() != held, "${holds.toList()} vs $held")
+            undoEdit()
+            check("undo: the hold change is Undo's to take back", holds.toList() == held, "${holds.toList()} vs $held")
+            // And the test's own frame goes again, leaving the film as it was.
+            undoLastShot()
+            check("undo: which leaves the film as it was before the test shot",
+                frames().map { it.length() } == before.dropLast(1), "${frames().size}")
             clearAim()
         })
 
@@ -4150,7 +4342,13 @@ class CaptureActivity : Activity() {
             override fun label(a: ReviewAction) = reviewAct(a).first
             override fun close() = closeReview()
             override fun timing() { haltPlayback(); openTimingPanel() }
-            override fun undoDelete() = this@CaptureActivity.undoDelete()
+            override fun undo() { undoEdit() }
+            override fun redo() { redoEdit() }
+            // The bar offers to take back the delete it names. Any other edit since
+            // has hidden it (refreshHistory), so what Undo would take back is that delete.
+            override fun undoDelete() {
+                if (historyState.undo?.kind == History.Kind.DELETE) undoEdit()
+            }
         })
         playButton = reviewUi.play
         dimWhilePlaying.addAll(reviewUi.dimmable)
@@ -4350,6 +4548,11 @@ class CaptureActivity : Activity() {
             .apply { leftMargin = dp(12); topMargin = dp(12) })
         root.addView(reviewUi.summary, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END)
             .apply { rightMargin = dp(12); topMargin = dp(18) })
+        // Undo and Redo, labelled, at the top beside Close, with the line that says
+        // what the last of them did under them. Every edit to the film goes back and
+        // forward through these; the camera's Undo shot is the same Undo.
+        root.addView(reviewUi.history, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START)
+            .apply { leftMargin = dp(HISTORY_LEFT_DP); topMargin = dp(12) })
         reviewFloat = FrameLayout(this).apply {
             setPadding(dp(10), 0, dp(10), dp(6))
             addView(reviewUi.undoBar, FrameLayout.LayoutParams(-1, -2))
@@ -5565,9 +5768,36 @@ class CaptureActivity : Activity() {
     private fun applyHold(value: Int) {
         val range = scopeRange()
         if (range == null) { status.text = "No frames yet."; return }
-        for (i in range) if (i in holds.indices) holds[i] = value
-        saveTimings()
+        val next = holds.toMutableList()
+        for (i in range) if (i in next.indices) next[i] = value
+        // A hold that is already what was tapped is not an edit, and is not a step
+        // Undo would have to walk past.
+        if (next != holds) editMeta(next, frameMeta.toList(),
+            History.What(History.Kind.HOLD, listOf(range.first + 1, range.last + 1, value)))
         showReviewFrame()
+    }
+
+    /**
+     * Change holds or per-frame data, and nothing else, as a step of the film's
+     * history. The same mechanism as a reorder with every frame left where it is: the
+     * plan carries the new timing and the history's new head, so the two land together.
+     */
+    private fun editMeta(newHolds: List<Int>, newMeta: List<FrameMeta>, what: History.What): Boolean {
+        val dir = projectDir ?: return false
+        History.settlePending(sequenceFs(dir), commitTiming)
+        FrameData.fit(frameMeta, holds.size)
+        val out = History.edit(sequenceFs(dir), what, Clip.identity(frames().size),
+            holds.toList(), frameMeta.toList(), newHolds, newMeta, commitTiming)
+        if (out is Reorder.Outcome.Failed) {
+            android.util.Log.e("komadori", "edit failed: ${out.reason}")
+            noteRecovery(out.recovered, dir)
+            loadTimings()
+            refreshHistory()
+            say(getString(R.string.edit_put_back), warn = true)
+            return false
+        }
+        refreshHistory("")
+        return true
     }
 
     private fun armAim(mode: Aim) {
@@ -5661,33 +5891,65 @@ class CaptureActivity : Activity() {
      *   otherwise whether its raw was written
      */
     private fun insertFrame(
-        dir: File, staged: File, dng: ByteArray?, at: Int, hold: Int, meta: FrameMeta,
+        dir: File, staged: File, dng: ByteArray?, at: Int, hold: Int, meta: FrameMeta, what: History.What,
     ): Boolean? {
+        val n = frames().size
+        val order = Clip.orderAfterPaste(n, at.coerceIn(0, n), 1)
+        FrameData.fit(frameMeta, holds.size)
+        return placeNew(dir, staged, dng, order, Clip.holdsAfter(order, holds.toList(), listOf(hold)),
+            FrameData.after(order, frameMeta, listOf(meta)), what)
+    }
+
+    /**
+     * Put a new picture in place of the frame at [at] (0-based), keeping its hold and
+     * its data but not its card: a reshoot, or a title card drawn again.
+     *
+     * The same path as an insert, with the old frame taken out where the new one goes
+     * in. It used to be renamed straight over the old picture, which was safe and
+     * final: the old take is now kept in the film's history, with its raw and its
+     * exposure backup, so Undo can give it back.
+     */
+    private fun replaceFrame(dir: File, staged: File, dng: ByteArray?, at: Int, meta: FrameMeta, what: History.What): Boolean? {
+        val n = frames().size
+        if (at !in 0 until n) { runCatching { staged.delete() }; return null }
+        val order = Clip.identity(n).toMutableList().also { it[at] = -1 }
+        FrameData.fit(frameMeta, holds.size)
+        return placeNew(dir, staged, dng, order, Clip.holdsAfter(order, holds.toList(), listOf(holdAt(at))),
+            FrameData.after(order, frameMeta, listOf(meta)), what)
+    }
+
+    /**
+     * One new picture, staged as new_0001 with its raw, put into the film as [order]
+     * says, as a step of its history.
+     *
+     * @return null if it could not be put in -- the film is then exactly as it was --
+     *   otherwise whether its raw was written
+     */
+    private fun placeNew(
+        dir: File, staged: File, dng: ByteArray?, order: List<Int>,
+        newHolds: List<Int>, newMeta: List<FrameMeta>, what: History.What,
+    ): Boolean? {
+        // An earlier edit whose timing or history could not be written is finished
+        // first, before anything is staged under a new_ name its plan might place.
+        History.settlePending(sequenceFs(dir), commitTiming)
         val newJpg = File(dir, "new_0001.jpg")
         if (!placeStaged(staged, newJpg)) return null
         val newRaw = File(dir, "new_0001.dng")
         val rawOk = dng?.let { writeRaw(newRaw, it) } ?: run { newRaw.delete(); true }
         File(dir, ".thumbs/new_0001.jpg").delete()
         File(dir, ".originals/new_0001.jpg").delete()
-        val n = frames().size
-        val order = Clip.orderAfterPaste(n, at.coerceIn(0, n), 1)
-        FrameData.fit(frameMeta, holds.size)
-        val newHolds = Clip.holdsAfter(order, holds.toList(), listOf(hold))
-        val newMeta = FrameData.after(order, frameMeta, listOf(meta))
-        val out = Reorder.apply(sequenceFs(dir), order, newHolds, newMeta) { h, m ->
-            holds.clear(); holds.addAll(h)
-            frameMeta.clear(); frameMeta.addAll(m)
-            saveTimings()
-            !timingWriteFailed
-        }
+        val out = History.edit(sequenceFs(dir), what, order, holds.toList(), frameMeta.toList(),
+            newHolds, newMeta, commitTiming)
         if (out is Reorder.Outcome.Failed) {
-            android.util.Log.e("komadori", "insert failed: ${out.reason}")
+            android.util.Log.e("komadori", "placing a new frame failed: ${out.reason}")
             noteRecovery(out.recovered, dir)
             loadTimings()
             frameCount = frames().size
+            refreshHistory()
             return null
         }
         frameCount = frames().size
+        refreshHistory("")
         return rawOk
     }
 
@@ -5730,7 +5992,8 @@ class CaptureActivity : Activity() {
         // swapped, holds and per-frame data not -- a hold of 12 on the wrong frame.
         val order = Reorder.swap(fs.size, a, b)
         FrameData.fit(frameMeta, holds.size)
-        if (!applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()))) return
+        if (!applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
+                what = History.What(History.Kind.MOVE_FRAME, listOf(a + 1, b + 1)))) return
         reviewIndex = b
         showReviewFrame()
         refreshOnion()
@@ -6103,12 +6366,13 @@ class CaptureActivity : Activity() {
             }
             FrameData.fit(frameMeta, holds.size)
             val before = HashMap<Int, Adjust>()
-            for (f in r.flags) if (f.index in frameMeta.indices) {
-                before[f.index] = frameMeta[f.index].adjust
-                frameMeta[f.index] = frameMeta[f.index].copy(
-                    adjust = Flicker.withGain(frameMeta[f.index].adjust, f.gain))
+            val next = frameMeta.toMutableList()
+            for (f in r.flags) if (f.index in next.indices) {
+                before[f.index] = next[f.index].adjust
+                next[f.index] = next[f.index].copy(adjust = Flicker.withGain(next[f.index].adjust, f.gain))
             }
-            saveTimings()
+            if (!editMeta(holds.toList(), next,
+                    History.What(History.Kind.FLICKER, listOf(before.size)))) return@setPositiveButton
             flickerUndo = generation to before
             say(resources.getQuantityString(R.plurals.flicker_stored, before.size, before.size))
         }
@@ -6119,8 +6383,10 @@ class CaptureActivity : Activity() {
                 say(getString(R.string.flicker_changed)); return@setNeutralButton
             }
             FrameData.fit(frameMeta, holds.size)
-            for ((i, a) in undo.second) if (i in frameMeta.indices) frameMeta[i] = frameMeta[i].copy(adjust = a)
-            saveTimings()
+            val next = frameMeta.toMutableList()
+            for ((i, a) in undo.second) if (i in next.indices) next[i] = next[i].copy(adjust = a)
+            if (!editMeta(holds.toList(), next,
+                    History.What(History.Kind.FLICKER_UNDO, listOf(undo.second.size)))) return@setNeutralButton
             flickerUndo = null
             say(resources.getQuantityString(R.plurals.flicker_undone, undo.second.size, undo.second.size))
         }
@@ -6963,8 +7229,10 @@ class CaptureActivity : Activity() {
 
     private fun applyAdjust(a: Adjust, range: IntRange) {
         FrameData.fit(frameMeta, holds.size)
-        for (i in range) if (i in frameMeta.indices) frameMeta[i] = frameMeta[i].copy(adjust = a)
-        saveTimings()
+        val next = frameMeta.toMutableList()
+        for (i in range) if (i in next.indices) next[i] = next[i].copy(adjust = a)
+        if (!editMeta(holds.toList(), next,
+                History.What(History.Kind.ADJUST, listOf(range.first + 1, range.last + 1)))) return
         val count = range.count { it in frameMeta.indices }
         say(if (a.isIdentity) getString(R.string.adjust_cleared, count)
             else getString(R.string.adjust_applied, count))
@@ -7025,18 +7293,14 @@ class CaptureActivity : Activity() {
     }
 
     private fun redrawCard(dir: File, staged: File, at: Int, card: Card) {
-        val target = frames().getOrNull(at)
-        if (target == null || !placeStaged(staged, target)) {
+        mutationGeneration++
+        // As a reshoot does: the card drawn before waits in the film's history, with
+        // whatever backup it had, and the new one comes in with none.
+        if (replaceFrame(dir, staged, null, at, metaAt(at).copy(card = card),
+                History.What(History.Kind.CARD_EDIT, listOf(at + 1))) == null) {
             runCatching { staged.delete() }
             say(getString(R.string.card_failed), true); return
         }
-        mutationGeneration++
-        File(dir, ".thumbs/${target.name}").delete()
-        // As a reshoot does: the backup of the old picture is no one's original now.
-        originalsDir()?.let { File(it, target.name).delete() }
-        FrameData.fit(frameMeta, holds.size)
-        if (at in frameMeta.indices) frameMeta[at] = frameMeta[at].copy(card = card)
-        saveTimings()
         clearOnionCache()
         showReviewFrame()
         say(getString(R.string.card_updated))
@@ -7054,7 +7318,8 @@ class CaptureActivity : Activity() {
         // As the shutter's insert does, through Reorder: a card that could not be put
         // in leaves the film exactly as it was, and one that could lands with its hold
         // and its card data in the same order as the pictures.
-        val placed = insertFrame(dir, staged, null, at, hold, FrameMeta(card = card)) != null
+        val placed = insertFrame(dir, staged, null, at, hold, FrameMeta(card = card),
+            History.What(History.Kind.CARD_ADD, listOf(at + 1))) != null
         if (!placed) runCatching { staged.delete() }
         frameCount = frames().size
         reviewIndex = at.coerceIn(0, maxOf(0, frameCount - 1))
@@ -7240,6 +7505,7 @@ class CaptureActivity : Activity() {
         onionWord.visibility = View.GONE
         firstRun.hideForReview(true)
         showReviewFrame()
+        refreshHistory()
         // Said only now. say() routes to the review label once the bar is up; before
         // that it wrote to the status line, which this same function then hides and
         // showReviewFrame overwrites -- so the notice could never be seen at all.
@@ -7640,6 +7906,14 @@ class CaptureActivity : Activity() {
             it.topMargin = dp(12) + c.top
             reviewUi.close.layoutParams = it
         }
+        (reviewUi.history.layoutParams as? FrameLayout.LayoutParams)?.let {
+            it.leftMargin = dp(HISTORY_LEFT_DP) + c.left
+            it.topMargin = dp(12) + c.top
+            reviewUi.history.layoutParams = it
+        }
+        // The line runs under the buttons and stops short of the picture's edge.
+        reviewUi.historyLine.maxWidth = (w - (if (beside > 0) beside else c.right) - dp(HISTORY_LEFT_DP + 12) - c.left)
+            .coerceAtLeast(dp(120))
     }
 
     /** Close and the film's length, over the picture's top corners while Review is up. */
@@ -7648,6 +7922,7 @@ class CaptureActivity : Activity() {
         val v = if (on) View.VISIBLE else View.GONE
         reviewUi.close.visibility = v
         reviewUi.summary.visibility = v
+        reviewUi.history.visibility = v
         if (::reviewCaption.isInitialized)
             reviewCaption.visibility = if (on && reviewSide) View.VISIBLE else View.GONE
         if (!on) reviewUi.hideUndo()
@@ -7846,21 +8121,22 @@ class CaptureActivity : Activity() {
      * one of the commonest things that happens at a rig: a hand in shot, a puppet that
      * slipped, a frame taken twice.
      *
-     * ⚠ Not a new kind of delete. It aims deleteCurrent at the last frame, so the
-     * frame goes to the trash exactly as it would from the menu, and "Undo delete"
-     * there puts it back. Immediate rather than confirmed, for the same reason the
-     * menu's delete is: the trash IS the confirmation, and a dialog at the rig costs a
-     * tap on every real undo to guard against a rare mis-tap that is recoverable.
+     * ⚠ Not a delete of its own. It is the film's Undo, taken only when the last
+     * edit was a shot (taken, reshot or inserted), so it takes back exactly that and
+     * Redo in Review puts it back. When the last edit was something else it says so
+     * and does nothing: "Undo shot" never takes back a hold or a move behind the
+     * animator's back. Immediate rather than confirmed, for the same reason the menu's
+     * delete is: the history IS the confirmation, and a dialog at the rig costs a tap
+     * on every real undo to guard against a rare mis-tap that is recoverable.
      */
     private fun undoLastShot() {
-        val fs = frames()
-        if (fs.isEmpty()) { say("Nothing to take back yet"); return }
-        // Aimed explicitly. reviewIndex is wherever review was last left, which on the
-        // capture screen is not necessarily the frame just taken.
-        reviewIndex = fs.lastIndex
-        val n = fs.size
-        deleteCurrent()
-        if (frames().size < n) say(getString(R.string.undo_shot_done, n))
+        if (frames().isEmpty()) { say("Nothing to take back yet"); return }
+        refreshHistory()
+        val last = historyState.undo
+        if (last == null || !last.kind.shot) { say(getString(R.string.undo_shot_not_a_shot)); return }
+        if (!undoEdit()) return
+        say(if (last.kind == History.Kind.SHOT) getString(R.string.undo_shot_done, last.args.lastOrNull() ?: 0)
+            else getString(R.string.history_undone, describeEdit(last)))
     }
 
     /** The last frame, shown over the live view while Compare is held. */
@@ -8248,16 +8524,17 @@ class CaptureActivity : Activity() {
         // panel and a shoot is exactly when a mis-tap happens; losing a frame that
         // took ten minutes to set up should not be one wrong press away.
         //
-        // One reorder, like a cut of one frame, with the trash as where it goes. It
-        // used to be a move to the trash, a timing write, then a renumber through
-        // tmp_ names: killed between them, the holds and per-frame data were already
-        // shifted while the pictures were not, and every later frame played on its
-        // neighbour's hold. The frame takes its raw with it (a JPEG renumbered
-        // without its DNG pairs every later raw with the wrong picture), and its
-        // hold and data are written beside it first, so Undo restores it as it was.
+        // One reorder, like a cut of one frame, and a step of the film's history: the
+        // frame waits in that step, with its raw, its exposure backup, its hold and
+        // its data, for as long as Undo can reach it. It used to be a move to the
+        // trash, a timing write, then a renumber through tmp_ names: killed between
+        // them, the holds and per-frame data were already shifted while the pictures
+        // were not, and every later frame played on its neighbour's hold.
         FrameData.fit(frameMeta, holds.size)
-        val p = Reorder.prepareDelete(sequenceFs(dir), idx, holds.toList(), frameMeta.toList()) ?: return
-        if (!applyOrder(dir, p.order, p.holds, p.meta, fromClipboard = false, removedTo = Reorder.TRASH)) return
+        val order = Clip.orderAfterDelete(n, idx, idx)
+        if (!applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
+                FrameData.after(order, frameMeta, emptyList()), fromClipboard = false,
+                what = History.What(History.Kind.DELETE, listOf(idx + 1)))) return
         current?.let { status.text = describe(it) }
     }
 
@@ -8363,7 +8640,8 @@ class CaptureActivity : Activity() {
         }
         val order = Clip.orderAfterDelete(fs.size, range.first, range.last)
         val newHolds = Clip.holdsAfter(order, holds.toList(), heldHolds)
-        if (!applyOrder(dir, order, newHolds, FrameData.after(order, frameMeta, heldMeta))) return
+        if (!applyOrder(dir, order, newHolds, FrameData.after(order, frameMeta, heldMeta),
+                what = History.What(History.Kind.CUT, listOf(range.first + 1, range.last + 1)))) return
         say("Cut $k frame${if (k == 1) "" else "s"} — paste to put ${if (k == 1) "it" else "them"} back")
     }
 
@@ -8406,7 +8684,8 @@ class CaptureActivity : Activity() {
         val at = if (fs.isEmpty()) 0 else reviewIndex + 1
         val order = Clip.orderAfterPaste(fs.size, at, clip.holds.size)
         val newHolds = Clip.holdsAfter(order, holds.toList(), clip.holds)
-        if (!applyOrder(dir, order, newHolds, FrameData.after(order, frameMeta, clip.meta))) return
+        if (!applyOrder(dir, order, newHolds, FrameData.after(order, frameMeta, clip.meta),
+                what = History.What(History.Kind.PASTE, listOf(at + 1, at + clip.holds.size)))) return
         reviewIndex = at
         val adopted = if (fs.isEmpty()) adoptFirstFrameSize(reopen = true) else null
         say("Pasted ${clip.holds.size} frame${if (clip.holds.size == 1) "" else "s"} " +
@@ -8455,7 +8734,8 @@ class CaptureActivity : Activity() {
         val order = Clip.orderAfterMove(n, range.first, range.last, dest)
         if (order == Clip.identity(n)) { say("The run is already there"); return }
         val newHolds = Clip.holdsAfter(order, holds.toList(), emptyList())
-        if (!applyOrder(dir, order, newHolds)) return
+        if (!applyOrder(dir, order, newHolds, what = History.What(History.Kind.MOVE_RANGE,
+                listOf(range.first + 1, range.last + 1, reviewIndex + 1)))) return
         reviewIndex = dest
         say("Moved ${range.last - range.first + 1} frames")
     }
@@ -8479,12 +8759,13 @@ class CaptureActivity : Activity() {
         newMeta: List<FrameMeta> = FrameData.after(order, frameMeta, emptyList()),
         // False when the new_ frames are already in place, as for an insert.
         fromClipboard: Boolean = true,
-        // Reorder.TRASH for a single delete, so Undo can find it.
-        removedTo: String = Reorder.REMOVED,
-        // An undo delete: the trash is emptied by the same plan that restores it.
-        undo: Boolean = false,
+        // What the edit is, for the film's history and the line that says what Undo did.
+        what: History.What,
     ): Boolean {
         val clipCount = if (fromClipboard) order.count { it < 0 } else 0
+        // An earlier edit whose timing or history could not be written is finished
+        // first, before the clipboard is staged under new_ names its plan might place.
+        History.settlePending(sequenceFs(dir), commitTiming)
         invalidateAim("frames were reordered")
         noteRenumbered()
         mutationGeneration++
@@ -8517,18 +8798,14 @@ class CaptureActivity : Activity() {
             }
         }.exceptionOrNull()
 
-        // The renames, the plan and the timing, in the order that keeps them in step
-        // across a kill at any point; see Reorder for the invariant and the tests.
+        // The renames, the plan, the history and the timing, in the order that keeps
+        // them in step across a kill at any point; see Reorder and History for the
+        // invariant and the tests. What the edit takes out waits in its history step.
+        FrameData.fit(frameMeta, holds.size)
         val outcome = if (copyFailed != null)
             Reorder.Outcome.Failed(copyFailed.toString(), Reorder.recover(sequenceFs(dir)))
-        else Reorder.apply(sequenceFs(dir), order, newHolds, newMeta, commit = { h, m ->
-            holds.clear()
-            holds.addAll(h)
-            frameMeta.clear()
-            frameMeta.addAll(m)
-            saveTimings()
-            !timingWriteFailed
-        }, removedTo = removedTo, undo = undo)
+        else History.edit(sequenceFs(dir), what, order, holds.toList(), frameMeta.toList(),
+            newHolds, newMeta, commitTiming)
 
         if (outcome is Reorder.Outcome.Failed) {
             android.util.Log.e("komadori", "range edit failed: ${outcome.reason}")
@@ -8536,6 +8813,7 @@ class CaptureActivity : Activity() {
             loadTimings()
             frameCount = frames().size
             showReviewFrame()
+            refreshHistory()
             say(getString(R.string.edit_put_back), warn = true)
             return false
         }
@@ -8543,9 +8821,23 @@ class CaptureActivity : Activity() {
         frameCount = frames().size
         reviewIndex = reviewIndex.coerceIn(0, maxOf(0, frameCount - 1))
         clearOnionCache()
+        refreshHistory("")
         showReviewFrame()
         refreshOnion()
         return true
+    }
+
+    /**
+     * The timing an edit lands with, handed to Reorder (through History) to write
+     * once the frames are in their new order -- not before.
+     */
+    private val commitTiming: (List<Int>, List<FrameMeta>) -> Boolean = { h, m ->
+        holds.clear()
+        holds.addAll(h)
+        frameMeta.clear()
+        frameMeta.addAll(m)
+        saveTimings()
+        !timingWriteFailed
     }
 
     /** The sequence directory as the reorder mechanism sees it. */
@@ -8562,7 +8854,9 @@ class CaptureActivity : Activity() {
         override fun writeAtomic(path: String, text: String): Boolean {
             val t = File(dir, path)
             t.parentFile?.mkdirs()
-            return writeWholeOrNothing(t) { it.writeText(text) }
+            // The history's head is the one record here whose old contents are worth
+            // more than nothing: without it, every step it names is unreachable.
+            return writeWholeOrNothing(t, keepExistingOnFailure = path == History.HEAD) { it.writeText(text) }
         }
         override fun read(path: String): String? =
             File(dir, path).takeIf { it.exists() }?.let { f -> runCatching { f.readText() }.getOrNull() }
@@ -8579,6 +8873,7 @@ class CaptureActivity : Activity() {
             if (!ok) t.delete()
             return ok
         }
+        override fun size(path: String): Long = File(dir, path).length()
     }
 
     /** A sequence whose frames are all under staging names, so it reads as empty. */
@@ -8692,7 +8987,7 @@ class CaptureActivity : Activity() {
         show(AlertDialog.Builder(this)
             .setTitle("Cut $count frame${if (count == 1) "" else "s"}?")
             .setMessage("They go to the clipboard, so pasting puts them back. " +
-                "A copy also stays in .removed/ until the next range edit.")
+                "Undo also takes the cut back.")
             .setPositiveButton("Cut") { _, _ -> copyRange(cut = true) }
             .setNegativeButton("Cancel", null))
     }
@@ -8715,7 +9010,6 @@ class CaptureActivity : Activity() {
         ReviewAction.MOVE_EARLIER -> named(R.string.review_move_earlier) { moveFrame(-1) }
         ReviewAction.MOVE_LATER -> named(R.string.review_move_later) { moveFrame(1) }
         ReviewAction.MOVE_TO -> named(R.string.review_move_to) { askMoveTo() }
-        ReviewAction.UNDO_DELETE -> named(R.string.review_undo_delete) { reviewUi.hideUndo(); undoDelete() }
         ReviewAction.RANGE -> named(R.string.review_range) { openRangeMenu() }
         ReviewAction.MATCH_EXPOSURE -> named(R.string.review_match) { matchNeighbours() }
         ReviewAction.RESTORE_EXPOSURE -> named(R.string.review_restore) { restoreOriginal() }
@@ -8810,7 +9104,8 @@ class CaptureActivity : Activity() {
         val newMeta = FrameData.after(order, frameMeta, emptyList())
         val was = before.map { it.length() to it.lastModified() }
 
-        val ok = applyOrder(dir, order, newHolds, newMeta)
+        val ok = applyOrder(dir, order, newHolds, newMeta,
+            what = History.What(History.Kind.MOVE_FRAME, listOf(from + 1, to + 1)))
 
         val now = frames().map { it.length() to it.lastModified() }
         val inNewOrder = now == order.map { was[it] }
@@ -9046,31 +9341,133 @@ class CaptureActivity : Activity() {
     private fun timingTitle() =
         "Timing  ·  ${baseFps}fps  ·  ${"%.1f".format(totalSeconds())}s total"
 
-    /** Put back whatever the last delete moved aside. */
-    private fun undoDelete() {
-        if (blockedByWork("undo it")) return
-        val dir = projectDir ?: return
+    // ------------------------------------------------- undo and redo
+
+    /** What Undo and Redo would do now, as last read off the film's history. */
+    private var historyState = History.State(null, null)
+
+    /** The quiet line under Undo and Redo: what the last of them did, or nothing. */
+    private var historyLine = ""
+
+    /**
+     * Read the history again and show it: Undo and Redo lit only when there is
+     * something for them to do. [line] replaces the quiet line when given -- "" after
+     * a new edit, which leaves nothing to say about an undo.
+     */
+    private fun refreshHistory(line: String? = null) {
+        val dir = projectDir
+        historyState = if (dir == null) History.State(null, null)
+            else runCatching { History.state(sequenceFs(dir)) }.getOrDefault(History.State(null, null))
+        if (line != null) historyLine = line
+        if (!::reviewUi.isInitialized) return
+        // Any change to the history ends the offer to take back a delete: what Undo
+        // would take back now is something else.
+        if (line != null) reviewUi.hideUndo()
+        reviewUi.showHistory(historyState.undo != null, historyState.redo != null, historyLine)
+    }
+
+    /** Take back the last edit to the film, whatever it was. */
+    private fun undoEdit(): Boolean = walkHistory(redo = false)
+
+    /** Make the last undone edit again. */
+    private fun redoEdit(): Boolean = walkHistory(redo = true)
+
+    /**
+     * One step back or forward through the film's history, as one Reorder edit
+     * ([History.undo], [History.redo]): the frames, their timing and the history land
+     * together or not at all. Nothing is ever deleted by it -- what one side of a step
+     * does not have waits in the step for the other.
+     */
+    private fun walkHistory(redo: Boolean): Boolean {
+        haltPlayback()
+        playing = false
+        if (blockedByWork(getString(if (redo) R.string.history_busy_redo else R.string.history_busy_undo))) return false
+        val dir = projectDir ?: run { refreshHistory(); return false }
+        if (::stripDrag.isInitialized) stripDrag.cancel(null)
         FrameData.fit(frameMeta, holds.size)
-        // Copied in, not moved: the trash keeps the frame until the reorder has placed
-        // the copy, and the plan empties the trash in the same step. A kill before the
-        // plan leaves the frame in the trash to undo again; a kill after finishes the
-        // restore and empties it, so the same frame cannot come back twice. The slot
-        // is Projects.undoSlot's: a range cut since may have left the film shorter
-        // than the position recorded, and restored past the end the frame left a gap
-        // that the appends reaching that number then overwrote.
-        val p = when (val u = Reorder.prepareUndo(sequenceFs(dir), holds.toList(), frameMeta.toList())) {
-            Reorder.Undo.NothingToUndo -> { reviewLabel.text = "Nothing to undo"; return }
-            Reorder.Undo.CopyFailed -> {
-                say("⚠ the deleted frame could not be copied back — it is still in the trash", warn = true)
-                return
+        val fs = sequenceFs(dir)
+        val walk = if (redo) History.redo(fs, commitTiming) else History.undo(fs, commitTiming)
+        return when (walk) {
+            History.Walk.Nothing -> {
+                refreshHistory()
+                say(getString(if (redo) R.string.history_nothing_redo else R.string.history_nothing_undo))
+                return false
             }
-            is Reorder.Undo.Ready -> u.prepared
+            History.Walk.Stale -> {
+                refreshHistory()
+                say(getString(R.string.history_stale), warn = true)
+                return false
+            }
+            is History.Walk.Moved -> {
+                // Whatever pointed at a frame by number points at another one now.
+                invalidateAim(getString(R.string.history_aim_reason))
+                noteRenumbered()
+                mutationGeneration++
+                clearMarks()
+                val out = walk.outcome
+                if (out is Reorder.Outcome.Failed) {
+                    android.util.Log.e("komadori", "history step failed: ${out.reason}")
+                    noteRecovery(out.recovered)
+                    loadTimings()
+                    frameCount = frames().size
+                    showReviewFrame()
+                    refreshHistory()
+                    say(getString(R.string.edit_put_back), warn = true)
+                    return false
+                }
+                frameCount = frames().size
+                // To where the edit was, so what changed is what is on screen.
+                reviewIndex = ((walk.what.args.firstOrNull() ?: (reviewIndex + 1)) - 1)
+                    .coerceIn(0, maxOf(0, frameCount - 1))
+                clearOnionCache()
+                val said = getString(if (redo) R.string.history_redone else R.string.history_undone,
+                    describeEdit(walk.what))
+                refreshHistory(said)
+                showReviewFrame()
+                refreshOnion()
+                if (reviewBar.visibility != View.VISIBLE) say(said)
+                return true
+            }
         }
-        if (!applyOrder(dir, p.order, p.holds, p.meta, fromClipboard = false, undo = true)) return
-        reviewIndex = p.at.coerceIn(0, maxOf(0, frameCount - 1))
-        showReviewFrame()
-        refreshOnion()
-        reviewLabel.text = "Restored frame ${p.at + 1}"
+    }
+
+    /** "moved frames 8–10 to after 14": what a step did, for the quiet line. */
+    private fun describeEdit(w: History.What): String {
+        val a = w.args
+        fun n(i: Int) = a.getOrElse(i) { 0 }
+        fun one(single: Int, run: Int) =
+            if (n(0) == n(1) || a.size < 2) getString(single, n(0)) else getString(run, n(0), n(1))
+        return when (w.kind) {
+            History.Kind.SHOT -> one(R.string.history_shot, R.string.history_shots)
+            History.Kind.ADDED -> one(R.string.history_added, R.string.history_added_run)
+            History.Kind.IMPORT -> one(R.string.history_import, R.string.history_import_run)
+            History.Kind.RESHOOT -> getString(R.string.history_reshoot, n(0))
+            History.Kind.INSERT -> getString(R.string.history_insert, n(0))
+            History.Kind.DELETE -> getString(R.string.history_delete, n(0))
+            History.Kind.CUT -> one(R.string.history_cut, R.string.history_cut_run)
+            History.Kind.PASTE -> one(R.string.history_paste, R.string.history_paste_run)
+            History.Kind.MOVE_RANGE ->
+                if (n(0) == n(1)) getString(R.string.history_move_one_after, n(0), n(2))
+                else getString(R.string.history_move_run, n(0), n(1), n(2))
+            History.Kind.MOVE_FRAME -> getString(R.string.history_move_frame, n(0), n(1))
+            History.Kind.HOLD ->
+                if (n(0) == n(1)) getString(R.string.history_hold, n(0), n(2))
+                else getString(R.string.history_hold_run, n(0), n(1), n(2))
+            History.Kind.ADJUST -> one(R.string.history_adjust, R.string.history_adjust_run)
+            History.Kind.CARD_ADD -> getString(R.string.history_card_add, n(0))
+            History.Kind.CARD_EDIT -> getString(R.string.history_card_edit, n(0))
+            History.Kind.LABEL -> getString(R.string.history_label, n(0))
+            History.Kind.FLICKER -> resources.getQuantityString(R.plurals.history_flicker, n(0), n(0))
+            History.Kind.FLICKER_UNDO -> resources.getQuantityString(R.plurals.history_flicker_undo, n(0), n(0))
+        }
+    }
+
+    /** Write down what landed while the history was not looking, when a film is opened. */
+    private fun syncHistory(dir: File) {
+        runCatching { History.sync(sequenceFs(dir), holds.toList(), frameMeta.toList()) }
+            .onFailure { android.util.Log.e("komadori", "history sync failed", it) }
+        historyLine = ""
+        refreshHistory()
     }
 
     /** Ghost the most recent frames, newest first. */
@@ -9292,6 +9689,10 @@ class CaptureActivity : Activity() {
             }
         }
         saveTimings()
+        if (added > 0) {
+            History.recordGrowth(sequenceFs(dir), History.Kind.IMPORT, holds.toList(), frameMeta.toList(), added = added)
+            refreshHistory("")
+        }
         val adopted = if (wasEmpty && added > 0) adoptFirstFrameSize(reopen = false) else null
         refreshOnion()
         status.text = when {
@@ -9637,9 +10038,9 @@ class CaptureActivity : Activity() {
             override fun setLabel(index: Int, label: String): Boolean {
                 if (blockedByWork("label it") || index !in holds.indices) return false
                 FrameData.fit(frameMeta, holds.size)
-                frameMeta[index] = frameMeta[index].copy(label = label)
-                saveTimings()
-                return true
+                val next = frameMeta.toMutableList()
+                next[index] = next[index].copy(label = label)
+                return editMeta(holds.toList(), next, History.What(History.Kind.LABEL, listOf(index + 1)))
             }
             override fun pickSound() = this@CaptureActivity.pickSound()
         }) { dopePage = null }
@@ -9761,8 +10162,9 @@ class CaptureActivity : Activity() {
                     // an undo or a paste in the copy must not bring back a frame the
                     // original discarded. .removed is the newest of those and was the
                     // one this set did not name.
+                    // .history is the same: a copy starts with none, as a new film does.
                     if (f.isDirectory &&
-                        f.name in setOf(".thumbs", ".trash", ".tests", ".removed")) continue
+                        f.name in setOf(".thumbs", ".trash", ".tests", ".removed", History.DIR)) continue
                     // Working state of a range edit, if the process died inside one.
                     // Copied along, the duplicate would come up mid-edit and "recover"
                     // into a film the animator never made.
@@ -9944,6 +10346,9 @@ class CaptureActivity : Activity() {
         frameMeta.clear()
         onion.visibility = View.GONE
         markIn = null; markOut = null
+        // A new film has no history yet.
+        historyLine = ""
+        refreshHistory()
         // The still reader is built at the old size and the session around it, so a
         // new film at a different size needs the camera reopened before its first
         // frame -- otherwise frame one lands at the size the last film was shot at,
@@ -9991,6 +10396,7 @@ class CaptureActivity : Activity() {
         val dngBefore = controller.dngEnabled
         val sizeBefore = controller.captureSize
         loadTimings()
+        syncHistory(dir)
         applyAspect()
         loadMarks()
         aids.loadReference()
@@ -10786,9 +11192,17 @@ class CaptureActivity : Activity() {
             // An insert renumbers everything after it, so it goes through Reorder like
             // any other change of order: the frames and their timing land together or
             // not at all, whatever moment the process dies at.
-            val insertedRaw: Boolean? = if (useAim != Aim.INSERT_AFTER) null else
-                insertFrame(dir, staged, dng, useIndex + 1, 1, FrameMeta.NONE)
+            // A reshoot goes the same way, so the take it replaces waits in the film's
+            // history rather than being renamed over: Undo gives it back.
+            val insertedRaw: Boolean? = when (useAim) {
+                Aim.INSERT_AFTER -> insertFrame(dir, staged, dng, useIndex + 1, 1, FrameMeta.NONE,
+                    History.What(History.Kind.INSERT, listOf(useIndex + 2)))
                     ?: error("could not insert frame_%04d.jpg".format(index))
+                Aim.REPLACE -> replaceFrame(dir, staged, dng, useIndex,
+                    metaAt(useIndex).copy(card = null), History.What(History.Kind.RESHOOT, listOf(useIndex + 1)))
+                    ?: error("could not place frame_%04d.jpg".format(index))
+                Aim.APPEND -> null
+            }
             val file = File(dir, "frame_%04d.jpg".format(index))
             // ⚠ Never clear the slot before the replacement is in it.
             //
@@ -10805,7 +11219,7 @@ class CaptureActivity : Activity() {
             // the old one still is. copyTo(overwrite = true) remains the fallback for
             // a filesystem that refuses the rename, and is now guarded -- a failure
             // reaches the caller's handler, which says so and darkens the shutter.
-            if (useAim != Aim.INSERT_AFTER && !placeStaged(staged, file)) {
+            if (useAim == Aim.APPEND && !placeStaged(staged, file)) {
                 error("could not place ${file.name}")
             }
             // The per-frame data moves exactly where the holds do, and only here, so
@@ -10814,12 +11228,11 @@ class CaptureActivity : Activity() {
             when (useAim) {
                 Aim.APPEND -> { frameCount++; holds.add(1); frameMeta.add(DopePlan.takeFor(dir, holds.dropLast(1), baseFps)) }
                 // A reshot card is a photograph now; anything else about the frame
-                // survives, as its hold does.
-                Aim.REPLACE -> if (useIndex in frameMeta.indices)
-                    frameMeta[useIndex] = frameMeta[useIndex].copy(card = null)
+                // survives, as its hold does. Saved by replaceFrame, as an insert is.
+                Aim.REPLACE -> {}
                 Aim.INSERT_AFTER -> {}   // counted and saved by insertFrame
             }
-            if (useAim != Aim.INSERT_AFTER) saveTimings()
+            if (useAim == Aim.APPEND) saveTimings()
             File(dir, ".thumbs/${file.name}").delete()   // stale if this slot was reused
             // A reshoot replaces the photograph, so the exposure backup kept for the
             // old one is no longer the original of anything. Left in place it still
@@ -10881,6 +11294,13 @@ class CaptureActivity : Activity() {
             // unfinished.
             if (rawOk) {
                 Bookmark.write(dir, Bookmark.Mark(index, frameCount, controller.dngEnabled))
+            }
+            // And then into the film's history, so Undo shot and Undo can take it back.
+            // After it has landed, not before: a kill in between leaves a frame the
+            // history has not heard of, and the next open writes it down (History.sync).
+            if (aimTaken == Aim.APPEND) {
+                History.recordGrowth(sequenceFs(dir), History.Kind.SHOT, holds.toList(), frameMeta.toList(), added = 1)
+                refreshHistory("")
             }
             flashShutter(true)
             // Only an appended frame is part of a pull; a reshoot re-takes a frame
