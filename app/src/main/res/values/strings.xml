@@ -100,6 +100,7 @@
     <string name="gestures_play">Play chip\n    plays the last few frames over the live view; tap it again or press the shutter to stop</string>
     <string name="bar_lock">Lock</string>
     <string name="bar_mm">mm</string>
+    <string name="lens_held">Lens held while locked — unlock to change it</string>
     <string name="bar_onion_off">Onion off</string>
     <string name="bar_onion_n">Onion %1$d</string>
     <string name="bar_controls">Controls</string>

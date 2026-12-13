@@ -59,6 +59,8 @@ class CaptureActivity : Activity() {
          * and the Onion button beneath that row (42 + 40 + 6 + 40, and a gap).
          */
         const val INTERVAL_BAR_TOP_DP = 134
+        /** How long the lens pill waits, on finding the lock gone, to see whether it comes straight back. */
+        const val LENS_RELEASE_MS = 400L
         /** Review's corner shows the film's name cut to this many letters: no wider than the line under it, so Undo and Redo keep their room. */
         const val REVIEW_NAME_MAX = 12
         /** Recently deleted, on disk. The old name, kept so films deleted before still show. */
@@ -2636,7 +2638,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 275
+        val EXPECTED_CHECKS = 278
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -2819,6 +2821,26 @@ class CaptureActivity : Activity() {
             check("lock: the chip says so", chip("Lock").contains("on"), chip("Lock"))
             check("lock: the status line does not still say 'not locked'",
                 !statusText().contains("ot locked"), statusText())
+            // The lens is held with the lock: the pill closes in on the chosen lens and is
+            // one plain label, with nothing lit and nothing to pick. A phone with one lens
+            // has no pill, locked or not; the checks are made either way so the total
+            // does not depend on the phone.
+            val pill = lensRow.pill
+            val several = lenses.size > 1
+            val want = listOf("${current?.equivMm}${getString(R.string.bar_mm)}")
+            val pieces = pill.pieces()
+            check("lens: locked, the pill is the chosen lens alone, as a plain label",
+                if (!several) !pill.isShown && !pill.isCollapsed
+                else pill.isShown && pill.isCollapsed == held &&
+                    (!held || (pill.shownTexts() == want && pieces.map { it.text.toString() } == want &&
+                        pill.selectableCount() == 0 && pieces.none { it.isSelected })),
+                "several=$several held=$held collapsed=${pill.isCollapsed} ${pieces.map { it.text }} vs $want")
+            val lensBefore = current?.id
+            if (several && held) pieces.firstOrNull()?.performClick()
+            check("lens: a tap on it changes nothing and says the lens is held",
+                !several || !held || (current?.id == lensBefore && controller.locked != null &&
+                    statusText().contains(getString(R.string.lens_held))),
+                "lens ${current?.id} vs $lensBefore, '${statusText()}'")
         })
         steps.add("unlock" to { toggleLock() })
         steps.add("check nothing still claims a lock" to {
@@ -2828,6 +2850,14 @@ class CaptureActivity : Activity() {
             check("unlock: the chip no longer says on", !chip("Lock").contains("on"), chip("Lock"))
             val gated = exposureSliders.all { !it.isEnabled }
             check("unlock: the exposure sliders are disabled", gated)
+            val pill = lensRow.pill
+            val pieces = pill.pieces()
+            check("lens: unlocked, the pill opens out into the selector again, the chosen lens lit",
+                if (lenses.size < 2) !pill.isShown
+                else pill.isShown && !pill.isCollapsed && pill.selectableCount() == lenses.size &&
+                    pieces.map { it.text.toString() } == lenses.map { "${it.equivMm}" } &&
+                    pieces.filter { it.isSelected }.map { it.text.toString() } == listOf("${current?.equivMm}"),
+                "collapsed=${pill.isCollapsed} ${pieces.map { it.text }} lit ${pieces.filter { it.isSelected }.map { it.text }}")
         })
 
         steps.add("arm a reshoot" to {
@@ -5875,7 +5905,7 @@ class CaptureActivity : Activity() {
     private fun cycleLens() {
         if (lenses.isEmpty()) return
         val i = lenses.indexOfFirst { it.id == current?.id }
-        select(lenses[(i + 1) % lenses.size])
+        pickLens(lenses[(i + 1) % lenses.size])
     }
 
     /** The manual sliders, built once and shown on demand. */
@@ -6012,6 +6042,8 @@ class CaptureActivity : Activity() {
     }
 
     private fun refreshToggles() {
+        // Lock is one of these, and the lens pill follows it.
+        syncLensHold()
         for ((b, label, state) in stateful) {
             // Always rebuilt from the stored label rather than from whatever the
             // button currently says, so an off state cannot erase its own name.
@@ -11557,7 +11589,8 @@ class CaptureActivity : Activity() {
         lenses = Lenses.discoverRear(cm)
         if (lenses.isEmpty()) { status.text = "No rear lens available."; return }
 
-        lensRow.pill.setLenses(lenses) { select(it) }
+        lensRow.pill.setLenses(lenses, heldTap = { say(getString(R.string.lens_held)) }) { pickLens(it) }
+        syncLensHold()
         fitBar()
 
         preview.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
@@ -11571,6 +11604,54 @@ class CaptureActivity : Activity() {
         if (preview.isAvailable) {
             select(rememberedLens() ?: lenses.firstOrNull { it.equivMm in 20..30 } ?: lenses.first())
         }
+    }
+
+    /**
+     * A lens chosen by hand. While the exposure lock is held the lens is held with it:
+     * the lock pins one sensor's exposure and focus, so another lens could only drop it.
+     * The pill says so by closing in on the chosen lens (LensPill); this is the same
+     * rule for any other way of asking.
+     */
+    private fun pickLens(lens: Lens) {
+        if (controller.locked != null) { say(getString(R.string.lens_held)); return }
+        select(lens)
+    }
+
+    /**
+     * The lens pill follows the lock: one plain label while it is held, the selector
+     * again once it is let go.
+     *
+     * Held is taken at once. Let go is taken at once only when the animator did it
+     * ([atOnce], the Lock button). Found gone any other way it waits a moment first:
+     * closing the camera drops the lock, and coming back to the app reopens the camera
+     * and puts the lock straight back, so the pill would open out and close in again in
+     * front of the animator every time the screen came back on.
+     */
+    private fun syncLensHold(atOnce: Boolean = false) {
+        if (!::lensRow.isInitialized) return
+        val pill = lensRow.pill
+        when {
+            controller.locked != null -> {
+                ui.removeCallbacks(releaseLensHold); lensReleasePending = false
+                pill.setHeld(true)
+            }
+            atOnce -> {
+                ui.removeCallbacks(releaseLensHold); lensReleasePending = false
+                pill.setHeld(false)
+            }
+            pill.isHeld && !lensReleasePending -> {
+                lensReleasePending = true
+                ui.postDelayed(releaseLensHold, LENS_RELEASE_MS)
+            }
+        }
+    }
+
+    /** Set while the pill is waiting to see whether a dropped lock comes straight back. */
+    private var lensReleasePending = false
+
+    private val releaseLensHold = Runnable {
+        lensReleasePending = false
+        if (::lensRow.isInitialized && controller.locked == null) lensRow.pill.setHeld(false)
     }
 
     private fun select(lens: Lens) {
@@ -11851,6 +11932,7 @@ class CaptureActivity : Activity() {
             packageManager.getPackageInfo(packageName, 0).versionName
         }.getOrNull() ?: "?"
         if (::lensRow.isInitialized) lensRow.pill.setCurrent(lens.id)
+        syncLensHold()
         if (::lensRow.isInitialized) lensRow.info.text =
             getString(R.string.bar_rate, baseFps, Length.text(totalSeconds()))
         if (::bar.isInitialized) {
@@ -11922,6 +12004,8 @@ class CaptureActivity : Activity() {
             controller.unlock {
                 runOnUiThread {
                     tintStatus()
+                    // Let go by hand, so the lens pill opens out at once.
+                    syncLensHold(atOnce = true)
                     refreshToggles()
                     updateManualGating()
                     // The one place the record is deliberately dropped. Everything
