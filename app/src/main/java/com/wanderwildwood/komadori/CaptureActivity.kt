@@ -56,6 +56,8 @@ class CaptureActivity : Activity() {
         const val HISTORY_LEFT_DP = 64
         /** The running interval's bar, down from the top: under the countdown and the lens row. */
         const val INTERVAL_BAR_TOP_DP = 92
+        /** Review's corner shows the film's name cut to this many letters: no wider than the line under it, so Undo and Redo keep their room. */
+        const val REVIEW_NAME_MAX = 12
         /** Recently deleted, on disk. The old name, kept so films deleted before still show. */
         const val DELETED_DIR = "deleted-sequences"
     }
@@ -1202,7 +1204,7 @@ class CaptureActivity : Activity() {
     private fun runFileMutationTest() {
         val tag = "komadori.filetest"
         /** Measured, then pinned. Update deliberately when checks are added. */
-        val EXPECTED_CHECKS = 440
+        val EXPECTED_CHECKS = 454
         fun md5(f: File): String = runCatching {
             val d = java.security.MessageDigest.getInstance("MD5")
             f.inputStream().use { ins ->
@@ -1705,6 +1707,7 @@ class CaptureActivity : Activity() {
         })
         steps.add("delete the copy" to {
             deletedName = projectDir?.name ?: ""
+            deletedHistory = projectDir?.let { treeHashes(File(it, History.DIR)) } ?: emptyMap()
             projectDir?.let { doDeleteSequence(it) }
         })
         steps.add("check the delete moved the sequence rather than erasing it" to {
@@ -1722,8 +1725,53 @@ class CaptureActivity : Activity() {
             check("delete: left on a sequence that exists",
                 projectDir != null && projectDir!!.isDirectory && projectDir!!.name != deletedName,
                 "${projectDir?.name}")
-            // The harness cleans up after itself; a real delete is meant to be kept.
-            runCatching { moved.deleteRecursively() }
+        })
+        // ---- Recently deleted: listed with its date, restored whole, expired at 30 days.
+        // Twelve checks, all made unconditionally.
+        steps.add("Recently deleted lists it, dated now, with thirty days to go" to {
+            val now = System.currentTimeMillis()
+            val e = RecentlyDeleted.list(deletedRoot(), now).firstOrNull { it.dir.name == deletedName }
+            check("bin: the deleted film is listed", e != null, deletedName)
+            check("bin: dated when it was deleted", e != null && now - e.deletedAt in 0..600_000L,
+                "${e?.deletedAt} vs $now")
+            check("bin: with thirty days to go", e != null && RecentlyDeleted.daysLeft(e, now) == RecentlyDeleted.DAYS,
+                "${e?.let { RecentlyDeleted.daysLeft(it, now) }}")
+            val back = e?.let { restoreDeleted(it) }
+            restoredDir = back
+            check("bin: Restore brings it back among the films", back != null && allProjects().any { it == back },
+                "${back?.name}")
+            val frames = back?.let { framesIn(it).map { f -> md5(f) } } ?: emptyList()
+            check("bin: every frame back, by hash", frames == seqHashes,
+                "\n   expected $seqHashes\n   got      $frames")
+            val history = back?.let { treeHashes(File(it, History.DIR)) } ?: emptyMap()
+            check("bin: its history back with it, file for file", history == deletedHistory,
+                "${history.size} vs ${deletedHistory.size} files")
+            check("bin: no deleted mark left in it", back != null && !File(back, RecentlyDeleted.MARK).exists())
+            check("bin: and it has left Recently deleted",
+                RecentlyDeleted.list(deletedRoot(), now).none { it.dir.name == deletedName })
+        })
+        steps.add("delete it again, and let thirty days pass" to {
+            val dir = restoredDir
+            restoredDir = null
+            dir?.let { doDeleteSequence(it) }
+            // Two things that are not deleted films, which the sweep must leave alone: a
+            // folder of someone's own, and a film an older build deleted (no mark yet).
+            val bin = deletedRoot()
+            val stranger = File(bin, "harness notes").apply { mkdirs(); File(this, "keep.txt").writeText("keep") }
+            val legacy = File(bin, "20000101-0000 harness legacy").apply { mkdirs(); File(this, "frame_0001.jpg").writeText("x") }
+            val now = System.currentTimeMillis()
+            val day = RecentlyDeleted.DAY_MS
+            val at29 = RecentlyDeleted.sweep(bin, now + 29 * day)
+            check("bin: at 29 days it is still there", at29.any { it.dir.name == deletedName } &&
+                File(bin, deletedName).isDirectory, deletedName)
+            RecentlyDeleted.sweep(bin, now + RecentlyDeleted.DAYS * day)
+            check("bin: at 30 days it is removed for good", !File(bin, deletedName).exists() &&
+                bin.listFiles()!!.none { it.name.startsWith(RecentlyDeleted.ERASING) }, deletedName)
+            check("bin: a folder that is not a deleted film is never touched", File(stranger, "keep.txt").isFile)
+            check("bin: a film an older build deleted gets its thirty days from when it is first seen",
+                legacy.isDirectory && RecentlyDeleted.readMark(legacy)?.first == now + 29 * day)
+            // The harness cleans up after itself.
+            RecentlyDeleted.deleteTree(stranger); RecentlyDeleted.deleteTree(legacy)
         })
         steps.add("a truncated thumbnail must be repaired, not served for ever" to {
             val fs = frames()
@@ -2459,6 +2507,16 @@ class CaptureActivity : Activity() {
             invariant("trash: and Undo brings it back once more", s0)
         })
 
+        // Last but finish: it empties the clipboard the steps above copied to.
+        steps.add("the clipboard empties when the app is closed for good" to {
+            val base = getExternalFilesDir(null)!!
+            val clip = File(base, ClipboardLife.DIR).apply { mkdirs() }
+            if (!File(clip, "manifest.txt").exists()) File(clip, "manifest.txt").writeText("0")
+            val kept = File(base, "clipboard-kept-harness").apply { mkdirs(); File(this, "manifest.txt").writeText("1") }
+            check("clipboard: cleared whole", ClipboardLife.clear(base) && !clip.exists())
+            check("clipboard: and only the clipboard", File(kept, "manifest.txt").isFile)
+            RecentlyDeleted.deleteTree(kept)
+        })
         steps.add("finish" to {
             if (EXPECTED_CHECKS > 0 && made != EXPECTED_CHECKS) {
                 failures++
@@ -2499,6 +2557,12 @@ class CaptureActivity : Activity() {
     private var seqHashes: List<String> = emptyList()
     private var dupSource: File? = null
     private var deletedName = ""
+    private var deletedHistory: Map<String, Long> = emptyMap()
+    private var restoredDir: File? = null
+
+    /** A folder's files by relative path and length, for "came back whole". */
+    private fun treeHashes(dir: File): Map<String, Long> =
+        dir.walkTopDown().filter { it.isFile }.associate { it.relativeTo(dir).path to it.length() }
 
     private var matchedHash: String? = null
     private var countDuringMatch = 0
@@ -2567,7 +2631,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 235
+        val EXPECTED_CHECKS = 262
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -2610,7 +2674,7 @@ class CaptureActivity : Activity() {
             "battery line" to headroom, "lens row" to lensRow, "Onion" to onionBadge,
             "Lock" to lensRow.lock, "rate line" to lensRow.info, "onion weight" to onionBox,
             "status" to status, "Review" to bar.thumbTarget, "shutter" to bar.shutterTarget,
-            "Settings" to bar.settingsTarget, "Compare" to compareButton, "Play" to aids.playChip,
+            "Tools" to bar.toolsTarget, "Compare" to compareButton, "Play" to aids.playChip,
             "Undo shot" to bar.undoTarget,
             "Controls" to bar.toggle, "count" to bar.countTarget, "manual sliders" to manualPanel,
             "interval" to intervalBar)
@@ -2670,7 +2734,7 @@ class CaptureActivity : Activity() {
         steps.add("show the controls" to { setControlsShown(true) })
         steps.add("check shown carries every control" to {
             val expected = listOf("Onion", "Lock", "rate line", "onion weight", "status", "Review", "shutter",
-                "Settings", "Compare", "Play", "Undo shot", "Controls", "battery line")
+                "Tools", "Compare", "Play", "Undo shot", "Controls", "battery line")
             val byName = cameraControls().toMap()
             val missing = expected.filter { byName[it]?.isShown != true }
             check("controls: shown shows every control", missing.isEmpty(), "$missing")
@@ -3916,6 +3980,155 @@ class CaptureActivity : Activity() {
             clearAim()
         })
 
+        // ---- this round: the interval's Stop, Tools, the Film page, typing over the keyboard
+        //
+        // Twenty-seven checks, every one made whatever the phone; a phone with no soft
+        // keyboard up passes the two "above the keyboard" checks trivially and says so.
+        var startedSaid = ""
+        steps.add("an interval running with the controls hidden says so and offers Stop" to {
+            stopInterval(); intervalMs = 0
+            setControlsShown(false, store = false)
+            setInterval(5000L)
+            startIntervalRun(shootFirst = false)
+            startedSaid = statusText()
+        })
+        steps.add("check the interval's bar, then stop it there" to {
+            check("interval: the bar is on screen with the controls hidden", intervalBar.isShown,
+                "visibility=${intervalBar.visibility}")
+            check("interval: it offers Stop", intervalStop.isShown &&
+                intervalStop.text.toString() == getString(R.string.interval_stop), "${intervalStop.text}")
+            check("interval: the press that started it said so",
+                startedSaid == getString(R.string.interval_started, intervalLabel(5000L)), startedSaid)
+            val band = onTheHoleBand(listOf("interval" to intervalBar))
+            check("interval: the bar is clear of the camera hole", band.isEmpty(), "$band in $cutoutPx")
+            intervalStop.performClick()
+            check("interval: Stop stops it", !intervalRunning)
+            check("interval: and the bar goes", !intervalBar.isShown)
+            check("interval: and the rate is cleared", intervalMs == 0L, "$intervalMs")
+            setInterval(5000L)
+            startIntervalRun(shootFirst = false)
+            shutterPressed()
+            check("interval: the shutter stops a run too", !intervalRunning && intervalMs == 0L,
+                "running=$intervalRunning ms=$intervalMs")
+            setControlsShown(true, store = false)
+        })
+
+        steps.add("Tools opens from the shown controls" to {
+            closeAllPages()
+            bar.toolsTarget.performClick()
+            val page = toolsPage
+            check("tools: one tap from the shown controls opens Tools", page?.isOpen == true)
+            val levelWas = levelOn
+            check("tools: Calibrate level is there exactly while Level is on",
+                page?.isRowShown(SettingId.CALIBRATE_LEVEL) == levelOn, "level=$levelOn")
+            page?.tap(SettingId.LEVEL)
+            check("tools: switching Level brings its helper in or takes it out",
+                levelOn != levelWas && page?.isRowShown(SettingId.CALIBRATE_LEVEL) == levelOn, "level=$levelOn")
+            page?.tap(SettingId.LEVEL)
+            check("tools: and switching it back puts it as it was", levelOn == levelWas &&
+                page?.isRowShown(SettingId.CALIBRATE_LEVEL) == levelOn, "level=$levelOn")
+            openSettings()
+            check("tools: Settings is reached from Tools", settingsPage?.isOpen == true)
+            closeAllPages()
+        })
+        steps.add("manual controls stay as set" to {
+            val was = manualPanel.visibility == View.VISIBLE
+            rowsHost.run(SettingId.MANUAL_CONTROLS)
+            val stored = getPreferences(MODE_PRIVATE).getInt(MANUAL_PANEL_KEY, -1)
+            check("manual: switching it is kept for the next start",
+                stored == (if (was) 0 else 1) && (manualPanel.visibility == View.VISIBLE) == !was, "stored=$stored")
+            rowsHost.run(SettingId.MANUAL_CONTROLS)
+            check("manual: and switching it back is kept too",
+                getPreferences(MODE_PRIVATE).getInt(MANUAL_PANEL_KEY, -1) == (if (was) 1 else 0) &&
+                    (manualPanel.visibility == View.VISIBLE) == was)
+        })
+
+        steps.add("Review's More says there is more below" to {
+            openReview()
+            openFrameMenu()
+        })
+        steps.add("check the cue matches the list" to {
+            val box = reviewPanel.getChildAt(1) as? FrameLayout
+            val scroller = box?.getChildAt(0) as? ScrollView
+            val cue = box?.getChildAt(1)
+            check("more: the cue shows exactly when the list runs on below its window",
+                scroller != null && cue != null &&
+                    (cue.visibility == View.VISIBLE) == scroller.canScrollVertically(1),
+                "cue=${cue?.visibility} more=${scroller?.canScrollVertically(1)}")
+            check("more: its scroll bar does not fade away", scroller?.isScrollbarFadingEnabled == false)
+            closeInBar()
+        })
+        var reviewFilm: File? = null
+        steps.add("the film's name in Review opens the Film page" to {
+            if (reviewBar.visibility != View.VISIBLE) openReview()
+            reviewFilm = projectDir
+            reviewUi.summary.performClick()
+            check("film: the name in Review opens the Film page", filmsPage?.isOpen == true)
+            check("film: Review is put away under it", reviewBar.visibility != View.VISIBLE)
+            check("film: the name box holds the film's own name",
+                filmsPage?.nameField?.text?.toString() == (projectDir?.let { Projects.givenName(it.name) } ?: ""),
+                "${filmsPage?.nameField?.text}")
+            filmsPage?.close()
+            check("film: closing it goes back to Review on the same film",
+                reviewBar.visibility == View.VISIBLE && projectDir == reviewFilm, "${projectDir?.name}")
+            closeReview()
+        })
+
+        /** How far the keyboard reaches up the screen now; 0 when none is up. */
+        fun keyboardTop(v: View): Int {
+            val ime = v.rootWindowInsets?.getInsets(WindowInsets.Type.ime())?.bottom ?: 0
+            return v.rootView.height - ime
+        }
+        fun bottomOnScreen(v: View): Int { val p = IntArray(2); v.getLocationOnScreen(p); return p[1] + v.height }
+        var typedName = ""
+        steps.add("rename on the Film page with the keyboard up" to {
+            openFilmPage()
+            val f = filmsPage
+            f?.nameField?.requestFocus()
+            f?.nameField?.let { field ->
+                getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                    ?.showSoftInput(field, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+            }
+        })
+        steps.add("check Rename is above the keyboard, and the keyboard's key renames" to {
+            val f = filmsPage
+            val field = f?.nameField
+            val button = f?.renameButton
+            val top = button?.let { keyboardTop(it) } ?: 0
+            check("rename: the Film page's Rename is above the keyboard",
+                button != null && button.isShown && bottomOnScreen(button) <= top,
+                "button to ${button?.let { bottomOnScreen(it) }}, keyboard from $top")
+            check("rename: the keyboard's action key says Rename",
+                field?.imeActionLabel?.toString() == getString(R.string.film_rename), "${field?.imeActionLabel}")
+            typedName = "harness " + (System.currentTimeMillis() % 10000)
+            field?.setText(typedName)
+            field?.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_DONE)
+            check("rename: the keyboard's key renamed the film",
+                projectDir?.let { Projects.givenName(it.name) } == typedName, "${projectDir?.name}")
+            check("rename: and the box shows the new name", field?.text?.toString() == typedName,
+                "${field?.text}")
+            f?.close()
+            renameSequence()
+        })
+        steps.add("check the name dialog's button is above the keyboard" to {
+            val d = renameDialog
+            val b = d?.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+            check("rename: the dialog's Rename is above the keyboard",
+                b != null && b.isShown && bottomOnScreen(b) <= keyboardTop(b),
+                "button to ${b?.let { bottomOnScreen(it) }}, keyboard from ${b?.let { keyboardTop(it) }}")
+            val input = (d?.findViewById<View>(android.R.id.custom) as? ViewGroup)?.let { g ->
+                fun find(v: View): android.widget.EditText? = when (v) {
+                    is android.widget.EditText -> v
+                    is ViewGroup -> (0 until v.childCount).firstNotNullOfOrNull { find(v.getChildAt(it)) }
+                    else -> null
+                }
+                find(g)
+            }
+            check("rename: the dialog's keyboard key says Rename too",
+                input?.imeActionLabel?.toString() == getString(R.string.film_rename), "${input?.imeActionLabel}")
+            d?.dismiss()
+        })
+
         steps.add("reopening a film remembers what size it is" to {
             // ⚠ LAST before finish, and it must stay there. This calls switchTo,
             // which clears the aim, reloads the timings, empties the onion cache and
@@ -4391,7 +4604,7 @@ class CaptureActivity : Activity() {
                 true
             }
         }
-        bar = ViewfinderBar(this, shutter, { openReview() }, { openMenu() },
+        bar = ViewfinderBar(this, shutter, { openReview() }, { openTools() },
             button(getString(R.string.bar_undo)) { undoLastShot() }, compareButton as Button,
             aids.playChip) { setControlsShown(!controlsShown) }
         strip = bar
@@ -4655,6 +4868,8 @@ class CaptureActivity : Activity() {
                 if (historyState.undo?.kind == History.Kind.DELETE) undoEdit()
             }
         })
+        // The film's name in Review's corner opens the Film page.
+        reviewUi.summary.setOnClickListener { haltPlayback(); openFilmPage() }
         playButton = reviewUi.play
         dimWhilePlaying.addAll(reviewUi.dimmable)
         dimWhilePlaying.add(reviewLabel)
@@ -4996,6 +5211,7 @@ class CaptureActivity : Activity() {
     // ------------------------------------------------------- Settings page
 
     private var settingsPage: SettingsPage? = null
+    private var toolsPage: SettingsPage? = null
 
     private val versionName: String by lazy {
         runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() ?: "?"
@@ -5006,19 +5222,58 @@ class CaptureActivity : Activity() {
      * scrolls to a group; the debug harness's old sub-menu names map onto it.
      */
     private fun openMenu(section: SettingSection? = null) {
+        when (section?.place) {
+            SettingPlace.TOOLS -> openTools(section)
+            SettingPlace.FILM -> openSequenceCatalog()
+            else -> openSettings(section)
+        }
+    }
+
+    /** The rows' state and actions, the same for every page that shows them. */
+    private val rowsHost = object : SettingsHost {
+        override val activity: Activity get() = this@CaptureActivity
+        override fun rows() = SettingId.values().map { settingRow(it) }
+        override fun run(id: SettingId) = runSetting(id)
+    }
+
+    /** Settings: how the camera and the app behave. */
+    private fun openSettings(section: SettingSection? = null) {
         val open = settingsPage
         if (open?.isOpen == true) { section?.let { open.scrollTo(it) }; return }
-        val page = SettingsPage(object : SettingsHost {
-            override val activity: Activity get() = this@CaptureActivity
-            override fun filmName() = projectDir?.let {
-                Films.title(it.name).first.ifEmpty { getString(R.string.films_untitled) }
-            } ?: getString(R.string.set_new_film)
-            override fun rows() = SettingId.values().map { settingRow(it) }
-            override fun run(id: SettingId) = runSetting(id)
-        }) { settingsPage = null }
+        val page = SettingsPage(rowsHost, SettingPlace.SETTINGS) { settingsPage = null; afterPage() }
         settingsPage = page
         page.show()
         section?.let { page.scrollTo(it) }
+    }
+
+    /**
+     * Tools: what is switched while shooting, one tap from the shown controls (two from
+     * the hidden ones: Controls, Tools). Settings is a quiet link in its corner.
+     */
+    private fun openTools(section: SettingSection? = null) {
+        val open = toolsPage
+        if (open?.isOpen == true) { section?.let { open.scrollTo(it) }; return }
+        val host = object : SettingsHost by rowsHost {
+            override fun link(): Pair<String, () -> Unit> =
+                getString(R.string.tools_settings_link) to { openSettings() }
+        }
+        val page = SettingsPage(host, SettingPlace.TOOLS) { toolsPage = null; afterPage() }
+        toolsPage = page
+        page.show()
+        section?.let { page.scrollTo(it) }
+    }
+
+    /** Every page over the screen closed, for the harness. */
+    private fun closeAllPages() {
+        deletedPage?.close(); filmsPage?.close(); settingsPage?.close(); toolsPage?.close()
+    }
+
+    /** Back on the viewfinder from a page: whatever was switched there shows at once. */
+    private fun afterPage() {
+        if (filmsPage?.isOpen == true || settingsPage?.isOpen == true || toolsPage?.isOpen == true) return
+        refreshToggles()
+        paintOnionBadge()
+        if (reviewBar.visibility != View.VISIBLE) current?.let { idle(describe(it)) }
     }
 
     private fun runSetting(id: SettingId) {
@@ -5027,13 +5282,34 @@ class CaptureActivity : Activity() {
         // Only fall back to the default line when the action said nothing; overwriting
         // unconditionally hid every message a setting produced.
         if (status.text == before) repaintStatus()
-        else settingsPage?.note(status.text.toString())
+        else {
+            pageNote(status.text.toString())
+        }
     }
 
     private fun onOff(on: Boolean) = getString(if (on) R.string.set_on else R.string.set_off)
 
-    /** The state of one row. Exhaustive, so a new [SettingId] cannot be left without one. */
+    /** What decides whether a helper row is on its page (SettingsLayout.shown). */
+    private fun helperState() = HelperState(
+        levelOn = levelOn,
+        levelCalibrated = levelRollOffset != 0f || levelTiltOffset != 0f,
+        drawingMarks = ::marks.isInitialized && marks.drawing,
+        hasMarks = ::marks.isInitialized && !marks.isEmpty(),
+        incrementsOn = ::marks.isInitialized && marks.incrementCount > 1,
+        greenScreen = chromaKey,
+        liveMatte = keyPreview,
+        previousLock = controller.lastLocked != null,
+        lockedNow = controller.locked != null,
+    )
+
+    /** The state of one row, and whether it is on its page now. */
     private fun settingRow(id: SettingId): SettingRow {
+        val row = settingRowState(id)
+        return if (SettingsLayout.shown(id, helperState())) row else row.copy(shown = false)
+    }
+
+    /** The state of one row. Exhaustive, so a new [SettingId] cannot be left without one. */
+    private fun settingRowState(id: SettingId): SettingRow {
         val noFilm = projectDir == null
         return when (id) {
             SettingId.ONION_COUNT -> SettingRow(id, value = SettingsFormat.countOrOff(
@@ -5055,15 +5331,10 @@ class CaptureActivity : Activity() {
             SettingId.PEAKING -> SettingRow(id, on = peaking)
             SettingId.FOCUS_LOCK -> SettingRow(id, value = getString(
                 if (focusLockedAt == null) R.string.set_focus_free else R.string.set_focus_locked))
-            SettingId.RESTORE_LOCK -> {
-                val l = controller.lastLocked
-                when {
-                    l == null -> SettingRow(id, enabled = false, reason = getString(R.string.set_why_no_lock_yet))
-                    controller.locked != null ->
-                        SettingRow(id, enabled = false, reason = getString(R.string.set_why_locked_now))
-                    else -> SettingRow(id, value = getString(R.string.set_restore_value, l.shutterLabel, l.iso))
-                }
-            }
+            // Only on the page when there is a previous lock to restore (helperState).
+            SettingId.RESTORE_LOCK -> controller.lastLocked
+                ?.let { l -> SettingRow(id, value = getString(R.string.set_restore_value, l.shutterLabel, l.iso)) }
+                ?: SettingRow(id)
             SettingId.FOCUS_PULL -> SettingRow(id, value =
                 if (pullActive) getString(R.string.set_pull_running,
                     SettingsFormat.progress(pullStep + 1, pullFrames))
@@ -5072,12 +5343,9 @@ class CaptureActivity : Activity() {
             SettingId.GUIDES -> SettingRow(id, value = guides.mode.name.lowercase())
             SettingId.ASPECT -> SettingRow(id, value = ASPECTS[aspectIndex].first)
             SettingId.LEVEL -> SettingRow(id, on = levelOn)
-            SettingId.CALIBRATE_LEVEL ->
-                if (levelOn) SettingRow(id)
-                else SettingRow(id, enabled = false, reason = getString(R.string.set_why_level_off))
-            SettingId.CLEAR_CALIBRATION ->
-                if (levelRollOffset != 0f || levelTiltOffset != 0f) SettingRow(id)
-                else SettingRow(id, enabled = false, reason = getString(R.string.set_why_not_calibrated))
+            // The helpers under Level and Draw marks are on the page only while they can act.
+            SettingId.CALIBRATE_LEVEL -> SettingRow(id)
+            SettingId.CLEAR_CALIBRATION -> SettingRow(id)
             SettingId.ROTATE_PREVIEW -> SettingRow(id, value = SettingsFormat.degrees(rotationNudge))
             SettingId.REFERENCE -> SettingRow(id, value = getString(
                 if (projectDir?.let { ReferenceStill.has(it) } == true) R.string.set_ref_has
@@ -5086,9 +5354,7 @@ class CaptureActivity : Activity() {
             SettingId.PATH_INCREMENTS -> SettingRow(id, value =
                 if (marks.incrementCount <= 1) getString(R.string.set_incr_off)
                 else getString(R.string.set_incr_value, marks.incrementCount, marks.incrementEase.label))
-            SettingId.UNDO_MARK, SettingId.CLEAR_MARKS ->
-                if (!marks.isEmpty()) SettingRow(id)
-                else SettingRow(id, enabled = false, reason = getString(R.string.set_why_no_marks))
+            SettingId.UNDO_MARK, SettingId.CLEAR_MARKS -> SettingRow(id)
 
             SettingId.RESOLUTION -> SettingRow(id, value = sizeLabel(controller.captureSize))
             SettingId.DNG -> {
@@ -5106,6 +5372,9 @@ class CaptureActivity : Activity() {
             SettingId.TUNE_GREEN -> SettingRow(id)
 
             SettingId.FILMS -> SettingRow(id)
+            SettingId.FILM_PAGE -> SettingRow(id, value = projectDir
+                ?.let { Films.displayName(it.name, getString(R.string.films_untitled)) }
+                ?: getString(R.string.set_new_film))
             SettingId.FILM_NAME ->
                 if (noFilm) SettingRow(id, enabled = false, reason = getString(R.string.set_why_no_film))
                 else SettingRow(id, value = Films.title(projectDir!!.name).first
@@ -5310,7 +5579,7 @@ class CaptureActivity : Activity() {
             }
             SettingId.TUNE_GREEN -> openKeyTuning()
 
-            SettingId.FILMS -> openSequenceCatalog()
+            SettingId.FILMS, SettingId.FILM_PAGE -> openSequenceCatalog()
             SettingId.FILM_NAME -> renameSequence()
             SettingId.FILM_NOTE -> editSequenceNote()
             SettingId.IMPORT_IMAGES -> pickImages()
@@ -5420,7 +5689,7 @@ class CaptureActivity : Activity() {
         }
         firstRun.place(viewfinderLayout(host) ?: return, bar.shutterTarget,
             if (controlsShown) bar.thumbTarget else bar.countTarget,
-            if (controlsShown) bar.settingsTarget else bar.toggle)
+            if (controlsShown) bar.toolsTarget else bar.toggle)
     }
 
     /** The viewfinder's arrangement on [host], in what the camera hole leaves of it. */
@@ -8740,7 +9009,12 @@ class CaptureActivity : Activity() {
         // rather than duplicated -- two places showing one number is how they drift.
         val seconds = Length.text(totalSeconds())
         reviewLabel.text = "${baseFps}fps$held  ·  $what$mark  ·  $seconds"
-        if (::reviewUi.isInitialized) reviewUi.summary.text = getString(R.string.review_summary, baseFps, seconds)
+        if (::reviewUi.isInitialized) {
+            val name = projectDir?.let { Films.displayName(it.name, getString(R.string.films_untitled)) } ?: ""
+            reviewUi.summary.text = getString(R.string.review_summary_named,
+                Films.short(name, REVIEW_NAME_MAX), baseFps, seconds)
+            reviewUi.summary.contentDescription = getString(R.string.review_summary_desc, name)
+        }
         stripCount.text = "${reviewIndex + 1} / ${fs.size}"
         stripCount.setBackgroundColor(if (marking) Tint.MARKED else Earth.SURFACE)
         if (::stripClock.isInitialized && stripCompact) stripClock.text = elapsedLabel()
@@ -10367,11 +10641,44 @@ class CaptureActivity : Activity() {
      */
     private var filmsPage: FilmsPage? = null
 
+    /** The film Review was showing when the Film page was opened over it, to go back to. */
+    private var reviewUnderFilm: File? = null
+
+    /**
+     * The Film page, from the film's name. Over Review it closes Review first -- the page
+     * can rename the film, switch to another or bring pictures in, each of which Review
+     * would otherwise be left showing stale -- and opens it again on the way back, if the
+     * same film is still open and has frames.
+     */
+    private fun openFilmPage() {
+        if (filmsPage?.isOpen == true) return
+        exportPage?.close()
+        if (::reviewBar.isInitialized && reviewBar.visibility == View.VISIBLE) {
+            reviewUnderFilm = projectDir
+            closeReview()
+        }
+        openSequenceCatalog()
+    }
+
     private fun openSequenceCatalog() {
         playing = false
         if (filmsPage?.isOpen == true) return
         val page = FilmsPage(object : FilmsHost {
             override val activity: Activity get() = this@CaptureActivity
+            override val rows: SettingsHost get() = rowsHost
+            override fun givenName() = projectDir?.let { Projects.givenName(it.name) } ?: ""
+            override fun renameCurrent(name: String): Boolean {
+                // A new film has no folder until its first frame; naming it makes one,
+                // so a film can be named before it is shot, as it is in a notebook.
+                if (projectDir == null) {
+                    if (blockedByWork("rename it")) return false
+                    requireProjectDir()
+                }
+                return applyRename(name)
+            }
+            override fun deletedCount() =
+                RecentlyDeleted.sweep(deletedRoot(), System.currentTimeMillis()).size
+            override fun openDeleted() = openDeletedPage()
             override fun films() = allProjects()
             override fun current() = projectDir
             override fun frameCount(dir: File) = frameCountIn(dir)
@@ -10379,19 +10686,67 @@ class CaptureActivity : Activity() {
             override fun poster(dir: File) = catalogThumb(dir)
             override fun bytes(dir: File) = sizeOnDisk(dir)
             override fun open(dir: File) {
+                reviewUnderFilm = null
                 if (dir != projectDir) {
                     // Here, where a film really does change under a timer.
                     stopInterval(); intervalMs = 0
                     switchTo(dir)
                 }
             }
-            override fun create() { stopInterval(); intervalMs = 0; startNewSequence() }
+            override fun create() { reviewUnderFilm = null; stopInterval(); intervalMs = 0; startNewSequence() }
             override fun rename(dir: File) = renameSequence(dir)
             override fun duplicate(dir: File) { stopInterval(); intervalMs = 0; duplicateSequence(dir) }
             override fun delete(dir: File) = confirmDeleteSequence(dir)
-        }) { filmsPage = null; settingsPage?.refresh() }
+        }) {
+            filmsPage = null
+            settingsPage?.refresh()
+            val back = reviewUnderFilm
+            reviewUnderFilm = null
+            afterPage()
+            if (back != null && back == projectDir && frames().isNotEmpty()) openReview()
+        }
         filmsPage = page
         page.show()
+    }
+
+    private var deletedPage: DeletedPage? = null
+
+    /** Recently deleted, over the Film page. */
+    private fun openDeletedPage() {
+        if (deletedPage?.isOpen == true) return
+        val page = DeletedPage(object : DeletedHost {
+            override val activity: Activity get() = this@CaptureActivity
+            override fun entries() = RecentlyDeleted.sweep(deletedRoot(), System.currentTimeMillis())
+            override fun frames(dir: File) = frameCountIn(dir)
+            override fun bytes(dir: File) = sizeOnDisk(dir)
+            override fun restore(e: RecentlyDeleted.Entry) = restoreDeleted(e) != null
+            override fun eraseNow(e: RecentlyDeleted.Entry, done: () -> Unit) = confirmEraseDeleted(e, done)
+        }) { deletedPage = null; filmsPage?.reload() }
+        deletedPage = page
+        page.show()
+    }
+
+    /** Bring a deleted film back among the films, whole: the same rename that took it away. */
+    private fun restoreDeleted(e: RecentlyDeleted.Entry): File? {
+        val name = Films.displayName(e.name, getString(R.string.films_untitled))
+        if (blockedByWork("restore it")) return null
+        val back = RecentlyDeleted.restore(e, projectsRoot())
+        if (back == null) say(getString(R.string.deleted_could_not, name), warn = true)
+        else say(getString(R.string.deleted_restored, name))
+        filmsPage?.reload()
+        return back
+    }
+
+    private fun confirmEraseDeleted(e: RecentlyDeleted.Entry, done: () -> Unit) {
+        val name = Films.displayName(e.name, getString(R.string.films_untitled))
+        show(AlertDialog.Builder(this)
+            .setTitle(getString(R.string.deleted_now_title, name))
+            .setMessage(R.string.deleted_now_body)
+            .setPositiveButton(R.string.deleted_now) { _, _ ->
+                if (RecentlyDeleted.erase(e, deletedRoot())) say(getString(R.string.deleted_erased, name))
+                done()
+            }
+            .setNegativeButton(R.string.cancel, null))
     }
 
     private var dopePage: DopePage? = null
@@ -10449,6 +10804,7 @@ class CaptureActivity : Activity() {
             override fun frameSize(frame: File) = this@CaptureActivity.frameSize(frame)
             override fun makeVideo() = startMp4Export()
             override fun writeRecipe(): Boolean { writeExportList(); return exportWritten }
+            override fun openFilm() = openFilmPage()
         }) { exportPage = null }
         exportPage = page
         page.show()
@@ -10456,11 +10812,14 @@ class CaptureActivity : Activity() {
 
     override fun onBackPressed() {
         // The page on top closes first. Export and the dope sheet both open over
-        // Review and never over each other; Films opens over Settings.
+        // Review and never over each other; Recently deleted over Film, Film over
+        // Settings or Review, Settings over Tools.
         if (exportPage?.close() == true) return
         if (dopePage?.close() == true) return
+        if (deletedPage?.close() == true) return
         if (filmsPage?.close() == true) return
         if (settingsPage?.close() == true) return
+        if (toolsPage?.close() == true) return
         super.onBackPressed()
     }
 
@@ -10679,6 +11038,8 @@ class CaptureActivity : Activity() {
             return false
         }
         if (dir == projectDir) projectDir = target
+        // The film Review goes back to after the Film page is still this one, renamed.
+        if (reviewUnderFilm == dir) reviewUnderFilm = target
         current?.let { idle(describe(it)) }
         say("Renamed to ${target.name}")
         filmsPage?.reload()
@@ -11220,9 +11581,21 @@ class CaptureActivity : Activity() {
     /** Latched once any harness has started, so a re-delivered intent cannot re-run it. */
     private var selfTestHasRun = false
 
+    /**
+     * Said on the page on top, where the capture screen's own line is covered. They stack
+     * Tools, Settings, Film, Recently deleted, each opened from the one before.
+     */
+    private fun pageNote(msg: String) {
+        when {
+            deletedPage?.isOpen == true -> deletedPage?.note(msg)
+            filmsPage?.isOpen == true -> filmsPage?.note(msg)
+            settingsPage?.isOpen == true -> settingsPage?.note(msg)
+            toolsPage?.isOpen == true -> toolsPage?.note(msg)
+        }
+    }
+
     private fun say(msg: String, warn: Boolean = false) {
-        filmsPage?.note(msg)
-        settingsPage?.note(msg)
+        pageNote(msg)
         exportPage?.note(msg, warn)
         // Told, not sniffed. Deciding this by whether the string happened to begin
         // with a warning sign protected exactly one of the three warnings it was

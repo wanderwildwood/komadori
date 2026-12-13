@@ -59,6 +59,16 @@ object Films {
             .format(java.time.format.DateTimeFormatter.ofPattern("MMM d, HH:mm", locale))
     } catch (e: java.time.format.DateTimeParseException) { stamp }
 
+    /** [name] cut to [max] letters with an ellipsis, for a corner that has no room for more. */
+    fun short(name: String, max: Int): String =
+        if (name.length <= max || max < 2) name else name.take(max - 1).trimEnd() + "…"
+
+    /** "Dec 12" for a moment in milliseconds, in this phone's zone: when a film was deleted. */
+    fun dayLine(ms: Long, locale: Locale = Locale.getDefault(),
+                zone: java.time.ZoneId = java.time.ZoneId.systemDefault()): String =
+        java.time.Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
+            .format(java.time.format.DateTimeFormatter.ofPattern("MMM d", locale))
+
     /** Films split into rows of [across]; the last row is shorter, never padded here. */
     fun <T> rows(items: List<T>, across: Int): List<List<T>> = items.chunked(across.coerceAtLeast(1))
 }

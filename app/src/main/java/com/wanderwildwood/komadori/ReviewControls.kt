@@ -94,12 +94,18 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
         setOnClickListener { host.close() }
     }
 
-    /** "24fps · 4.2s", top-right over the picture. */
+    /**
+     * The film's name over "24fps · 4.2s", top-right over the picture. The name opens the
+     * Film page (rename, sound, the other films): the capture screen sets what a tap does.
+     */
     val summary: TextView = TextView(ctx).apply {
         textSize = 13f
         setTextColor(Earth.TEXT)
-        background = EarthViews.surface(ctx, radiusDp = 6f)
-        setPadding(dp(8f), dp(4f), dp(8f), dp(4f))
+        gravity = Gravity.END
+        background = EarthViews.pressable(ctx, EarthViews.Look.PLAIN, 6f)
+        setPadding(dp(10f), dp(5f), dp(10f), dp(5f))
+        minHeight = dp(44f)
+        isClickable = true
         visibility = View.GONE
     }
 

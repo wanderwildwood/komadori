@@ -35,7 +35,7 @@ object BarSizing {
     fun wantedDp(landscape: Boolean): Pair<Float, Float> =
         if (landscape) 116f to (LANDSCAPE_BASE_HEIGHT_DP + CHIPS * CHIP_PITCH_DP) else 300f to 140f
 
-    /** The row of chips the shown controls add: Play, Compare, Undo shot, Settings. */
+    /** The row of chips the shown controls add: Play, Compare, Undo shot, Tools. */
     const val CHIPS = 4
 
     /** Each chip is 32dp high with a 4dp gap above it (landscape stacks them; upright they are one row, 40dp). */
@@ -49,7 +49,7 @@ object BarSizing {
      * their labels at 12sp (about 6.5dp a letter) plus padding and margins. The row
      * must fit inside the bar's width less its padding.
      */
-    fun portraitChipRowDp(): Float = listOf("Play", "Compare", "Undo shot", "Settings")
+    fun portraitChipRowDp(): Float = listOf("Play", "Compare", "Undo shot", "Tools")
         .sumOf { (it.length * 6.5 + 16 + 8).toDouble() }.toFloat()
 
     fun isLandscape(widthPx: Int, heightPx: Int) = widthPx > heightPx
@@ -71,7 +71,7 @@ object BarSizing {
  *
  *  - Hidden (the default): a Controls button, the shutter, and the frame count as quiet
  *    words. Nothing else stands between the animator and the picture.
- *  - Shown: a row of chips (Play, Compare, Undo shot, Settings), then Hide, the shutter,
+ *  - Shown: a row of chips (Play, Compare, Undo shot, Tools), then Hide, the shutter,
  *    and Review -- the last frame's thumbnail with the count.
  *
  * The bar is the same size either way ([BarSizing]): the chips' row is kept, empty, while
@@ -83,7 +83,7 @@ class ViewfinderBar(
     ctx: Context,
     private val shutter: View,
     private val onReview: () -> Unit,
-    private val onSettings: () -> Unit,
+    private val onTools: () -> Unit,
     private val undo: TextView,
     private val compare: TextView,
     private val play: TextView,
@@ -92,7 +92,7 @@ class ViewfinderBar(
 
     private val main = LinearLayout(ctx)
     private val chips = LinearLayout(ctx)
-    private val settings = TextView(ctx)
+    private val tools = TextView(ctx)
     private val cells = List(3) { FrameLayout(ctx) }
 
     /** Controls (while hidden) or Hide (while shown): the one way between the two. */
@@ -114,7 +114,7 @@ class ViewfinderBar(
     /** The views the first-run callouts point at. */
     val thumbTarget: View get() = review
     val shutterTarget: View get() = shutter
-    val settingsTarget: View get() = settings
+    val toolsTarget: View get() = tools
     val undoTarget: View get() = undo
     /** The quiet count, which the callouts point at while the controls are hidden. */
     val countTarget: View get() = countBox
@@ -124,7 +124,7 @@ class ViewfinderBar(
         private set
 
     /** As [layoutFor] was last told. */
-    private var landscape = false
+    private var onSide = false
 
     private var shownKey: String? = null
     private var gen = 0
@@ -186,18 +186,18 @@ class ViewfinderBar(
             addView(reviewWords, LayoutParams(-2, -2))
         }
 
-        settings.apply {
-            text = ctx.getString(R.string.bar_settings)
-            setOnClickListener { onSettings() }
+        tools.apply {
+            text = ctx.getString(R.string.bar_tools)
+            setOnClickListener { onTools() }
         }
-        for (c in listOf(play, compare, undo, settings)) styleChip(c)
+        for (c in listOf(play, compare, undo, tools)) styleChip(c)
 
         cells[0].addView(toggle, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         cells[1].addView(shutter, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         cells[2].addView(countBox, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         cells[2].addView(review, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         for (c in cells) main.addView(c)
-        for (c in listOf(play, compare, undo, settings)) chips.addView(c)
+        for (c in listOf(play, compare, undo, tools)) chips.addView(c)
         addView(chips)
         addView(main)
         setShown(false)
@@ -226,7 +226,7 @@ class ViewfinderBar(
         // Upright the empty row keeps its place, so the picture above does not move. In
         // the side column it takes no width, and kept there it pushed the shutter up
         // towards the top: gone, the shutter sits at the column's middle, under a thumb.
-        chips.visibility = if (on) View.VISIBLE else if (landscape) View.GONE else View.INVISIBLE
+        chips.visibility = if (on) View.VISIBLE else if (onSide) View.GONE else View.INVISIBLE
         review.visibility = if (on) View.VISIBLE else View.GONE
         countBox.visibility = if (on) View.GONE else View.VISIBLE
         toggle.text = context.getString(if (on) R.string.bar_hide else R.string.bar_controls)
@@ -279,7 +279,7 @@ class ViewfinderBar(
     fun layoutFor(landscape: Boolean, f: Float, clear: Insets = Insets.NONE) {
         val c = context
         fun px(v: Float) = c.dpPx(v * f)
-        this.landscape = landscape
+        onSide = landscape
 
         setPadding(px(8f) + clear.left, px(8f) + clear.top, px(8f) + clear.right, px(8f) + clear.bottom)
         gravity = if (landscape) Gravity.CENTER_VERTICAL else Gravity.CENTER_HORIZONTAL
@@ -331,7 +331,7 @@ class ViewfinderBar(
 
         setShown(shown)
 
-        val chipList = listOf(play, compare, undo, settings)
+        val chipList = listOf(play, compare, undo, tools)
         chipList.forEachIndexed { i, t ->
             t.setTextSize(TypedValue.COMPLEX_UNIT_SP, (if (landscape) 12f else 13f) * f)
             t.setPadding(px(4f), 0, px(4f), 0)

@@ -10,9 +10,100 @@ import java.io.File
 class SettingsModelTest {
 
     @Test fun sectionsComeInTheAgreedOrder() {
-        assertEquals(
-            listOf("SHOOTING", "FOCUS", "FRAMING", "PICTURE", "GREEN", "FILM", "ABOUT"),
-            SettingsLayout.sections.map { it.first.name })
+        assertEquals(listOf("SHOOTING", "FOCUS", "FRAMING"),
+            SettingsLayout.sectionsOf(SettingPlace.TOOLS).map { it.first.name })
+        assertEquals(listOf("THIS_FILM", "DELIVERY", "FILMS"),
+            SettingsLayout.sectionsOf(SettingPlace.FILM).map { it.first.name })
+        assertEquals(listOf("FILM_LINK", "PICTURE", "SCREEN", "ABOUT"),
+            SettingsLayout.sectionsOf(SettingPlace.SETTINGS).map { it.first.name })
+    }
+
+    /** Every row of the one long Settings page before Tools and Film (0.27.0), by name. */
+    private val before = listOf(
+        "ONION_COUNT", "ONION_MODE", "SELF_TIMER", "INTERVAL", "TEST_SHOTS", "MANUAL_CONTROLS",
+        "PLAY_CHIP", "REST_SCREEN", "PEAKING", "FOCUS_LOCK", "RESTORE_LOCK", "FOCUS_PULL",
+        "GUIDES", "ASPECT", "LEVEL", "CALIBRATE_LEVEL", "CLEAR_CALIBRATION", "ROTATE_PREVIEW",
+        "REFERENCE", "DRAW_MARKS", "PATH_INCREMENTS", "UNDO_MARK", "CLEAR_MARKS",
+        "RESOLUTION", "DNG", "HISTOGRAM", "SHUTTER_SOUND", "RIG_WARNING",
+        "GREEN_EXPORT", "LIVE_MATTE", "TUNE_GREEN",
+        "FILMS", "FILM_NAME", "FILM_NOTE", "IMPORT_IMAGES", "SOUND_TRACK",
+        "GESTURES", "ABOUT")
+
+    @Test fun everyFormerRowHasExactlyOneHome() {
+        val homes = SettingPlace.values().associateWith { p ->
+            SettingsLayout.sectionsOf(p).flatMap { it.second }.map { it.name }
+        }
+        for (name in before) {
+            val found = homes.filterValues { name in it }.keys
+            assertEquals("$name lives in $found", 1, found.size)
+            assertEquals("$name is listed twice", 1, homes.getValue(found.single()).count { it == name })
+        }
+        assertEquals(38, before.size)
+        assertEquals(before.size, before.toSet().size)
+    }
+
+    @Test fun theOwnersPicksAreWhereHeSaid() {
+        val tools = setOf("SELF_TIMER", "INTERVAL", "GUIDES", "LEVEL", "HISTOGRAM", "PEAKING",
+            "MANUAL_CONTROLS", "FOCUS_LOCK", "FOCUS_PULL", "REFERENCE", "DRAW_MARKS", "PATH_INCREMENTS", "TEST_SHOTS")
+        val film = setOf("FILM_NAME", "FILM_NOTE", "SOUND_TRACK", "IMPORT_IMAGES", "ASPECT",
+            "GREEN_EXPORT", "LIVE_MATTE", "TUNE_GREEN", "FILMS")
+        val settings = setOf("RESOLUTION", "DNG", "SHUTTER_SOUND", "REST_SCREEN", "RIG_WARNING",
+            "ONION_MODE", "PLAY_CHIP", "ROTATE_PREVIEW", "GESTURES", "ABOUT")
+        for (id in SettingId.values()) {
+            val want = when (id.name) {
+                in tools -> SettingPlace.TOOLS
+                in film -> SettingPlace.FILM
+                in settings -> SettingPlace.SETTINGS
+                else -> null
+            }
+            if (want != null) assertEquals(id.name, want, SettingsLayout.placeOf(id))
+        }
+        // The count's only home is the Onion button on the camera, which steps 1, 2, 3, off.
+        assertEquals(SettingPlace.CAMERA, SettingsLayout.placeOf(SettingId.ONION_COUNT))
+        // Settings' one way to the Film page.
+        assertEquals(SettingPlace.SETTINGS, SettingsLayout.placeOf(SettingId.FILM_PAGE))
+    }
+
+    @Test fun helpersShowOnlyWhileTheyCanAct() {
+        val off = HelperState()
+        for (id in listOf(SettingId.CALIBRATE_LEVEL, SettingId.CLEAR_CALIBRATION, SettingId.UNDO_MARK,
+                SettingId.CLEAR_MARKS, SettingId.PATH_INCREMENTS, SettingId.LIVE_MATTE, SettingId.TUNE_GREEN,
+                SettingId.RESTORE_LOCK)) assertFalse(id.name, SettingsLayout.shown(id, off))
+        assertTrue(SettingsLayout.shown(SettingId.CALIBRATE_LEVEL, HelperState(levelOn = true)))
+        assertFalse(SettingsLayout.shown(SettingId.CLEAR_CALIBRATION, HelperState(levelOn = true)))
+        assertTrue(SettingsLayout.shown(SettingId.CLEAR_CALIBRATION, HelperState(levelOn = true, levelCalibrated = true)))
+        assertFalse(SettingsLayout.shown(SettingId.CLEAR_CALIBRATION, HelperState(levelCalibrated = true)))
+        assertTrue(SettingsLayout.shown(SettingId.PATH_INCREMENTS, HelperState(drawingMarks = true)))
+        assertFalse(SettingsLayout.shown(SettingId.UNDO_MARK, HelperState(drawingMarks = true)))
+        assertTrue(SettingsLayout.shown(SettingId.CLEAR_MARKS, HelperState(drawingMarks = true, hasMarks = true)))
+        assertFalse(SettingsLayout.shown(SettingId.CLEAR_MARKS, HelperState(hasMarks = true)))
+        assertTrue(SettingsLayout.shown(SettingId.TUNE_GREEN, HelperState(greenScreen = true)))
+        assertTrue(SettingsLayout.shown(SettingId.LIVE_MATTE, HelperState(greenScreen = true)))
+        assertTrue(SettingsLayout.shown(SettingId.RESTORE_LOCK, HelperState(previousLock = true)))
+        assertFalse(SettingsLayout.shown(SettingId.RESTORE_LOCK, HelperState(previousLock = true, lockedNow = true)))
+        // Something still switched on never loses the row that turns it off.
+        assertTrue(SettingsLayout.shown(SettingId.LIVE_MATTE, HelperState(liveMatte = true)))
+        assertTrue(SettingsLayout.shown(SettingId.PATH_INCREMENTS, HelperState(incrementsOn = true)))
+        // Rows that are not helpers are always there.
+        for (id in SettingId.values()) if (id.name !in setOf("CALIBRATE_LEVEL", "CLEAR_CALIBRATION", "UNDO_MARK",
+                "CLEAR_MARKS", "PATH_INCREMENTS", "LIVE_MATTE", "TUNE_GREEN", "RESTORE_LOCK"))
+            assertTrue(id.name, SettingsLayout.shown(id, off))
+    }
+
+    @Test fun helpersSitUnderTheRowTheyHelp() {
+        val order = SettingId.values().toList()
+        fun after(helper: SettingId, owner: SettingId) {
+            assertEquals(owner.section, helper.section)
+            assertTrue("${helper.name} after ${owner.name}", order.indexOf(helper) > order.indexOf(owner))
+        }
+        after(SettingId.CALIBRATE_LEVEL, SettingId.LEVEL)
+        after(SettingId.CLEAR_CALIBRATION, SettingId.LEVEL)
+        after(SettingId.PATH_INCREMENTS, SettingId.DRAW_MARKS)
+        after(SettingId.UNDO_MARK, SettingId.DRAW_MARKS)
+        after(SettingId.CLEAR_MARKS, SettingId.DRAW_MARKS)
+        after(SettingId.LIVE_MATTE, SettingId.GREEN_EXPORT)
+        after(SettingId.TUNE_GREEN, SettingId.GREEN_EXPORT)
+        after(SettingId.RESTORE_LOCK, SettingId.FOCUS_LOCK)
     }
 
     @Test fun everySectionHasRowsAndEveryRowIsShownOnce() {
@@ -27,17 +118,8 @@ class SettingsModelTest {
     }
 
     @Test fun everyOldMenuEntryHasARow() {
-        // The entries the dialogs and sub-menus offered before the page, by their row.
-        val old = listOf(
-            "FILM_NOTE", "GESTURES", "REST_SCREEN", "ONION_COUNT", "PLAY_CHIP", "MANUAL_CONTROLS",
-            "INTERVAL", "SELF_TIMER", "TEST_SHOTS", "IMPORT_IMAGES", "SOUND_TRACK", "FILMS", "ABOUT",
-            "PEAKING", "FOCUS_LOCK", "RESTORE_LOCK", "FOCUS_PULL",
-            "DRAW_MARKS", "PATH_INCREMENTS", "UNDO_MARK", "CLEAR_MARKS",
-            "GUIDES", "ASPECT", "LEVEL", "CALIBRATE_LEVEL", "CLEAR_CALIBRATION", "REFERENCE", "ROTATE_PREVIEW",
-            "ONION_MODE", "RESOLUTION", "DNG", "SHUTTER_SOUND", "HISTOGRAM", "RIG_WARNING",
-            "GREEN_EXPORT", "LIVE_MATTE", "TUNE_GREEN")
         val have = SettingId.values().map { it.name }.toSet()
-        assertTrue("missing: ${old.filter { it !in have }}", old.all { it in have })
+        assertTrue("missing: ${before.filter { it !in have }}", before.all { it in have })
     }
 
     /** The activity must build a state and an action for every row, or the page would be lying. */
@@ -75,7 +157,11 @@ class SettingsModelTest {
         assertEquals(SettingSection.FRAMING, SettingsLayout.sectionForPanel("marks"))
         assertEquals(SettingSection.FRAMING, SettingsLayout.sectionForPanel("framing"))
         assertEquals(SettingSection.PICTURE, SettingsLayout.sectionForPanel("picture"))
-        assertEquals(SettingSection.GREEN, SettingsLayout.sectionForPanel("green"))
+        assertEquals(SettingSection.DELIVERY, SettingsLayout.sectionForPanel("green"))
+        assertEquals(SettingPlace.TOOLS, SettingsLayout.sectionForPanel("focus")?.place)
+        assertEquals(SettingPlace.TOOLS, SettingsLayout.sectionForPanel("marks")?.place)
+        assertEquals(SettingPlace.SETTINGS, SettingsLayout.sectionForPanel("picture")?.place)
+        assertEquals(SettingPlace.FILM, SettingsLayout.sectionForPanel("green")?.place)
         assertNull(SettingsLayout.sectionForPanel("nonsense"))
     }
 

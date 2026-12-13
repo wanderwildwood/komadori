@@ -51,6 +51,8 @@ interface ExportHost {
     fun makeVideo()
     /** Write export.txt and export-command.txt into the film's folder. True when both were written. */
     fun writeRecipe(): Boolean
+    /** The Film page, from the film's name in the header. */
+    fun openFilm()
 }
 
 /**
@@ -269,11 +271,17 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
             typeface = EarthViews.face(act, 500)
         }, LinearLayout.LayoutParams(-2, -2))
         filmView.apply {
-            textSize = 12f
+            textSize = 13f
             setTextColor(grey)
-            gravity = Gravity.END
+            gravity = Gravity.END or Gravity.CENTER_VERTICAL
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
+            // The film's name opens the Film page (rename it, its sound, the other films).
+            setPadding(dp(10), 0, dp(10), 0)
+            minHeight = dp(48)
+            background = EarthViews.ghost(act)
+            isClickable = true
+            setOnClickListener { host.openFilm() }
         }
         header.addView(filmView, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(12) })
         root.addView(header, LinearLayout.LayoutParams(-1, -2))
@@ -407,7 +415,8 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
             for (v in listOf(sizeView, soundView, adjustView, greenView)) v.visibility = View.GONE
             return
         }
-        filmView.text = Films.displayName(f.dir.name, act.getString(R.string.films_untitled))
+        filmView.text = act.getString(R.string.film_name_link,
+            Films.displayName(f.dir.name, act.getString(R.string.films_untitled)))
         val c = ExportFacts.count(f.holds, f.fps)
         val frames = act.resources.getQuantityString(R.plurals.export_frames, c.frames, c.frames)
         countView.text =

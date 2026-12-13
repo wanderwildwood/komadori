@@ -16,15 +16,25 @@ import android.widget.BaseAdapter
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.EditText
 import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
 import java.util.concurrent.Executors
 
-/** What the Films page needs from the capture screen. Every action is today's own code. */
+/** What the Film page needs from the capture screen. Every action is today's own code. */
 interface FilmsHost {
     val activity: Activity
+    /** The film's own rows (note, sound, import, delivery): state and actions, as Settings had them. */
+    val rows: SettingsHost
+    /** The name the open film was given ("" when it has none, or there is no film yet). */
+    fun givenName(): String
+    /** Name the open film [name], making it first if it has no frame yet. True if it was renamed. */
+    fun renameCurrent(name: String): Boolean
+    /** Recently deleted, swept of what has waited its thirty days. Called on a worker. */
+    fun deletedCount(): Int
+    fun openDeleted()
     fun films(): List<File>
     fun current(): File?
     fun frameCount(dir: File): Int
@@ -39,7 +49,12 @@ interface FilmsHost {
 }
 
 /**
- * Films as a full-screen page of poster cards.
+ * The Film page: the open film -- its name, typed in place, its note, sound and pictures,
+ * how it is delivered -- and under it every film as poster cards, with Recently deleted
+ * at the foot when anything is there.
+ *
+ * It replaced the bottom of a thirty-five row Settings page, where naming a film took
+ * about nine taps. It is opened by the film's name (Review, Export), and from Settings.
  *
  * An overlay on the capture screen's own window rather than a second Activity: opening
  * a film, deleting one, duplicating one all mutate state that lives in CaptureActivity
@@ -75,6 +90,16 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
     private var closed = false
     private var generation = 0
     private var backCallback: Any? = null
+
+    /** The name, typed in place, and its Rename, which lights when there is a new name. */
+    val nameField = EditText(act)
+    val renameButton = TextView(act)
+    private val rowsBlock: SettingRowsBlock
+    /** "Recently deleted · 2 ›", at the foot of the films; gone while nothing is there. */
+    val deletedEntry = TextView(act)
+    private val focusListener = android.view.ViewTreeObserver.OnWindowFocusChangeListener { has ->
+        if (has && !closed) rowsBlock.refresh()
+    }
 
     private val adapter = object : BaseAdapter() {
         override fun getCount() = rows.size
@@ -116,17 +141,36 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
             setOnClickListener { close() }
         }, LinearLayout.LayoutParams(dp(Films.BACK_DP), dp(Films.BACK_DP)))
         header.addView(TextView(act).apply {
-            text = act.getString(R.string.films_title)
+            text = act.getString(R.string.film_title)
             textSize = 20f
             setTextColor(Earth.TEXT)
             typeface = EarthViews.face(act, 500)
         }, LinearLayout.LayoutParams(0, -2, 1f))
-        summary.textSize = 12f
-        summary.quiet()
-        header.addView(summary)
         root.addView(header, LinearLayout.LayoutParams(-1, -2))
 
-        root.addView(TextView(act).apply {
+        // The open film first, then the films: one list, so the page scrolls as one.
+        val top = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+        top.addView(nameRow(), LinearLayout.LayoutParams(-1, -2))
+        rowsBlock = SettingRowsBlock(act,
+            SettingsLayout.sectionsOf(SettingPlace.FILM).filter { it.first != SettingSection.FILMS },
+            host.rows, { note(it) },
+            // The name is typed in place, above; it is not a row that opens a dialog.
+            skip = { it == SettingId.FILM_NAME })
+        top.addView(rowsBlock.view, LinearLayout.LayoutParams(-1, -2))
+        val filmsHead = LinearLayout(act).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), dp(22), dp(16), dp(6))
+        }
+        filmsHead.addView(TextView(act).apply {
+            text = act.getString(R.string.set_sec_films)
+            textSize = 13f
+            quiet()
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        summary.textSize = 12f
+        summary.quiet()
+        filmsHead.addView(summary)
+        top.addView(filmsHead, LinearLayout.LayoutParams(-1, -2))
+        top.addView(TextView(act).apply {
             text = act.getString(R.string.films_new)
             textSize = 16f
             gravity = Gravity.CENTER
@@ -136,6 +180,28 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
             leftMargin = dp(16); rightMargin = dp(16); bottomMargin = dp(8)
         })
 
+        deletedEntry.apply {
+            textSize = 14f
+            quiet()
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, dp(16), 0)
+            minHeight = dp(52)
+            background = EarthViews.ghost(act, 0f)
+            isClickable = true
+            visibility = View.GONE
+            setOnClickListener { host.openDeleted() }
+        }
+        val foot = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(8), 0, dp(16))
+            addView(deletedEntry, LinearLayout.LayoutParams(-1, -2))
+        }
+
+        list.addHeaderView(top, null, false)
+        list.addFooterView(foot, null, false)
+        // The name field is in the list's header; let it keep the focus a tap gives it.
+        list.itemsCanFocus = true
+        list.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         list.divider = null
         list.dividerHeight = 0
         list.setBackgroundColor(Color.TRANSPARENT)
@@ -155,6 +221,7 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
         // Over the whole screen, camera hole included: the header and the content
         // keep clear of the hole, the page's background does not.
         CutoutPad.keepClear(root)
+        root.viewTreeObserver.addOnWindowFocusChangeListener(focusListener)
         if (Build.VERSION.SDK_INT >= 33) {
             val cb = android.window.OnBackInvokedCallback { close() }
             backCallback = cb
@@ -171,6 +238,9 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
         if (closed) return false
         closed = true
         generation++
+        rowsBlock.stop()
+        hideKeyboard()
+        if (root.viewTreeObserver.isAlive) root.viewTreeObserver.removeOnWindowFocusChangeListener(focusListener)
         if (Build.VERSION.SDK_INT >= 33) {
             (backCallback as? android.window.OnBackInvokedCallback)?.let {
                 act.onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it)
@@ -189,7 +259,16 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
         if (closed) return
         val gen = ++generation
         sizes = null
+        rowsBlock.refresh()
+        if (!nameField.hasFocus()) nameField.setText(host.givenName())
+        paintRename()
         worker.execute {
+            val deleted = host.deletedCount()
+            act.runOnUiThread {
+                if (closed || gen != generation) return@runOnUiThread
+                deletedEntry.text = act.resources.getQuantityString(R.plurals.deleted_entry, deleted, deleted)
+                deletedEntry.visibility = if (deleted > 0) View.VISIBLE else View.GONE
+            }
             val dirs = host.films()
             val list = dirs.map { d ->
                 val n = host.frameCount(d)
@@ -214,8 +293,94 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
 
     /** Shown over the page, where the capture screen's own status line is hidden. */
     fun note(msg: String) {
-        if (!closed) Toast.makeText(act, msg, Toast.LENGTH_SHORT).show()
+        if (closed || msg.isBlank()) return
+        // The same words twice in a moment are one message (said, then echoed by the row).
+        val now = android.os.SystemClock.uptimeMillis()
+        if (msg == lastNote && now - lastNoteAt < 1500L) return
+        lastNote = msg; lastNoteAt = now
+        Toast.makeText(act, msg, Toast.LENGTH_SHORT).show()
     }
+    private var lastNote = ""
+    private var lastNoteAt = 0L
+
+    /** "Name", the field, and Rename beside it: on one line near the top, so the keyboard never covers it. */
+    private fun nameRow(): View {
+        val box = LinearLayout(act).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(4))
+        }
+        box.addView(TextView(act).apply {
+            text = act.getString(R.string.set_film_name)
+            textSize = 13f
+            quiet()
+        })
+        val line = LinearLayout(act).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        nameField.apply {
+            textSize = 17f
+            setTextColor(Earth.TEXT)
+            setHintTextColor(Earth.QUIET)
+            hint = act.getString(R.string.films_untitled)
+            setText(host.givenName())
+            addTextChangedListener(object : android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) = paintRename()
+            })
+        }
+        Typing.oneLine(nameField, act.getString(R.string.film_rename)) { rename() }
+        line.addView(nameField, LinearLayout.LayoutParams(0, -2, 1f))
+        renameButton.apply {
+            text = act.getString(R.string.film_rename)
+            textSize = 15f
+            gravity = Gravity.CENTER
+            dress()
+            setPadding(dp(16), 0, dp(16), 0)
+            setOnClickListener { rename() }
+        }
+        line.addView(renameButton, LinearLayout.LayoutParams(-2, dp(48)).apply { leftMargin = dp(10) })
+        box.addView(line, LinearLayout.LayoutParams(-1, -2))
+        paintRename()
+        return box
+    }
+
+    /** The name as typed, if it would change anything. */
+    private fun wanted(): String? {
+        val t = nameField.text?.toString()?.trim().orEmpty()
+        return if (t.isEmpty() || t == host.givenName()) null else t
+    }
+
+    private fun paintRename() {
+        val on = wanted() != null
+        renameButton.isEnabled = on
+        renameButton.alpha = if (on) 1f else 0.4f
+    }
+
+    /** Rename the open film to what is typed: the button and the keyboard's action key both come here. */
+    fun rename(): Boolean {
+        val name = wanted() ?: return false
+        val ok = host.renameCurrent(name)
+        if (ok) {
+            nameField.setText(host.givenName())
+            nameField.clearFocus()
+            hideKeyboard()
+        }
+        paintRename()
+        return ok
+    }
+
+    private fun hideKeyboard() {
+        act.getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+            ?.hideSoftInputFromWindow(nameField.windowToken, 0)
+    }
+
+    /** Re-read the film's own rows (a sound chosen, a note kept). */
+    fun refreshRows() { if (!closed) rowsBlock.refresh() }
+
+    /** Whether the film's row for [id] is on the page now, for the harness. */
+    fun isRowShown(id: SettingId) = rowsBlock.isRowShown(id)
 
     private fun relayout(widthDp: Float) {
         val n = Films.columns(widthDp.toInt())

@@ -70,7 +70,7 @@
     <!-- /shared-about -->
     <string name="bar_review">Review</string>
     <string name="bar_no_frames">no frames yet</string>
-    <string name="bar_settings">Settings</string>
+    <string name="bar_tools">Tools</string>
     <string name="bar_undo">Undo shot</string>
     <string name="bar_compare">Compare</string>
     <string name="bar_play">Play</string>
@@ -140,7 +140,7 @@
     <string name="empty_foot">This note goes away after frame 1.</string>
     <string name="first_1">1 · Tap to take frame 1. Volume keys work too.</string>
     <string name="first_2">2 · Frames collect here. Tap to review, edit and export.</string>
-    <string name="first_3">3 · Everything else</string>
+    <string name="first_3">3 · Tools: timer, interval, focus, framing</string>
     <string name="first_2_hidden">2 · Your frames are counted here.</string>
     <string name="first_3_hidden">3 · Controls: review, play, tools and the rest.</string>
     <string name="first_got_it">Got it</string>
@@ -244,10 +244,41 @@
     <string name="set_sec_shooting">While shooting</string>
     <string name="set_sec_focus">Focus and exposure</string>
     <string name="set_sec_framing">Framing and marks</string>
-    <string name="set_sec_picture">Picture</string>
-    <string name="set_sec_green">Green screen</string>
-    <string name="set_sec_film">Film</string>
+    <string name="set_sec_picture">Camera</string>
+        <string name="set_sec_film">Film</string>
     <string name="set_sec_about">About</string>
+    <string name="set_sec_this_film">This film</string>
+    <string name="set_sec_delivery">Delivery</string>
+    <string name="set_sec_films">Films</string>
+    <string name="set_sec_screen">Screen</string>
+    <string name="set_sec_on_camera">On the camera screen</string>
+    <string name="set_film_page">Film: name, sound, all films</string>
+    <string name="tools_title">Tools</string>
+    <string name="tools_settings_link">Settings ›</string>
+    <string name="film_title">Film</string>
+    <plurals name="deleted_entry">
+        <item quantity="one">Recently deleted · %1$d film ›</item>
+        <item quantity="other">Recently deleted · %1$d films ›</item>
+    </plurals>
+    <string name="deleted_title">Recently deleted</string>
+    <string name="deleted_about">Deleted films wait here for %1$d days, then are removed for good.</string>
+    <string name="deleted_none">Nothing here.</string>
+    <string name="deleted_line">Deleted %1$s · %2$s · %3$s · %4$s</string>
+    <plurals name="deleted_frames">
+        <item quantity="one">%1$d frame</item>
+        <item quantity="other">%1$d frames</item>
+    </plurals>
+    <plurals name="deleted_days_left">
+        <item quantity="one">%1$d day left</item>
+        <item quantity="other">%1$d days left</item>
+    </plurals>
+    <string name="deleted_restore">Restore</string>
+    <string name="deleted_now">Delete now</string>
+    <string name="deleted_now_title">Delete %1$s for good?</string>
+    <string name="deleted_now_body">It will be gone from the phone. This cannot be undone.</string>
+    <string name="deleted_restored">Restored %1$s. It is back among the films.</string>
+    <string name="deleted_erased">Removed %1$s for good.</string>
+    <string name="deleted_could_not">⚠ Could not restore %1$s. Nothing was moved.</string>
     <string name="set_onion_count">Onion skin</string>
     <string name="set_onion_mode">Onion skin look</string>
     <string name="set_self_timer">Self-timer</string>
@@ -360,6 +391,9 @@
     <!-- Review: the transport line, the action row, More and Move -->
     <string name="review_close_glyph">✕</string>
     <string name="review_summary">%1$dfps · %2$s</string>
+    <string name="review_summary_named">%1$s ›\n%2$dfps · %3$s</string>
+    <string name="review_summary_desc">Film: %1$s. Opens the Film page.</string>
+    <string name="film_name_link">%1$s ›</string>
     <string name="review_timing">Timing ›</string>
     <string name="review_prev">Prev</string>
     <string name="review_play">Play</string>
