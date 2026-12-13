@@ -1,4 +1,6 @@
-# 駒撮り komadori — Stop Motion
+# Komadori
+
+駒撮り · stop motion
 
 A stop-motion capture app for Android phones, built because Stop Motion Studio
 reaches only some of a phone's lenses and this one reaches all of them.

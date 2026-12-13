@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Stop Motion</string>
+    <string name="app_name">Komadori</string>
     <string name="films_title">Films</string>
     <string name="films_back">Back</string>
     <string name="films_back_glyph">‹</string>
@@ -30,15 +30,15 @@
     <string name="page_arrow_previous">Previous page</string>
     <string name="page_arrow_next">Next page</string>
 
-    <string name="about_title">Stop Motion %1$s</string>
-    <string name="about_what">A stop-motion capture app for Android phones, which reaches all of a phone\'s lenses: exposure lock, onion skin, manual controls, raw frames and an export to video.</string>
+    <string name="about_title">Komadori %1$s</string>
+    <string name="about_what">Stop motion. A capture app for Android phones, which reaches all of a phone\'s lenses: exposure lock, onion skin, manual controls, raw frames and an export to video.</string>
     <string name="about_feed_the_llamas">Feed the llamas</string>
     <string name="about_close">Close</string>
     <string name="about_licences">Licenses</string>
     <string name="licences_title">Licenses</string>
     <string name="licences_source_head">Source code</string>
     <string name="licences_no_text">%s needs no license text here.</string>
-    <string name="licences_licence">Stop Motion is free software: GPL-3.0-only, copyright wander wildwood. The chroma key follows the approach of OBS Studio\'s chroma key filter (GPL-2.0-or-later, which allows this). The focus curve and two details of tap-to-focus come from Open Camera (GPL-3.0-or-later). Enumerating the camera\'s processing modes follows LineageOS Aperture (Apache-2.0). What it is built on keeps its own license, below.</string>
+    <string name="licences_licence">Komadori is free software: GPL-3.0-only, copyright wander wildwood. The chroma key follows the approach of OBS Studio\'s chroma key filter (GPL-2.0-or-later, which allows this). The focus curve and two details of tap-to-focus come from Open Camera (GPL-3.0-or-later). Enumerating the camera\'s processing modes follows LineageOS Aperture (Apache-2.0). What it is built on keeps its own license, below.</string>
     <string name="licences_back">Back</string>
     <string name="licences_full_head">Full texts</string>
     <string name="licences_full_gpl">GNU General Public License v3 (full text)</string>
@@ -54,9 +54,9 @@
     <string name="about_links_head">Links</string>
 
     <string name="about_privacy_head">Privacy</string>
-    <string name="about_privacy">Stop Motion sends nothing anywhere: it has no permission to use the internet. The camera is used only to take your pictures, and the vibration only to confirm a focus lock. Your films stay on this phone, in the app\'s own folder, until you export or delete them.</string>
+    <string name="about_privacy">Komadori sends nothing anywhere: it has no permission to use the internet. The camera is used only to take your pictures, and the vibration only to confirm a focus lock. Your films stay on this phone, in the app\'s own folder, until you export or delete them.</string>
     <string name="about_terms_head">Terms</string>
-    <string name="about_terms">Stop Motion is provided as it is, without any warranty of any kind, as the GNU General Public License says, and you use it at your own risk. Keep a copy of anything you cannot do again.</string>
+    <string name="about_terms">Komadori is provided as it is, without any warranty of any kind, as the GNU General Public License says, and you use it at your own risk. Keep a copy of anything you cannot do again.</string>
     <string name="about_credits_head">Credits</string>
     <string name="about_credits">The chroma key follows the approach of OBS Studio\'s chroma key filter: distance measured in chroma space, chroma smoothed before it is measured, and spill suppressed separately. The focus curve, and two details of tap-to-focus, come from Open Camera by Mark Harman. Enumerating the camera\'s processing modes follows LineageOS Aperture.\n\nThe shape of the capture screen, the timing model, the filmstrip, tap-and-hold to lock focus, increment ticks along a drawn path and the two-ended focus pull are ideas from Stop Motion Studio and Dragonframe. No code of theirs was read or used.</string>
 

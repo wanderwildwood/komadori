@@ -1,6 +1,6 @@
 # Privacy
 
-Stop Motion sends nothing anywhere. It cannot: it has no permission to use the internet.
+Komadori sends nothing anywhere. It cannot: it has no permission to use the internet.
 
 That is the whole policy. The rest of this page is the evidence for it.
 
@@ -22,7 +22,7 @@ pictures you choose to import with Android's own picker.
 <!-- shared-about privacy section -->
 ## Who we are
 
-Stop Motion is made by wander wildwood, an independent developer: one person, not a company. wander wildwood is the data controller for anything the app itself handles, and that is very little. Stop Motion keeps what you put in it on your phone and sends nothing to the developer, so the developer holds no data about you.
+Komadori is made by wander wildwood, an independent developer: one person, not a company. wander wildwood is the data controller for anything the app itself handles, and that is very little. Komadori keeps what you put in it on your phone and sends nothing to the developer, so the developer holds no data about you.
 
 ## How to contact us
 
@@ -40,7 +40,7 @@ If you are in the EU, the EEA or the UK, the GDPR gives you the right to:
 - withdraw your consent at any time, where something rests on it
 - complain to a data protection supervisory authority, for example the one where you live
 
-Similar laws elsewhere, such as the CCPA in California, give you the right to know, delete and correct, and to opt out of the sale or sharing of your data. Nothing from Stop Motion is sold or shared.
+Similar laws elsewhere, such as the CCPA in California, give you the right to know, delete and correct, and to opt out of the sale or sharing of your data. Nothing from Komadori is sold or shared.
 
-Since Stop Motion keeps what it stores only on your phone, you can exercise most of these rights yourself: delete any film in the app, clear the app's data in Android's settings, or uninstall the app, which deletes all of it. For anything you cannot do yourself, write to the address above.
+Since Komadori keeps what it stores only on your phone, you can exercise most of these rights yourself: delete any film in the app, clear the app's data in Android's settings, or uninstall the app, which deletes all of it. For anything you cannot do yourself, write to the address above.
 <!-- /shared-about privacy section -->
