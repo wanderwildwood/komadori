@@ -2,7 +2,6 @@ package com.wanderwildwood.komadori
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.view.View
 
@@ -15,16 +14,16 @@ class FlickerView(context: Context) : View(context) {
     private var report: Flicker.Report? = null
 
     private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE; strokeWidth = 2f; style = Paint.Style.STROKE
+        color = Earth.TEXT; strokeWidth = 2f; style = Paint.Style.STROKE
     }
     private val ref = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.GRAY; strokeWidth = 2f; style = Paint.Style.STROKE
+        color = Earth.QUIET; strokeWidth = 2f; style = Paint.Style.STROKE
     }
     private val mark = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE; strokeWidth = 3f; style = Paint.Style.STROKE
+        color = Earth.CLAY_EDGE; strokeWidth = 3f; style = Paint.Style.STROKE
     }
 
-    init { setBackgroundColor(Color.BLACK) }
+    init { setBackgroundColor(Earth.GROUND) }
 
     fun show(r: Flicker.Report) { report = r; invalidate() }
 

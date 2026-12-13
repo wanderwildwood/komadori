@@ -2,7 +2,6 @@ package com.wanderwildwood.komadori
 
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.view.GestureDetector
 import android.view.MotionEvent
@@ -39,15 +38,18 @@ class DopeTimelineView(context: Context) : View(context) {
 
     private val d = resources.displayMetrics.density
     private fun dp(v: Float) = v * d
-    private val amber = Color.rgb(255, 200, 80)
-    private val grey = Color.rgb(150, 150, 150)
-    private val dim = Color.rgb(70, 70, 70)
+    /** The playhead: the current frame's tint, as on Review's strip. */
+    private val amber = Tint.CURRENT
+    private val grey = Earth.QUIET
+    private val dim = Earth.EDGE
 
-    private val wave = Paint().apply { color = Color.WHITE; strokeWidth = 1f }
+    private val wave = Paint().apply { color = Earth.TEXT; strokeWidth = 1f }
     private val line = Paint().apply { color = grey; strokeWidth = 1f }
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = dp(11f) }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Earth.TEXT; textSize = dp(11f); earthFace(context)
+    }
     private val head = Paint().apply { color = amber; strokeWidth = dp(2f) }
-    private val fill = Paint().apply { color = Color.rgb(34, 34, 34) }
+    private val fill = Paint().apply { color = Earth.SURFACE }
     private val outline = Paint().apply { color = grey; style = Paint.Style.STROKE; strokeWidth = 1f }
     private val ghost = Paint().apply {
         color = dim; style = Paint.Style.STROKE; strokeWidth = 1f
@@ -102,7 +104,7 @@ class DopeTimelineView(context: Context) : View(context) {
         val pps = pxPerSec()
         val from = scrollUs
         val to = scrollUs + viewUs()
-        c.drawColor(Color.BLACK)
+        c.drawColor(Earth.GROUND)
 
         // Waveform, one line per pixel column, mirrored about the lane's middle.
         peaks?.let { p ->
@@ -138,12 +140,12 @@ class DopeTimelineView(context: Context) : View(context) {
             val num = (cell.index + 1).toString()
             val room = x1 - x0 - dp(4f)
             if (room >= text.measureText(num)) {
-                text.color = if (cell.shot) Color.WHITE else grey
+                text.color = if (cell.shot) Earth.TEXT else grey
                 c.drawText(num, x0 + dp(3f), cellsTop + cellsH / 2 + dp(4f), text)
             }
             val label = labelOf(cell.index)
             if (label.isNotEmpty()) {
-                text.color = if (cell.shot) amber else grey
+                text.color = if (cell.shot) Earth.TEXT else grey
                 c.save()
                 c.clipRect(x0, labelsTop, max(x1, x0 + dp(10f)), labelsTop + labelsH)
                 c.drawText(label, x0 + dp(3f), labelsTop + labelsH / 2 - dp(1f), text)
@@ -151,7 +153,7 @@ class DopeTimelineView(context: Context) : View(context) {
             }
             val planned = if (cell.shot) plannedUnder(cell.index) else ""
             if (planned.isNotEmpty()) {
-                text.color = Color.rgb(115, 115, 115)
+                text.color = grey
                 text.textSize = dp(10f)
                 c.save()
                 c.clipRect(x0, labelsTop, max(x1, x0 + dp(10f)), labelsTop + labelsH)
@@ -160,7 +162,7 @@ class DopeTimelineView(context: Context) : View(context) {
                 text.textSize = dp(11f)
             }
         }
-        text.color = Color.WHITE
+        text.color = Earth.TEXT
 
         val hx = DopeLogic.xOf(playheadUs, from, pps)
         c.drawLine(hx, 0f, hx, height.toFloat(), head)

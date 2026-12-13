@@ -59,9 +59,7 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
     private val density = act.resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).toInt()
 
-    private val amber = Color.rgb(255, 200, 80)
-    private val grey = Color.rgb(150, 150, 150)
-    private val cardBg = Color.rgb(22, 22, 22)
+    private val cardBg = Earth.SURFACE
 
     private val root = LinearLayout(act)
     private val summary = TextView(act)
@@ -100,7 +98,7 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
 
     init {
         root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(Color.rgb(11, 11, 11))
+        root.setBackgroundColor(Earth.GROUND)
         // Swallow touches so nothing reaches the viewfinder underneath.
         root.isClickable = true
         root.isFocusable = true
@@ -113,17 +111,18 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
             text = act.getString(R.string.films_back_glyph)
             contentDescription = act.getString(R.string.films_back)
             textSize = 26f
-            setTextColor(Color.WHITE)
+            setTextColor(Earth.TEXT)
             gravity = Gravity.CENTER
             setOnClickListener { close() }
         }, LinearLayout.LayoutParams(dp(Films.BACK_DP), dp(Films.BACK_DP)))
         header.addView(TextView(act).apply {
             text = act.getString(R.string.films_title)
-            textSize = 18f
-            setTextColor(Color.WHITE)
+            textSize = 20f
+            setTextColor(Earth.TEXT)
+            typeface = EarthViews.face(act, 500)
         }, LinearLayout.LayoutParams(0, -2, 1f))
         summary.textSize = 12f
-        summary.setTextColor(grey)
+        summary.quiet()
         header.addView(summary)
         root.addView(header, LinearLayout.LayoutParams(-1, -2))
 
@@ -131,10 +130,7 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
             text = act.getString(R.string.films_new)
             textSize = 16f
             gravity = Gravity.CENTER
-            setTextColor(amber)
-            background = GradientDrawable().apply {
-                setStroke(dp(2), amber); cornerRadius = dp(8).toFloat()
-            }
+            dress()
             setOnClickListener { close(); host.create() }
         }, LinearLayout.LayoutParams(-1, dp(56)).apply {
             leftMargin = dp(16); rightMargin = dp(16); bottomMargin = dp(8)
@@ -239,7 +235,8 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
                 setColor(cardBg); cornerRadius = dp(8).toFloat()
-                if (here) setStroke(dp(2), amber)
+                // The open film is edged in moss, and says "open" in moss on its picture.
+                if (here) setStroke(dp(2), Earth.MOSS) else setStroke(dp(1), Earth.EDGE)
             }
             clipToOutline = true
             outlineProvider = object : ViewOutlineProvider() {
@@ -254,7 +251,7 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
 
         val top = FrameLayout(act)
         val image = ImageView(act).apply {
-            setBackgroundColor(Color.rgb(40, 40, 40))
+            setBackgroundColor(Earth.EDGE)
             scaleType = ImageView.ScaleType.CENTER_CROP
             tag = info.dir.absolutePath
         }
@@ -263,9 +260,9 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
         if (here) top.addView(TextView(act).apply {
             text = act.getString(R.string.films_open_tag)
             textSize = 11f
-            setTextColor(Color.BLACK)
+            setTextColor(Earth.INK)
             setPadding(dp(6), dp(1), dp(6), dp(1))
-            background = GradientDrawable().apply { setColor(amber); cornerRadius = dp(3).toFloat() }
+            background = GradientDrawable().apply { setColor(Earth.MOSS); cornerRadius = dp(3).toFloat() }
         }, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
             leftMargin = dp(8); topMargin = dp(6)
         })
@@ -273,9 +270,11 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
             text = act.getString(R.string.films_more)
             contentDescription = act.getString(R.string.films_more_desc)
             textSize = 16f
-            setTextColor(Color.WHITE)
+            setTextColor(Earth.TEXT)
             gravity = Gravity.CENTER
-            background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xAA000000.toInt()) }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL; setColor(Earth.SURFACE); setStroke(dp(1), Earth.EDGE)
+            }
             setOnClickListener { menu(info) }
         }, FrameLayout.LayoutParams(dp(32), dp(32), Gravity.TOP or Gravity.END).apply {
             rightMargin = dp(6); topMargin = dp(4)
@@ -289,21 +288,21 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
         text.addView(TextView(act).apply {
             this.text = title
             textSize = 14f
-            setTextColor(Color.WHITE)
+            setTextColor(Earth.TEXT)
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
         text.addView(TextView(act).apply {
             this.text = Films.subtitle(info.frames, info.seconds, info.fps)
             textSize = 11f
-            setTextColor(grey)
+            quiet()
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
         text.addView(TextView(act).apply {
             this.text = Films.dateLine(stamp)
             textSize = 11f
-            setTextColor(grey)
+            quiet()
         })
         card.addView(text, LinearLayout.LayoutParams(-1, -2))
         return card

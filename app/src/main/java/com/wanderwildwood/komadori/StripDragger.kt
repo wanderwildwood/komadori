@@ -53,8 +53,10 @@ class StripDragger(private val ctx: Context, private val host: Host) {
     private val density = ctx.resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).toInt()
 
-    private val amber = Color.rgb(255, 200, 80)
-    private val danger = Color.rgb(255, 138, 122)
+    /** The landing bar and the lifted frame's edge: the current frame's own tint. */
+    private val amber = Tint.CURRENT
+    /** The delete zone: clay, the caution of the Earth palette. */
+    private val danger = Earth.CLAY_EDGE
 
     /** Where the frame will land: a bar in the gap. Lives in the strip's own frame. */
     val marker = View(ctx).apply {
@@ -67,14 +69,14 @@ class StripDragger(private val ctx: Context, private val host: Host) {
     val lifted = ImageView(ctx).apply {
         scaleType = ImageView.ScaleType.CENTER_CROP
         alpha = 0.85f
-        background = GradientDrawable().apply { setColor(Color.BLACK); setStroke(dp(2), amber) }
+        background = GradientDrawable().apply { setColor(Earth.GROUND); setStroke(dp(2), amber) }
         setPadding(dp(2), dp(2), dp(2), dp(2))
         visibility = View.GONE
     }
 
     private val hint = TextView(ctx).apply {
         textSize = 13f
-        setTextColor(Color.WHITE)
+        setTextColor(Earth.TEXT)
         maxLines = 2
     }
 
@@ -90,7 +92,7 @@ class StripDragger(private val ctx: Context, private val host: Host) {
     val banner = LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        background = GradientDrawable().apply { setColor(Color.argb(210, 0, 0, 0)); cornerRadius = dp(4).toFloat() }
+        background = EarthViews.surface(ctx)
         setPadding(dp(12), dp(4), dp(4), dp(4))
         visibility = View.GONE
         addView(hint, LinearLayout.LayoutParams(0, -2, 1f))
@@ -297,7 +299,7 @@ class StripDragger(private val ctx: Context, private val host: Host) {
             cornerRadius = dp(6).toFloat()
             if (overZone) setColor(danger) else { setColor(Color.TRANSPARENT); setStroke(dp(2), danger, dp(6).toFloat(), dp(4).toFloat()) }
         }
-        zone.setTextColor(if (overZone) Color.BLACK else danger)
+        zone.setTextColor(if (overZone) Earth.INK else danger)
     }
 
     companion object {

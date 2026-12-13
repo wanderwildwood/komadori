@@ -4,8 +4,6 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.app.Application
 import android.graphics.BitmapFactory
-import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.media.MediaPlayer
 import android.os.Build
 import android.os.Bundle
@@ -62,8 +60,7 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
     private val act = host.activity
     private val density = act.resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).toInt()
-    private val amber = Color.rgb(255, 200, 80)
-    private val grey = Color.rgb(150, 150, 150)
+    private val grey = Earth.QUIET
 
     private val ui = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
@@ -121,10 +118,9 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
         text = label
         textSize = 14f
         gravity = Gravity.CENTER
-        setTextColor(Color.WHITE)
+        dress()
         setPadding(dp(DopeArrange.BUTTON_PAD_DP), dp(8), dp(DopeArrange.BUTTON_PAD_DP), dp(8))
         minWidth = dp(DopeArrange.BUTTON_MIN_DP)
-        background = GradientDrawable().apply { setStroke(dp(1), grey); cornerRadius = dp(6).toFloat() }
         isClickable = true
         setOnClickListener { onClick() }
     }
@@ -140,7 +136,7 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
 
     init {
         root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(Color.rgb(11, 11, 11))
+        root.setBackgroundColor(Earth.GROUND)
         root.isClickable = true
         root.isFocusable = true
 
@@ -152,14 +148,15 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
             text = act.getString(R.string.films_back_glyph)
             contentDescription = act.getString(R.string.films_back)
             textSize = 26f
-            setTextColor(Color.WHITE)
+            setTextColor(Earth.TEXT)
             gravity = Gravity.CENTER
             setOnClickListener { close() }
         }, LinearLayout.LayoutParams(dp(Films.BACK_DP), dp(Films.BACK_DP)))
         header.addView(TextView(act).apply {
             text = act.getString(R.string.dope_title)
-            textSize = 18f
-            setTextColor(Color.WHITE)
+            textSize = 20f
+            setTextColor(Earth.TEXT)
+            typeface = EarthViews.face(act, 500)
         }, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(header, LinearLayout.LayoutParams(-1, -2))
 
@@ -169,7 +166,7 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
         empty.addView(TextView(act).apply {
             text = act.getString(R.string.dope_explain)
             textSize = 15f
-            setTextColor(Color.WHITE)
+            setTextColor(Earth.TEXT)
             setLineSpacing(0f, 1.2f)
         })
         empty.addView(button(act.getString(R.string.dope_add)) { host.pickSound() },
@@ -178,11 +175,11 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
 
         // With a track. The views are made once; arrange() places them for the window.
         body.orientation = LinearLayout.VERTICAL
-        picture.setBackgroundColor(Color.rgb(40, 40, 40))
+        picture.setBackgroundColor(Earth.SURFACE)
         picture.scaleType = ImageView.ScaleType.CENTER_CROP
         infoCol.orientation = LinearLayout.VERTICAL
         info.textSize = 16f
-        info.setTextColor(Color.WHITE)
+        info.setTextColor(Earth.TEXT)
         statusLine.textSize = 12f
         statusLine.setTextColor(grey)
         infoCol.addView(info)
@@ -194,9 +191,9 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
             text = act.getString(R.string.dope_play)
             textSize = 14f
             gravity = Gravity.CENTER
-            setTextColor(amber)
+            dress()
+            typeface = EarthViews.face(act, 500)
             setPadding(dp(DopeArrange.BUTTON_PAD_DP), dp(8), dp(DopeArrange.BUTTON_PAD_DP), dp(8))
-            background = GradientDrawable().apply { setStroke(dp(2), amber); cornerRadius = dp(6).toFloat() }
             isClickable = true
             setOnClickListener { if (player != null) stopAudio() else startAudio(timeline.playheadUs, null) }
         }
@@ -402,8 +399,9 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
         }
         for ((v, b) in labelButtons) {
             val on = label == v
-            b.setTextColor(if (on) amber else Color.WHITE)
-            (b.background as? GradientDrawable)?.setStroke(dp(if (on) 2 else 1), if (on) amber else grey)
+            // The frame's label, if it has one, in moss: the label that is on.
+            b.dress(if (on) EarthViews.Look.ON else EarthViews.Look.PLAIN)
+            b.isSelected = on
         }
         if (i != shownFrame) { shownFrame = i; loadPicture(i) }
     }

@@ -4,8 +4,6 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -75,19 +73,20 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
     private val density = act.resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).toInt()
 
-    private val amber = Color.rgb(255, 200, 80)
-    private val grey = Color.rgb(170, 170, 170)
+    private val grey = Earth.QUIET
+    /** A warning on the page: clay, the palette's caution. */
+    private val warning = Earth.CLAY_EDGE
 
     private val root = LinearLayout(act)
     private val scroll = ScrollView(act)
     private val column = LinearLayout(act)
     private val filmView = TextView(act)
-    private val countView = line(16f, Color.WHITE)
+    private val countView = line(16f, Earth.TEXT)
     private val sizeView = line(13f, grey)
     private val soundView = line(13f, grey)
     private val adjustView = line(13f, grey)
     private val greenView = line(13f, grey)
-    private val savedView = line(15f, Color.WHITE)
+    private val savedView = line(15f, Earth.TEXT)
     private val savedDetail = line(13f, grey)
     private val result = LinearLayout(act)
     private val filesView = line(13f, grey)
@@ -158,19 +157,17 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
         gravity = Gravity.CENTER
         minHeight = dp(if (primary) 56 else 52)
         setPadding(dp(12), dp(8), dp(12), dp(8))
-        background = GradientDrawable().apply {
-            cornerRadius = dp(8).toFloat()
-            if (primary) setColor(amber) else setStroke(dp(2), amber)
-        }
-        setTextColor(if (primary) Color.BLACK else amber)
+        // The page's one main action (Save) is clay with dark words; the rest are plain surfaces.
+        dress(if (primary) EarthViews.Look.MAIN else EarthViews.Look.PLAIN, if (primary) 10f else 8f)
+        if (primary) typeface = EarthViews.face(act, 700)
         setOnClickListener { onClick() }
     }
 
-    /** A small amber heading over a group of choices. */
+    /** A small quiet heading over a group of choices. */
     private fun heading(label: Int, top: Int) = TextView(act).apply {
         text = act.getString(label)
         textSize = 13f
-        setTextColor(amber)
+        quiet()
         setPadding(dp(16), dp(top), dp(16), dp(0))
     }
 
@@ -181,6 +178,9 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
     private fun choice(labels: List<Int>, selected: () -> Int, onPick: (Int) -> Unit): LinearLayout {
         val row = LinearLayout(act)
         row.orientation = LinearLayout.HORIZONTAL
+        // A segmented control: the options on one surface, the chosen one in moss.
+        row.background = EarthViews.surface(act, radiusDp = 10f, edgeDp = 0f)
+        row.setPadding(dp(4), dp(4), dp(4), dp(4))
         val cells = labels.mapIndexed { i, l ->
             TextView(act).apply {
                 text = act.getString(l)
@@ -192,15 +192,12 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
             }
         }
         for ((i, c) in cells.withIndex())
-            row.addView(c, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) leftMargin = dp(6) })
+            row.addView(c, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) leftMargin = dp(4) })
         refreshers += {
             for ((i, c) in cells.withIndex()) {
                 val on = i == selected()
-                c.background = GradientDrawable().apply {
-                    cornerRadius = dp(8).toFloat()
-                    if (on) setColor(amber) else setStroke(dp(2), amber)
-                }
-                c.setTextColor(if (on) Color.BLACK else amber)
+                c.background = if (on) EarthViews.surface(act, Earth.MOSS, Earth.MOSS, 6f) else EarthViews.ghost(act)
+                c.setTextColor(if (on) Earth.INK else Earth.TEXT)
                 c.isSelected = on
             }
         }
@@ -249,7 +246,7 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
 
     init {
         root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(Color.rgb(11, 11, 11))
+        root.setBackgroundColor(Earth.GROUND)
         // Swallow touches so nothing reaches Review underneath.
         root.isClickable = true
         root.isFocusable = true
@@ -262,14 +259,15 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
             text = act.getString(R.string.films_back_glyph)
             contentDescription = act.getString(R.string.films_back)
             textSize = 26f
-            setTextColor(Color.WHITE)
+            setTextColor(Earth.TEXT)
             gravity = Gravity.CENTER
             setOnClickListener { close() }
         }, LinearLayout.LayoutParams(dp(Films.BACK_DP), dp(Films.BACK_DP)))
         header.addView(TextView(act).apply {
             text = act.getString(R.string.export_title)
-            textSize = 18f
-            setTextColor(Color.WHITE)
+            textSize = 20f
+            setTextColor(Earth.TEXT)
+            typeface = EarthViews.face(act, 500)
         }, LinearLayout.LayoutParams(-2, -2))
         filmView.apply {
             textSize = 12f
@@ -317,7 +315,7 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
         column.addView(TextView(act).apply {
             text = act.getString(R.string.export_recipe_head)
             textSize = 13f
-            setTextColor(amber)
+            quiet()
             setPadding(dp(16), dp(26), dp(16), dp(4))
         }, LinearLayout.LayoutParams(-1, -2))
         column.addView(line(13f, grey).apply { text = act.getString(R.string.export_recipe_about) },
@@ -335,9 +333,9 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
 
         messageView.apply {
             textSize = 13f
-            setTextColor(amber)
+            setTextColor(Earth.TEXT)
             setPadding(dp(16), dp(8), dp(16), dp(8))
-            setBackgroundColor(Color.rgb(22, 22, 22))
+            setBackgroundColor(Earth.SURFACE)
             visibility = View.GONE
         }
         root.addView(messageView, LinearLayout.LayoutParams(-1, -2))
@@ -381,7 +379,7 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
     fun note(msg: String, warn: Boolean = false) {
         if (closed) return
         messageView.text = msg
-        messageView.setTextColor(if (warn) Color.rgb(255, 138, 122) else amber)
+        messageView.setTextColor(if (warn) warning else Earth.TEXT)
         messageView.visibility = View.VISIBLE
         // The line sits under the scroll area and takes room from it, so the last
         // button would be left half hidden. Scroll once the new size is laid out.
@@ -424,7 +422,7 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
             else act.getString(R.string.export_adjusted_none)
         greenView.text = act.getString(
             if (f.greenScreen) R.string.export_green_on else R.string.export_green_off)
-        if (f.greenScreen) greenView.setTextColor(amber)
+        if (f.greenScreen) greenView.setTextColor(Earth.TEXT)
         filesView.text = act.getString(R.string.export_recipe_not_yet)
         setReady(false)
 
@@ -442,11 +440,11 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
         when {
             s.unreadable > 0 -> {
                 sizeView.text = act.getString(R.string.export_unreadable, s.unreadable, frames)
-                sizeView.setTextColor(Color.rgb(255, 138, 122))
+                sizeView.setTextColor(warning)
             }
             s.mixed && common != null -> {
                 sizeView.text = act.getString(R.string.export_size_mixed, s.summary, common.toString())
-                sizeView.setTextColor(amber)
+                sizeView.setTextColor(warning)
             }
             common != null -> sizeView.text = act.getString(R.string.export_size, common.toString())
             else -> sizeView.text = act.getString(R.string.mp4_no_size)

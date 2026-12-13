@@ -1,8 +1,6 @@
 package com.wanderwildwood.komadori
 
 import android.content.Context
-import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
@@ -41,37 +39,33 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
     private val density = ctx.resources.displayMetrics.density
     private fun dp(v: Float) = (v * density).toInt()
 
-    private val amber = Color.rgb(255, 200, 80)
-    private val quiet = Color.rgb(38, 38, 38)
-    private val danger = Color.rgb(255, 138, 122)
-
-    private fun pill(text: String, fill: Int, ink: Int, onClick: () -> Unit) = TextView(ctx).apply {
+    /** A button: a surface with its edge (EarthViews), its words in [look]'s colour. */
+    private fun pill(text: String, look: EarthViews.Look, onClick: () -> Unit) = TextView(ctx).apply {
         this.text = text
         gravity = Gravity.CENTER
         maxLines = 1
         ellipsize = TextUtils.TruncateAt.END
-        setTextColor(ink)
-        background = GradientDrawable().apply { setColor(fill); cornerRadius = dp(6f).toFloat() }
+        dress(look)
         isClickable = true
         setOnClickListener { onClick() }
     }
 
-    private val prev = pill(ctx.getString(R.string.review_prev), quiet, Color.WHITE) { host.step(-1) }
+    private val prev = pill(ctx.getString(R.string.review_prev), EarthViews.Look.PLAIN) { host.step(-1) }
         .apply { setOnLongClickListener { host.jump(false); true } }
-    private val next = pill(ctx.getString(R.string.review_next), quiet, Color.WHITE) { host.step(1) }
+    private val next = pill(ctx.getString(R.string.review_next), EarthViews.Look.PLAIN) { host.step(1) }
         .apply { setOnLongClickListener { host.jump(true); true } }
 
-    /** Play, and Pause while it runs: the one lit control. */
-    val play: TextView = pill(ctx.getString(R.string.review_play), amber, Color.BLACK) { host.playPause() }
+    /** Play, and Pause while it runs, when it is moss: the one control that is on. */
+    val play: TextView = pill(ctx.getString(R.string.review_play), EarthViews.Look.PLAIN) { host.playPause() }
 
-    /** The action row's buttons, in ReviewActions.row order. */
+    /** The action row's buttons, in ReviewActions.row order. Delete's words are clay: it takes a frame away. */
     private val actions: List<Pair<ReviewAction, TextView>> = ReviewActions.row.map { a ->
-        a to pill(host.label(a), quiet, if (a == ReviewAction.DELETE) danger else Color.WHITE) { host.act(a) }
+        a to pill(host.label(a), if (a == ReviewAction.DELETE) EarthViews.Look.CAUTION else EarthViews.Look.PLAIN) { host.act(a) }
     }
 
     /** What the transport line carries after Next: Export. */
     private val extras: List<Pair<ReviewAction, TextView>> = ReviewActions.transport.map { a ->
-        a to pill(host.label(a), quiet, Color.WHITE) { host.act(a) }
+        a to pill(host.label(a), EarthViews.Look.PLAIN) { host.act(a) }
     }
 
     /** Transport first, then the actions: the order ReviewLayout's indices count in under the picture. */
@@ -93,10 +87,9 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
     val close: TextView = TextView(ctx).apply {
         text = ctx.getString(R.string.review_close_glyph)
         contentDescription = ctx.getString(R.string.close)
-        textSize = 20f
+        textSize = 18f
         gravity = Gravity.CENTER
-        setTextColor(Color.WHITE)
-        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0xAA000000.toInt()) }
+        dress()
         visibility = View.GONE
         setOnClickListener { host.close() }
     }
@@ -104,8 +97,8 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
     /** "24fps · 4.2s", top-right over the picture. */
     val summary: TextView = TextView(ctx).apply {
         textSize = 13f
-        setTextColor(Color.WHITE)
-        setBackgroundColor(0xAA000000.toInt())
+        setTextColor(Earth.TEXT)
+        background = EarthViews.surface(ctx, radiusDp = 6f)
         setPadding(dp(8f), dp(4f), dp(8f), dp(4f))
         visibility = View.GONE
     }
@@ -115,8 +108,8 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
         text = ctx.getString(R.string.review_timing)
         textSize = 13f
         gravity = Gravity.CENTER
-        setTextColor(amber)
-        setBackgroundColor(Color.argb(160, 0, 0, 0))
+        setTextColor(Earth.TEXT)
+        background = EarthViews.ghost(ctx)
         setPadding(dp(12f), 0, dp(12f), 0)
         minHeight = dp(ReviewLayout.LABEL_LINE_DP)
         isClickable = true
@@ -125,7 +118,7 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
 
     private val undoText = TextView(ctx).apply {
         textSize = 14f
-        setTextColor(Color.WHITE)
+        setTextColor(Earth.TEXT)
         maxLines = 2
     }
 
@@ -133,7 +126,7 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
     val undoBar = LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        background = GradientDrawable().apply { setColor(Color.rgb(47, 47, 47)); cornerRadius = dp(4f).toFloat() }
+        background = EarthViews.surface(ctx)
         setPadding(dp(12f), 0, dp(4f), 0)
         visibility = View.GONE
         // Swallow a tap beside the button rather than let it through to the picture.
@@ -143,7 +136,9 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
             text = ctx.getString(R.string.review_undo)
             textSize = 14f
             gravity = Gravity.CENTER
-            setTextColor(amber)
+            setTextColor(Earth.TEXT)
+            typeface = EarthViews.face(ctx, 500)
+            background = EarthViews.ghost(ctx)
             setPadding(dp(16f), 0, dp(16f), 0)
             isClickable = true
             setOnClickListener { hideUndo(); host.undoDelete() }
@@ -152,11 +147,11 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
 
     private val expireUndo = Runnable { undoBar.visibility = View.GONE }
 
-    /** The ink of a button with nothing to do. */
-    private val muted = Color.rgb(110, 110, 110)
+    /** The words of a button with nothing to do: quiet, and fainter still. */
+    private val muted = (Earth.QUIET and 0x00FFFFFF) or (0x99 shl 24)
 
     private fun historyButton(label: Int, onClick: () -> Unit) =
-        pill(ctx.getString(label), quiet, Color.WHITE, onClick).apply {
+        pill(ctx.getString(label), EarthViews.Look.PLAIN, onClick).apply {
             textSize = 14f
             setPadding(dp(14f), 0, dp(14f), 0)
             isEnabled = false
@@ -172,8 +167,8 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
     /** "Undone: moved frames 8–10 to after 14". Gone while there is nothing to say. */
     val historyLine: TextView = TextView(ctx).apply {
         textSize = 12f
-        setTextColor(Color.rgb(170, 170, 170))
-        setBackgroundColor(0xAA000000.toInt())
+        quiet()
+        background = EarthViews.surface(ctx, radiusDp = 6f)
         setPadding(dp(8f), dp(3f), dp(8f), dp(3f))
         maxLines = 2
         ellipsize = TextUtils.TruncateAt.END
@@ -196,7 +191,7 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
     fun showHistory(canUndo: Boolean, canRedo: Boolean, line: String) {
         for ((b, on) in listOf(undo to canUndo, redo to canRedo)) {
             b.isEnabled = on
-            b.setTextColor(if (on) Color.WHITE else muted)
+            b.setTextColor(if (on) Earth.TEXT else muted)
         }
         historyLine.text = line
         historyLine.visibility = if (line.isEmpty()) View.GONE else View.VISIBLE

@@ -1,8 +1,6 @@
 package com.wanderwildwood.komadori
 
 import android.app.Activity
-import android.graphics.Color
-import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.view.Gravity
 import android.view.View
@@ -36,8 +34,6 @@ class SettingsPage(private val host: SettingsHost, private val onClosed: () -> U
     private val density = act.resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).toInt()
 
-    private val amber = Color.rgb(255, 200, 80)
-    private val grey = Color.rgb(150, 150, 150)
 
     private val root = LinearLayout(act)
     private val filmView = TextView(act)
@@ -61,7 +57,7 @@ class SettingsPage(private val host: SettingsHost, private val onClosed: () -> U
 
     init {
         root.orientation = LinearLayout.VERTICAL
-        root.setBackgroundColor(Color.rgb(11, 11, 11))
+        root.setBackgroundColor(Earth.GROUND)
         // Swallow touches so nothing reaches the viewfinder underneath.
         root.isClickable = true
         root.isFocusable = true
@@ -74,18 +70,19 @@ class SettingsPage(private val host: SettingsHost, private val onClosed: () -> U
             text = act.getString(R.string.films_back_glyph)
             contentDescription = act.getString(R.string.set_back_desc)
             textSize = 26f
-            setTextColor(Color.WHITE)
+            setTextColor(Earth.TEXT)
             gravity = Gravity.CENTER
             setOnClickListener { close() }
         }, LinearLayout.LayoutParams(dp(Films.BACK_DP), dp(Films.BACK_DP)))
         header.addView(TextView(act).apply {
             text = act.getString(R.string.set_title)
-            textSize = 18f
-            setTextColor(Color.WHITE)
+            textSize = 20f
+            setTextColor(Earth.TEXT)
+            typeface = EarthViews.face(act, 500)
         }, LinearLayout.LayoutParams(-2, -2))
         filmView.apply {
             textSize = 12f
-            setTextColor(grey)
+            quiet()
             gravity = Gravity.END
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
@@ -99,7 +96,7 @@ class SettingsPage(private val host: SettingsHost, private val onClosed: () -> U
             val head = TextView(act).apply {
                 text = act.getString(section.titleRes)
                 textSize = 13f
-                setTextColor(amber)
+                quiet()
                 setPadding(dp(16), dp(18), dp(16), dp(4))
                 isAllCaps = false
             }
@@ -113,9 +110,9 @@ class SettingsPage(private val host: SettingsHost, private val onClosed: () -> U
 
         messageView.apply {
             textSize = 13f
-            setTextColor(amber)
+            setTextColor(Earth.TEXT)
             setPadding(dp(16), dp(8), dp(16), dp(8))
-            setBackgroundColor(Color.rgb(22, 22, 22))
+            setBackgroundColor(Earth.SURFACE)
             visibility = View.GONE
         }
         root.addView(messageView, LinearLayout.LayoutParams(-1, -2))
@@ -128,13 +125,13 @@ class SettingsPage(private val host: SettingsHost, private val onClosed: () -> U
             minimumHeight = dp(52)
             setPadding(dp(16), dp(6), dp(16), dp(6))
             isClickable = true
-            setBackgroundResource(android.R.drawable.list_selector_background)
+            background = EarthViews.ghost(act, 0f)
             setOnClickListener { tap(id) }
         }
         val label = TextView(act).apply {
             text = act.getString(id.labelRes)
             textSize = 15f
-            setTextColor(Color.WHITE)
+            setTextColor(Earth.TEXT)
         }
         row.addView(label, LinearLayout.LayoutParams(0, -2, 1f))
         val value = TextView(act).apply {
@@ -150,7 +147,7 @@ class SettingsPage(private val host: SettingsHost, private val onClosed: () -> U
             chevron = TextView(act).apply {
                 text = act.getString(R.string.set_chevron)
                 textSize = 20f
-                setTextColor(grey)
+                quiet()
                 setPadding(dp(8), 0, 0, 0)
             }
             row.addView(chevron, LinearLayout.LayoutParams(-2, -2))
@@ -185,12 +182,12 @@ class SettingsPage(private val host: SettingsHost, private val onClosed: () -> U
                 else -> r.value
             }
             val lit = r.enabled && b.id.kind == SettingKind.SWITCH && r.on
-            b.value.setTextColor(if (lit) amber else if (r.enabled) Color.rgb(210, 210, 210) else grey)
+            b.value.setTextColor(if (lit) Earth.INK else Earth.QUIET)
+            // A switch reads On in moss and Off on a plain surface, told apart by lightness too.
             if (b.id.kind == SettingKind.SWITCH) {
                 b.value.setPadding(dp(10), dp(3), dp(10), dp(3))
-                b.value.background = GradientDrawable().apply {
-                    setStroke(dp(1), if (lit) amber else grey); cornerRadius = dp(12).toFloat()
-                }
+                b.value.background = if (lit) EarthViews.surface(act, Earth.MOSS, Earth.MOSS, 12f)
+                    else EarthViews.surface(act, radiusDp = 12f)
             }
             b.value.visibility = if (b.value.text.isEmpty()) View.GONE else View.VISIBLE
         }
