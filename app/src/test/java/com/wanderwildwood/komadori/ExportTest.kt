@@ -203,4 +203,103 @@ class ExportTest {
         assertTrue("was -> now, not the reverse",
             n.indexOf("4080x3072") < n.indexOf("4096x3072"))
     }
+
+    // ------------------------------------------------------------------ one shape at two scales
+
+    @Test fun `a smaller frame of the same shape is the same picture, and sixteen pixels is not`() {
+        val still = sz(4032, 3024)
+        assertTrue(Export.sameShape(still, sz(1920, 1440)))
+        assertTrue(Export.sameShape(sz(1920, 1440), still))
+        assertTrue(Export.sameShape(still, sz(640, 480)))
+        assertTrue(Export.sameShape(still, still))
+        // Turned upright: both tall.
+        assertTrue(Export.sameShape(sz(3024, 4032), sz(1440, 1920)))
+        assertFalse(Export.sameShape(still, sz(1440, 1920)))
+        // A wide stream is another shape, and so is the tele lens beside the main one.
+        assertFalse(Export.sameShape(still, sz(1920, 1080)))
+        assertFalse(Export.sameShape(sz(4096, 3072), sz(4080, 3072)))
+        // A stream cut to the tele lens's shape to the nearest pixel pair is that shape.
+        assertTrue(Export.sameShape(sz(4080, 3072), sz(1912, 1440)))
+        assertFalse(Export.sameShape(sz(4080, 3072), sz(1920, 1440)))
+        assertFalse(Export.sameShape(sz(0, 0), still))
+    }
+
+    @Test fun `the wrong-size warning does not fire for an auto-shoot frame of the film's shape`() {
+        assertNull(Export.sizeChangeNote(sz(4032, 3024), sz(1920, 1440)))
+        // Nor for the still that follows the run.
+        assertNull(Export.sizeChangeNote(sz(1920, 1440), sz(4032, 3024)))
+        assertNull(Export.sizeChangeNote(sz(4080, 3072), sz(1912, 1440)))
+        // It still fires for another shape, at any scale.
+        assertNotNull(Export.sizeChangeNote(sz(4032, 3024), sz(1920, 1080)))
+        assertNotNull(Export.sizeChangeNote(sz(4096, 3072), sz(1912, 1440)))
+    }
+
+    @Test fun `a film of stills and auto-shoot frames exports at the stills' size, the run scaled up`() {
+        val f = Export.fit(List(40) { sz(4032, 3024) } + List(48) { sz(1920, 1440) })!!
+        assertEquals(sz(4032, 3024), f.size)
+        assertFalse(f.mixedShapes)
+        assertEquals(48, f.scaled)
+        assertEquals(0, f.cropped)
+        assertTrue(f.uneven)
+        // Wherever the run sits in the film.
+        assertEquals(sz(4032, 3024), Export.fit(List(48) { sz(1920, 1440) } + List(2) { sz(4032, 3024) })!!.size)
+    }
+
+    @Test fun `a film of one size needs nothing done, and a film of only auto-shoot frames is their size`() {
+        val f = Export.fit(List(10) { sz(4096, 3072) })!!
+        assertEquals(sz(4096, 3072), f.size)
+        assertFalse(f.uneven || f.mixedShapes)
+        assertEquals(sz(1920, 1440), Export.fit(List(24) { sz(1920, 1440) })!!.size)
+        assertNull(Export.fit(emptyList()))
+    }
+
+    @Test fun `two lenses are still cropped to what both supply, counted from the full frames`() {
+        val f = Export.fit(List(98) { sz(4096, 3072) } + List(6) { sz(4080, 3072) })!!
+        assertEquals(sz(4080, 3072), f.size)
+        assertTrue(f.mixedShapes)
+        assertEquals(0, f.scaled)
+        assertEquals(98, f.cropped)
+        // With an auto-shoot run among them, the run does not drag the film down to its size.
+        val g = Export.fit(List(98) { sz(4096, 3072) } + List(6) { sz(4080, 3072) } + List(24) { sz(1920, 1440) })!!
+        assertEquals(sz(4080, 3072), g.size)
+        assertTrue(g.mixedShapes)
+        assertEquals(24, g.scaled)
+        assertEquals(98, g.cropped)
+    }
+
+    @Test fun `each frame of a mixed film is cut to the film's shape and brought to its size without a squeeze`() {
+        // What the video and GIF encoders do with each frame: cut from the middle to the
+        // delivery shape, then drawn to the delivery size.
+        val out = Mp4Plan.Dims(4032, 3024)
+        // A full still: all of it, at its own scale.
+        assertEquals(Mp4Plan.Crop(0, 0, 4032, 3024), Mp4Plan.cropFor(Mp4Plan.Dims(4032, 3024), out))
+        // An auto-shoot frame: all of it too, and never decoded smaller than it is.
+        assertEquals(Mp4Plan.Crop(0, 0, 1920, 1440), Mp4Plan.cropFor(Mp4Plan.Dims(1920, 1440), out))
+        assertEquals(1, Mp4Plan.sampleSize(Mp4Plan.Dims(1920, 1440), out))
+        // Delivered wide: both lose the same share off the top and bottom, so the cut matches.
+        val wide = Mp4Plan.Dims(1920, 1080)
+        val a = Mp4Plan.cropFor(Mp4Plan.Dims(4032, 3024), wide)
+        val b = Mp4Plan.cropFor(Mp4Plan.Dims(1920, 1440), wide)
+        assertEquals(a.width.toDouble() / a.height, b.width.toDouble() / b.height, 0.002)
+        assertEquals(a.top.toDouble() / 3024, b.top.toDouble() / 1440, 0.001)
+        assertEquals(1, Mp4Plan.sampleSize(Mp4Plan.Dims(1920, 1440), wide))
+        // A small export still samples the big still down and leaves the small frame alone.
+        val small = Mp4Plan.Dims(960, 720)
+        assertEquals(4, Mp4Plan.sampleSize(Mp4Plan.Dims(4032, 3024), small))
+        assertEquals(2, Mp4Plan.sampleSize(Mp4Plan.Dims(1920, 1440), small))
+    }
+
+    @Test fun `copied frames paste into a film of their shape, whatever their size`() {
+        // An auto-shoot run copied and pasted back into the film of full stills it was shot in.
+        assertTrue(Clip.fitsFilm(sz(4032, 3024), 1920, 1440))
+        // And full stills into a film that so far holds only a run.
+        assertTrue(Clip.fitsFilm(sz(1920, 1440), 4032, 3024))
+        assertTrue(Clip.fitsFilm(sz(4032, 3024), 4032, 3024))
+        // Another shape is still refused: another lens, a wide frame, a turned one.
+        assertFalse(Clip.fitsFilm(sz(4096, 3072), 4080, 3072))
+        assertFalse(Clip.fitsFilm(sz(4032, 3024), 1920, 1080))
+        assertFalse(Clip.fitsFilm(sz(4032, 3024), 3024, 4032))
+        // A clipboard that does not know its size fits nothing.
+        assertFalse(Clip.fitsFilm(sz(4032, 3024), 0, 0))
+    }
 }

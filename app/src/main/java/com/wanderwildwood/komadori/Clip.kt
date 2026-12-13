@@ -20,6 +20,17 @@ object Clip {
     // ------------------------------------------------------------- the clipboard
 
     /**
+     * Whether copied frames of [w] x [h] may be pasted into a film whose frames are [film].
+     *
+     * By shape, not by pixel size. A film holds full stills and the smaller frames of
+     * an auto-shoot run side by side, the same picture at two scales, and the exports
+     * bring them to one size; asking for the same pixels refused an auto-shoot run a
+     * paste into its own film. Another shape is still refused: it would be cropped.
+     */
+    fun fitsFilm(film: Export.Size, w: Int, h: Int): Boolean =
+        w > 0 && h > 0 && Export.sameShape(film, Export.Size(w, h))
+
+    /**
      * What a copied run carries with it.
      *
      * The frame size travels with the frames because it is the thing that makes a
