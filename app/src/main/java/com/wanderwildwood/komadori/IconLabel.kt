@@ -40,9 +40,27 @@ internal object IconLabel {
         if (icon == null) { t.setCompoundDrawablesRelative(null, null, null, null); return }
         val ctx = t.context
         val size = ctx.dpPx(sizeDp)
-        val d = Grouped(ctx.getDrawable(icon.res)!!.mutate(), t, place).apply { setBounds(0, 0, size, size) }
+        val d = Grouped(icon, ctx.getDrawable(icon.res)!!.mutate(), t, place).apply { setBounds(0, 0, size, size) }
         t.compoundDrawablePadding = ctx.dpPx(gapDp)
-        if (place == Place.BESIDE) t.setCompoundDrawablesRelative(d, null, null, null)
+        set(t, d)
+    }
+
+    /**
+     * Change the icon [t] carries to [icon], where and as large as the one it has (Play
+     * becoming Stop). A label with no icon yet gets it beside its words.
+     */
+    fun swap(t: TextView, icon: Icons) {
+        val now = t.compoundDrawablesRelative.filterIsInstance<Grouped>().firstOrNull()
+        if (now == null) { put(t, icon); return }
+        if (now.icon == icon) return
+        set(t, Grouped(icon, t.context.getDrawable(icon.res)!!.mutate(), t, now.place).apply { bounds = now.bounds })
+    }
+
+    /** The icon [t] carries, if any. */
+    fun of(t: TextView): Icons? = t.compoundDrawablesRelative.filterIsInstance<Grouped>().firstOrNull()?.icon
+
+    private fun set(t: TextView, d: Grouped) {
+        if (d.place == Place.BESIDE) t.setCompoundDrawablesRelative(d, null, null, null)
         else t.setCompoundDrawablesRelative(null, d, null, null)
     }
 
@@ -112,7 +130,7 @@ internal object IconLabel {
      * moved up against the words when the label centres them, so icon and words are
      * centred as one.
      */
-    private class Grouped(icon: Drawable, owner: TextView, private val place: Place) : DrawableWrapper(icon) {
+    private class Grouped(val icon: Icons, drawn: Drawable, owner: TextView, val place: Place) : DrawableWrapper(drawn) {
         private val owner = WeakReference(owner)
         private var tinted: Int? = null
 

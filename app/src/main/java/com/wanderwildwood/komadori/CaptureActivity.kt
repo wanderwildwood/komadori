@@ -5956,7 +5956,8 @@ class CaptureActivity : Activity() {
         // which has already stepped both out of the camera hole's way).
         fun px(v: Float) = (v * d).toInt()
         onionBadge.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f * f)
-        onionBadge.setPadding(px(12f * f), 0, px(12f * f), 0)
+        onionBadge.setPadding(px(9f * f), 0, px(9f * f), 0)
+        IconLabel.put(onionBadge, Icons.ONION, sizeDp = 15f * f, gapDp = 5f * f)
         (onionBadge.layoutParams as FrameLayout.LayoutParams).let {
             it.leftMargin = px(lay.onionButton.l); it.topMargin = px(lay.onionButton.t)
             it.height = px(lay.onionButton.b - lay.onionButton.t)

@@ -111,6 +111,8 @@ class ViewfinderBar(
     private val review = LinearLayout(ctx)
     private val thumbFrame = FrameLayout(ctx)
     private val thumbImage = ImageView(ctx)
+    /** Review's mark, in the box while there is no frame to show in it. */
+    private val thumbMark = ImageView(ctx)
     private val reviewCount = TextView(ctx)
     private val reviewLabel = TextView(ctx)
 
@@ -169,6 +171,9 @@ class ViewfinderBar(
         thumbImage.visibility = View.GONE
         thumbFrame.background = EarthViews.surface(ctx, Earth.GROUND, Earth.EDGE, radiusDp = 4f)
         thumbFrame.clipToOutline = true
+        thumbMark.setImageDrawable(IconLabel.drawable(ctx, Icons.REVIEW, Earth.QUIET))
+        thumbMark.scaleType = ImageView.ScaleType.CENTER_INSIDE
+        thumbFrame.addView(thumbMark, FrameLayout.LayoutParams(-1, -1))
         thumbFrame.addView(thumbImage, FrameLayout.LayoutParams(-1, -1))
         reviewCount.apply {
             text = "0"
@@ -242,16 +247,24 @@ class ViewfinderBar(
         IconLabel.put(toggle, if (on) Icons.HIDE else Icons.CONTROLS, sizeDp = 18f * scale, gapDp = 6f * scale)
     }
 
+    /** The count last shown, so only a change ticks. */
+    private var shownCount: Int? = null
+
     /** Show the last frame (or an empty box) and the count. */
     fun showFrames(last: File?, count: Int) {
         counter.text = "$count"
         reviewCount.text = "$count"
+        // A frame taken: the number arrives with a small tick, wherever it is showing.
+        val was = shownCount
+        shownCount = count
+        if (was != null && count == was + 1) { Motion.tick(counter); Motion.tick(reviewCount) }
         countWord.text = resources.getQuantityString(R.plurals.bar_frames_word, count)
         review.contentDescription = resources.getQuantityString(R.plurals.bar_review_desc, count, count)
         if (last == null || count == 0) {
             shownKey = null; gen++
             thumbImage.setImageDrawable(null)
             thumbImage.visibility = View.GONE
+            thumbMark.visibility = View.VISIBLE
             return
         }
         val key = "${last.absolutePath}|${last.lastModified()}|${last.length()}"
@@ -264,6 +277,7 @@ class ViewfinderBar(
                 if (mine == gen && bmp != null) {
                     thumbImage.setImageBitmap(bmp)
                     thumbImage.visibility = View.VISIBLE
+                    thumbMark.visibility = View.GONE
                 }
             }
         }.start()
@@ -334,15 +348,23 @@ class ViewfinderBar(
         review.setPadding(px(6f), px(6f), px(6f), px(6f))
         review.layoutParams = FrameLayout.LayoutParams(px(96f), px(64f), Gravity.CENTER)
         thumbFrame.layoutParams = LinearLayout.LayoutParams(px(36f), px(48f)).apply { rightMargin = px(8f) }
+        thumbMark.setPadding(px(8f), 0, px(8f), 0)
         reviewCount.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f * f)
         reviewLabel.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f * f)
 
         setShown(shown)
 
+        // Each chip's icon: beside its word down the side column, where a chip is wide and
+        // low; over it along the bottom, where four share the width and "Undo shot" has no
+        // room beside an icon on a narrow phone.
         val chipList = listOf(play, compare, undo, tools)
+        val chipIcons = listOf(if (play.isSelected) Icons.STOP else Icons.PLAY,
+            Icons.COMPARE, Icons.UNDO_SHOT, Icons.TOOLS)
         chipList.forEachIndexed { i, t ->
-            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, (if (landscape) 12f else 13f) * f)
+            t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * f)
             t.setPadding(px(4f), 0, px(4f), 0)
+            if (landscape) IconLabel.put(t, chipIcons[i], IconLabel.Place.BESIDE, sizeDp = 15f * f, gapDp = 5f * f)
+            else IconLabel.put(t, chipIcons[i], IconLabel.Place.OVER, sizeDp = 15f * f, gapDp = 1f * f)
             t.layoutParams = if (landscape)
                 LinearLayout.LayoutParams(-1, px(32f)).apply { topMargin = px(4f) }
             else LinearLayout.LayoutParams(0, px(40f), 1f).apply { if (i > 0) leftMargin = px(8f) }

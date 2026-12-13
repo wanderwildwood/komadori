@@ -132,19 +132,14 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(4), dp(4), dp(16), dp(4))
         }
-        header.addView(TextView(act).apply {
-            text = act.getString(R.string.films_back_glyph)
-            contentDescription = act.getString(R.string.films_back)
-            textSize = 26f
-            setTextColor(Earth.TEXT)
-            gravity = Gravity.CENTER
-            setOnClickListener { close() }
-        }, LinearLayout.LayoutParams(dp(Films.BACK_DP), dp(Films.BACK_DP)))
+        header.addView(IconLabel.only(act, Icons.BACK, act.getString(R.string.films_back)) { close() },
+            LinearLayout.LayoutParams(dp(Films.BACK_DP), dp(Films.BACK_DP)))
         header.addView(TextView(act).apply {
             text = act.getString(R.string.film_title)
             textSize = 20f
             setTextColor(Earth.TEXT)
             typeface = EarthViews.face(act, 500)
+            IconLabel.put(this, Icons.FILM, sizeDp = 20f, gapDp = 8f)
         }, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(header, LinearLayout.LayoutParams(-1, -2))
 

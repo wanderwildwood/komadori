@@ -128,6 +128,8 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
         playChip.text = ctx.getString(if (on) R.string.bar_play_stop else R.string.bar_play)
         playChip.dress(if (on) EarthViews.Look.ON else EarthViews.Look.PLAIN)
         playChip.isSelected = on
+        // Its icon follows, where and as large as the bar has put it.
+        IconLabel.swap(playChip, if (on) Icons.STOP else Icons.PLAY)
     }
 
     private fun togglePlay() {

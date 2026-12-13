@@ -259,7 +259,8 @@ class LensRow(ctx: Context, val lock: TextView) : LinearLayout(ctx) {
         val c = context
         pill.applyScale(f)
         lock.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f * f)
-        lock.setPadding(c.dpPx(12f * f), 0, c.dpPx(12f * f), 0)
+        lock.setPadding(c.dpPx(10f * f), 0, c.dpPx(10f * f), 0)
+        IconLabel.put(lock, Icons.LOCK, sizeDp = 15f * f, gapDp = 5f * f)
         lock.layoutParams = LayoutParams(-2, c.dpPx(ViewfinderLayout.LENS_H * f)).apply {
             // Hard against the row's left edge on a phone with one lens, where no pill stands before it.
             leftMargin = if (pill.visibility == View.VISIBLE) c.dpPx(8f) else 0
@@ -267,7 +268,7 @@ class LensRow(ctx: Context, val lock: TextView) : LinearLayout(ctx) {
         info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * f)
         info.layoutParams = LayoutParams(-2, -2).apply { leftMargin = c.dpPx(10f) }
         // Room for Lock at its widest ("Lock · on") and the rate line; the rest is the pill's.
-        pill.maxWidthPx = maxOf(c.dpPx(90f), rowWidthPx - c.dpPx(190f * f))
+        pill.maxWidthPx = maxOf(c.dpPx(90f), rowWidthPx - c.dpPx(206f * f))
         pill.requestLayout()
     }
 }
