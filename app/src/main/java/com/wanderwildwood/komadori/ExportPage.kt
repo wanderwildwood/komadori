@@ -234,8 +234,7 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
         }
         if (f != null && options.hasFades) {
             val us = Fades.durationUs(f.holds, options, f.fps)
-            fadedView.text = act.getString(R.string.export_with_fades,
-                String.format(java.util.Locale.US, "%.2f", us / 1e6))
+            fadedView.text = act.getString(R.string.export_with_fades, Length.ofMicros(us))
             fadedView.visibility = View.VISIBLE
         } else fadedView.visibility = View.GONE
     }

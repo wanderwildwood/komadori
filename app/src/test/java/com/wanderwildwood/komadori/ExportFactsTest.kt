@@ -34,7 +34,7 @@ class ExportFactsTest {
         try {
             java.util.Locale.setDefault(java.util.Locale.GERMANY)
             assertEquals("3.4 MB", ExportFacts.bytes((3.4 * (1L shl 20)).toLong()))
-            assertEquals("4.00", ExportFacts.count(List(48) { 2 }, 24).seconds)
+            assertEquals("4.0s", ExportFacts.count(List(48) { 2 }, 24).seconds)
         } finally {
             java.util.Locale.setDefault(was)
         }
@@ -47,14 +47,14 @@ class ExportFactsTest {
         assertEquals(48, c.frames)
         assertEquals(96, c.total)
         assertTrue(c.held)
-        assertEquals("4.00", c.seconds)
+        assertEquals("4.0s", c.seconds)
     }
 
     @Test fun `a film with no holds has one number to say`() {
         val c = ExportFacts.count(List(12) { 1 }, 12)
         assertEquals(12, c.total)
         assertFalse(c.held)
-        assertEquals("1.00", c.seconds)
+        assertEquals("1.0s", c.seconds)
     }
 
     @Test fun `the count agrees with the export's own`() {
@@ -64,8 +64,8 @@ class ExportFactsTest {
     }
 
     @Test fun `no frames, or no rate, is zero seconds rather than a crash`() {
-        assertEquals("0.00", ExportFacts.count(emptyList(), 24).seconds)
-        assertEquals("0.00", ExportFacts.count(listOf(1, 1), 0).seconds)
+        assertEquals("0.0s", ExportFacts.count(emptyList(), 24).seconds)
+        assertEquals("0.0s", ExportFacts.count(listOf(1, 1), 0).seconds)
     }
 
     // ------------------------------------------------------------------ frame sizes

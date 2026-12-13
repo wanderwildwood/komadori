@@ -18,7 +18,6 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import java.io.File
-import java.util.Locale
 import java.util.concurrent.Executors
 
 /** The film as the dope sheet needs it, copied on the main thread. */
@@ -393,7 +392,7 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
         val label = if (i >= 0) labelOf(i) else ""
         info.text = if (i < 0) "" else {
             val base = act.getString(R.string.dope_info, i + 1,
-                String.format(Locale.US, "%.2f", timeline.playheadUs / 1e6))
+                Length.ofMicros(timeline.playheadUs))
             base + (if (label.isNotEmpty()) " · $label" else "") +
                 (if (!grid.isShot(i)) " · " + act.getString(R.string.dope_not_shot) else "")
         }

@@ -93,7 +93,7 @@
     <string name="bar_hide">Hide</string>
     <string name="bar_hide_desc">Hide controls</string>
     <string name="bar_shutter_desc">Take a frame</string>
-    <string name="bar_rate">%1$d fps · %2$s s</string>
+    <string name="bar_rate">%1$dfps · %2$s</string>
     <plurals name="bar_frames_word">
         <item quantity="one">frame</item>
         <item quantity="other">frames</item>
@@ -139,12 +139,12 @@
     <string name="menu_sound_off">Sound track: none — add one…</string>
     <string name="menu_sound_on">Sound track…</string>
     <string name="sound_title">Sound track</string>
-    <string name="sound_summary">%1$s. The film runs %2$ss; the sound is cut at its end in the export.</string>
+    <string name="sound_summary">%1$s. The film runs %2$s; the sound is cut at its end in the export.</string>
     <string name="sound_replace">Replace…</string>
     <string name="sound_remove">Remove</string>
     <string name="sound_importing">Bringing in the sound…</string>
-    <string name="sound_added">Sound track added — %1$ss, kept as it came</string>
-    <string name="sound_added_converted">Sound track added — %1$ss, converted to AAC</string>
+    <string name="sound_added">Sound track added — %1$s, kept as it came</string>
+    <string name="sound_added_converted">Sound track added — %1$s, converted to AAC</string>
     <string name="sound_cancelled">Sound import canceled</string>
     <string name="sound_failed">⚠ The sound could not be brought in: %1$s</string>
     <string name="sound_removed">Sound track removed (set aside in .trash)</string>
@@ -317,7 +317,7 @@
     <string name="dope_play">Play</string>
     <string name="dope_stop">Stop</string>
     <string name="dope_slice">Play frame</string>
-    <string name="dope_info">frame %1$d · %2$ss</string>
+    <string name="dope_info">frame %1$d · %2$s</string>
     <string name="dope_not_shot">not shot yet</string>
     <string name="dope_busy">Still working on the last frame — try again in a moment</string>
     <string name="dope_plan_failed">The plan could not be saved</string>
@@ -330,7 +330,7 @@
 
     <!-- Review: the transport line, the action row, More and Move -->
     <string name="review_close_glyph">✕</string>
-    <string name="review_summary">%1$dfps · %2$ss</string>
+    <string name="review_summary">%1$dfps · %2$s</string>
     <string name="review_timing">Timing ›</string>
     <string name="review_prev">Prev</string>
     <string name="review_play">Play</string>
@@ -424,8 +424,8 @@
         <item quantity="one">%d frame</item>
         <item quantity="other">%d frames</item>
     </plurals>
-    <string name="export_count_held">%1$s · %2$d with holds · %3$dfps · %4$ss</string>
-    <string name="export_count">%1$s · %2$dfps · %3$ss</string>
+    <string name="export_count_held">%1$s · %2$d with holds · %3$dfps · %4$s</string>
+    <string name="export_count">%1$s · %2$dfps · %3$s</string>
     <string name="export_size_reading">Reading the frame sizes…</string>
     <string name="export_size">Frame size %1$s</string>
     <string name="export_size_mixed">⚠ Mixed frame sizes (%1$s): more than one lens. The video is cropped to %2$s, the size every frame has, and the recipe starts with the same crop.</string>
@@ -454,7 +454,7 @@
     <string name="export_len_half">½ s</string>
     <string name="export_len_one">1 s</string>
     <string name="export_len_two">2 s</string>
-    <string name="export_with_fades">With fades: %1$ss</string>
+    <string name="export_with_fades">With fades: %1$s</string>
     <string name="export_save_movie">Save movie</string>
     <string name="export_save_gif">Save GIF</string>
     <string name="export_share_gif">Share the GIF</string>

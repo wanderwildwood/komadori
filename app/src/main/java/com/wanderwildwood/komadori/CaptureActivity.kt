@@ -910,7 +910,7 @@ class CaptureActivity : Activity() {
         // 2..98 frames. At 12fps that is two seconds to eight.
         box.addView(labelledSlider("Frames", 96, (pullFrames - 2).coerceIn(0, 96)) { v ->
             pullFrames = v + 2
-            "$pullFrames frames · %.1fs at ${baseFps}fps".format(pullFrames / baseFps.toFloat())
+            "$pullFrames frames · ${Length.of(pullFrames, baseFps)} at ${baseFps}fps"
         })
 
         val easeButton = button("Easing: ${pullEase.label}") {}
@@ -7322,8 +7322,8 @@ class CaptureActivity : Activity() {
         } else {
             val faded = Fades.totalBeats(holds, exportOptions, baseFps)
             say("Wrote export.txt — ${fs.size} frames, $total at ${baseFps}fps, " +
-                "${"%.2f".format(total.toDouble() / baseFps)}s" +
-                (if (exportOptions.hasFades) ", ${"%.2f".format(faded.toDouble() / baseFps)}s with fades" else ""))
+                Length.of(total, baseFps) +
+                (if (exportOptions.hasFades) ", ${Length.of(faded, baseFps)} with fades" else ""))
         }
     }
 
@@ -7426,7 +7426,7 @@ class CaptureActivity : Activity() {
         val film = Mp4Plan.durationUs(frames().indices.map { holdAt(it) }, baseFps)
         show(AlertDialog.Builder(this)
             .setTitle(R.string.sound_title)
-            .setMessage(getString(R.string.sound_summary, track.name, String.format(Locale.US, "%.1f", film / 1e6)))
+            .setMessage(getString(R.string.sound_summary, track.name, Length.ofMicros(film)))
             .setPositiveButton(R.string.sound_replace) { _, _ -> pickSound() }
             .setNeutralButton(R.string.sound_remove) { _, _ -> removeSound(dir, track) }
             .setNegativeButton(R.string.close, null))
@@ -7451,7 +7451,7 @@ class CaptureActivity : Activity() {
                 when (r) {
                     is SoundImport.Result.Done -> dopePage?.reload().also { say(getString(
                         if (r.converted) R.string.sound_added_converted else R.string.sound_added,
-                        String.format(Locale.US, "%.1f", r.peaks.durationUs / 1e6))) }
+                        Length.ofMicros(r.peaks.durationUs))) }
                     is SoundImport.Result.Cancelled -> say(getString(R.string.sound_cancelled))
                     is SoundImport.Result.Failed -> say(getString(R.string.sound_failed, r.why), true)
                 }
@@ -8633,8 +8633,8 @@ class CaptureActivity : Activity() {
         // tile and nowhere else, and it is right: the number belongs to the picture it
         // counts, not to a line of settings at the other end of the screen. Moved
         // rather than duplicated -- two places showing one number is how they drift.
-        val seconds = "%.1f".format(totalSeconds())
-        reviewLabel.text = "${baseFps}fps$held  ·  $what$mark  ·  ${seconds}s"
+        val seconds = Length.text(totalSeconds())
+        reviewLabel.text = "${baseFps}fps$held  ·  $what$mark  ·  $seconds"
         if (::reviewUi.isInitialized) reviewUi.summary.text = getString(R.string.review_summary, baseFps, seconds)
         stripCount.text = "${reviewIndex + 1} / ${fs.size}"
         stripCount.setBackgroundColor(if (marking) Tint.MARKED else Earth.SURFACE)
@@ -9607,7 +9607,7 @@ class CaptureActivity : Activity() {
     }
 
     private fun timingTitle() =
-        "Timing  ·  ${baseFps}fps  ·  ${"%.1f".format(totalSeconds())}s total"
+        "Timing  ·  ${baseFps}fps  ·  ${Length.text(totalSeconds())} total"
 
     // ------------------------------------------------- undo and redo
 
@@ -11166,7 +11166,7 @@ class CaptureActivity : Activity() {
         }.getOrNull() ?: "?"
         if (::lensRow.isInitialized) lensRow.pill.setCurrent(lens.id)
         if (::lensRow.isInitialized) lensRow.info.text =
-            getString(R.string.bar_rate, baseFps, "%.1f".format(totalSeconds()))
+            getString(R.string.bar_rate, baseFps, Length.text(totalSeconds()))
         if (::bar.isInitialized) {
             bar.showFrames(frames().lastOrNull(), frameCount)
             dopePage?.refresh()

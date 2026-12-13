@@ -26,9 +26,9 @@ object ExportFacts {
     data class Count(val frames: Int, val total: Int, val fps: Int) {
         /** Whether any frame is held, so the two numbers differ and both are worth saying. */
         val held get() = total != frames
-        /** "4.00" -- Locale.US, as everything else this app writes about timing is. */
+        /** "4.0s", written the way every length in the app is ([Length]). */
         val seconds: String
-            get() = String.format(Locale.US, "%.2f", if (fps > 0) total.toDouble() / fps else 0.0)
+            get() = Length.of(total, fps)
     }
 
     /** @param holds one per frame; a hold below one counts as one, as the exports count it */

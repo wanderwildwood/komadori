@@ -14,7 +14,7 @@ object Films {
     /** "48 frames · 2.0s · 24fps" */
     fun subtitle(frames: Int, seconds: Double, fps: Int): String =
         "$frames ${plural(frames, "frame", "frames")} · " +
-            String.format(Locale.US, "%.1fs", seconds) + " · ${fps}fps"
+            Length.text(seconds) + " · ${fps}fps"
 
     /** "5 films · 1.2 GB", or just "5 films" while the sizes are still being added up. */
     fun total(count: Int, bytes: Long?): String {
