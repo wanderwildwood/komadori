@@ -3127,8 +3127,8 @@ class CaptureActivity : Activity() {
             page?.chooseFadeIn(FadeTo.BLACK)
             page?.chooseFadeOut(FadeTo.WHITE)
             page?.chooseLength(FadeLength.ONE)
-            val expected = String.format(Locale.US, "%.2f",
-                Fades.durationUs(holdsNow, ExportOptions(Make.GIF, FadeTo.BLACK, FadeTo.WHITE, FadeLength.ONE), baseFps) / 1e6)
+            val expected = Length.ofMicros(
+                Fades.durationUs(holdsNow, ExportOptions(Make.GIF, FadeTo.BLACK, FadeTo.WHITE, FadeLength.ONE), baseFps))
             check("export choices: the page says how long the film runs with its fades",
                 page?.fadedText?.contains(expected) == true, "${page?.fadedText} vs $expected")
             val timing = timingFile()?.readText() ?: ""
