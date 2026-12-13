@@ -70,7 +70,7 @@ class BarSizingTest {
     }
 
     @Test fun `a 360dp-tall landscape screen shows the four-chip column nearly full size`() {
-        // Settings joined the chips in the new look: 388dp at full size, so a 360dp screen
+        // Tools (Settings, before) joined the chips in the new look: 388dp at full size, so a 360dp screen
         // draws it at 0.93 and the Kompakt's 320dp at 0.82, well above the floor.
         assertEquals(360f / 388f, BarSizing.scale(true, 760f, 360f), 0.001f)
         assertTrue(BarSizing.scale(true, 533f, 320f) > 0.8f)

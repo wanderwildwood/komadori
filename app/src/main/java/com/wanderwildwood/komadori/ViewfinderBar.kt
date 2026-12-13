@@ -30,7 +30,8 @@ object BarSizing {
 
     /**
      * The bar's size at scale 1, in dp: width, height. The same whether the controls are
-     * shown or hidden, so the picture above it (or beside it) never moves when they are.
+     * shown or hidden, so the shutter in it never moves when they are. The picture is the
+     * whole screen underneath, whatever the bar's size.
      */
     fun wantedDp(landscape: Boolean): Pair<Float, Float> =
         if (landscape) 116f to (LANDSCAPE_BASE_HEIGHT_DP + CHIPS * CHIP_PITCH_DP) else 300f to 140f
@@ -67,15 +68,17 @@ object BarSizing {
 }
 
 /**
- * The capture screen's control bar, on the Earth ground, in two states.
+ * The capture screen's controls, floating over the edge of the picture, in two states.
+ * There is no bar of ground behind them: the picture is the whole screen, and each control
+ * stands on its own surface so it reads over any scene.
  *
  *  - Hidden (the default): a Controls button, the shutter, and the frame count as quiet
  *    words. Nothing else stands between the animator and the picture.
  *  - Shown: a row of chips (Play, Compare, Undo shot, Tools), then Hide, the shutter,
  *    and Review -- the last frame's thumbnail with the count.
  *
- * The bar is the same size either way ([BarSizing]): the chips' row is kept, empty, while
- * the controls are hidden, so neither the picture nor the shutter moves when they change.
+ * The group is the same size either way ([BarSizing]): upright the chips' row is kept,
+ * empty, while the controls are hidden, so the shutter does not move when they change.
  * Bottom of the screen in portrait, down the right-hand edge in landscape; [layoutFor]
  * switches it.
  */
@@ -131,7 +134,9 @@ class ViewfinderBar(
 
     init {
         orientation = VERTICAL
-        setBackgroundColor(Earth.GROUND)
+        // No ground of its own: the bar floats over the picture's edge, and each control
+        // carries its own surface so it reads over any scene.
+        setBackgroundColor(android.graphics.Color.TRANSPARENT)
         main.gravity = Gravity.CENTER
         chips.gravity = Gravity.CENTER
 
@@ -154,6 +159,8 @@ class ViewfinderBar(
         }
         countBox.orientation = VERTICAL
         countBox.gravity = Gravity.END or Gravity.CENTER_VERTICAL
+        // Over the picture now, so the quiet words stand on a small surface of their own.
+        countBox.background = EarthViews.surface(ctx, radiusDp = 8f)
         countBox.addView(counter, LayoutParams(-2, -2))
         countBox.addView(countWord, LayoutParams(-2, -2))
 
@@ -223,7 +230,7 @@ class ViewfinderBar(
      */
     fun setShown(on: Boolean) {
         shown = on
-        // Upright the empty row keeps its place, so the picture above does not move. In
+        // Upright the empty row keeps its place, so the shutter does not move. In
         // the side column it takes no width, and kept there it pushed the shutter up
         // towards the top: gone, the shutter sits at the column's middle, under a thumb.
         chips.visibility = if (on) View.VISIBLE else if (onSide) View.GONE else View.INVISIBLE
@@ -318,6 +325,7 @@ class ViewfinderBar(
 
         counter.setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f * f)
         countWord.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * f)
+        countBox.setPadding(px(8f), px(4f), px(8f), px(4f))
         countBox.layoutParams = FrameLayout.LayoutParams(px(96f), -2,
             if (landscape) Gravity.CENTER else Gravity.CENTER_VERTICAL or Gravity.END)
         for (t in listOf(counter, countWord)) t.gravity = if (landscape) Gravity.CENTER else Gravity.END

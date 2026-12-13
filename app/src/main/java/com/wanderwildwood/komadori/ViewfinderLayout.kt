@@ -111,3 +111,30 @@ object ViewfinderLayout {
         return Result(land, f, bar, headroom, lensRow, column, len, showWord, status, d1, d2)
     }
 }
+
+/**
+ * Where the picture sits on the capture screen: as large as the screen allows, the whole
+ * screen, camera hole included. The controls float over it; there is no bar beside it.
+ *
+ * [fill] (what the viewfinder does) covers the screen, cropping the long sides of a 4:3
+ * picture on a long screen, centred. Fitted whole instead ([fill] false), the picture is
+ * pushed away from the controls' edge -- to the top upright, to the start on its side -- so
+ * the screen's spare ground is where the controls are and they cover as little as can be.
+ * Pure, in any one unit.
+ */
+object PictureFit {
+    data class Placed(val left: Float, val top: Float, val width: Float, val height: Float) {
+        /** The ground left free on the controls' side: below the picture upright, after it on its side. */
+        fun spare(viewW: Float, viewH: Float, landscape: Boolean): Float =
+            if (landscape) viewW - (left + width) else viewH - (top + height)
+    }
+
+    fun place(viewW: Float, viewH: Float, picW: Float, picH: Float, fill: Boolean, landscape: Boolean): Placed {
+        if (viewW <= 0f || viewH <= 0f || picW <= 0f || picH <= 0f) return Placed(0f, 0f, viewW, viewH)
+        val scale = if (fill) maxOf(viewW / picW, viewH / picH) else minOf(viewW / picW, viewH / picH)
+        val w = picW * scale
+        val h = picH * scale
+        if (fill) return Placed((viewW - w) / 2f, (viewH - h) / 2f, w, h)
+        return if (landscape) Placed(0f, (viewH - h) / 2f, w, h) else Placed((viewW - w) / 2f, 0f, w, h)
+    }
+}

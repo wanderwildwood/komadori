@@ -683,10 +683,13 @@ class CaptureActivity : Activity() {
         // the screen is far wider — so the delivery aspect mask matters more here
         // than it did with a letterbox, since what is captured now extends past what
         // is shown.
-        val centreX = vw / 2f
-        val scale = maxOf(vw / bw, vh / bh)
-        val dw = bw * scale
-        val dh = bh * scale
+        // The whole screen, camera hole included, whatever the controls are doing: they
+        // float over the picture's edge (PictureFit).
+        val placed = PictureFit.place(vw, vh, bw, bh, fill = true, landscape = vw > vh)
+        val dw = placed.width
+        val dh = placed.height
+        val centreX = placed.left + dw / 2f
+        val centreY = placed.top + dh / 2f
 
         // Work in a centred unit square: normalise, rotate, then scale out to the
         // letterboxed size. Composing it this way keeps the aspect honest for any
@@ -695,11 +698,11 @@ class CaptureActivity : Activity() {
         m.setRectToRect(RectF(0f, 0f, vw, vh), RectF(-0.5f, -0.5f, 0.5f, 0.5f), Matrix.ScaleToFit.FILL)
         m.postRotate(rotate.toFloat())
         m.postScale(dw, dh)
-        m.postTranslate(centreX, vh / 2f)
+        m.postTranslate(centreX, centreY)
         preview.setTransform(m)
 
-        val left = centreX - dw / 2f
-        val top = vh / 2f - dh / 2f
+        val left = placed.left
+        val top = placed.top
         onion.layoutParams = FrameLayout.LayoutParams(dw.toInt(), dh.toInt()).apply {
             gravity = Gravity.START or Gravity.TOP
             leftMargin = left.toInt()
@@ -2741,9 +2744,13 @@ class CaptureActivity : Activity() {
             check("controls: shown, the one button says Hide",
                 bar.toggle.text.toString() == getString(R.string.bar_hide), "${bar.toggle.text}")
             check("controls: shown is remembered for the next start", storedControlsShown())
-            check("controls: the picture keeps its size either way",
-                pictureHidden == pictureShown && preview.width to preview.height == pictureShown,
-                "shown $pictureShown, hidden $pictureHidden, shown again ${preview.width to preview.height}")
+            // And that size is the whole screen, camera hole included: the controls float
+            // over the picture rather than standing on a bar beside it.
+            val full = screenRoot.width to screenRoot.height
+            check("controls: the picture is the whole screen either way",
+                pictureHidden == pictureShown && preview.width to preview.height == pictureShown &&
+                    pictureShown == full,
+                "shown $pictureShown, hidden $pictureHidden, shown again ${preview.width to preview.height}, screen $full")
             val band = onTheHoleBand(cameraControls())
             check("cutout: shown, no control is in the camera hole's band", band.isEmpty(), "$band in $cutoutPx")
         })
@@ -5681,11 +5688,12 @@ class CaptureActivity : Activity() {
         (aids.zoomChip.layoutParams as FrameLayout.LayoutParams).let {
             if (it.set(it.leftMargin, dp(10) + c.top, rightClear + dp(14), it.bottomMargin)) aids.zoomChip.layoutParams = it
         }
-        // The picture takes what the bar leaves, as the mock draws it: the bar stands on
-        // the ground beside it rather than over it, and keeps its size whether the controls
-        // are shown or not, so the picture never moves when they change.
+        // The picture is the whole screen, under the camera hole too, as large as the
+        // screen allows; the controls float over its edge, each on its own surface, with no
+        // bar of ground behind them. Nothing here depends on whether they are shown, so the
+        // picture never moves when they change.
         (aids.layer.layoutParams as FrameLayout.LayoutParams).let {
-            if (it.set(0, 0, if (land) bar.width else 0, if (land) 0 else bar.height)) aids.layer.layoutParams = it
+            if (it.set(0, 0, 0, 0)) aids.layer.layoutParams = it
         }
         firstRun.place(viewfinderLayout(host) ?: return, bar.shutterTarget,
             if (controlsShown) bar.thumbTarget else bar.countTarget,
