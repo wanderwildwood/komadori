@@ -29,8 +29,8 @@ enum class ReviewAction(val place: Place) {
     MOVE_LATER(Place.MOVE),
     MOVE_TO(Place.MOVE),
 
-    // Behind More, in the order they are listed.
-    UNDO_DELETE(Place.MORE),
+    // Behind More, in the order they are listed. Undo delete was here; Undo and Redo
+    // at the top of Review take back any edit now, a delete among them.
     RANGE(Place.MORE),
     MATCH_EXPOSURE(Place.MORE),
     RESTORE_EXPOSURE(Place.MORE),

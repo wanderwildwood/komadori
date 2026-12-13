@@ -349,14 +349,56 @@
     <string name="drag_while_marking">Finish marking first (tap the count), then drag</string>
     <string name="review_deleted">Frame %1$d deleted</string>
     <string name="review_undo">Undo</string>
-    <string name="review_undo_delete">Undo delete</string>
+    <string name="review_redo">Redo</string>
+
+    <!-- The film's history: Undo and Redo at the top of Review, and the line under them -->
+    <string name="history_undone">Undone: %1$s</string>
+    <string name="history_redone">Redone: %1$s</string>
+    <string name="history_nothing_undo">Nothing to undo</string>
+    <string name="history_nothing_redo">Nothing to redo</string>
+    <string name="history_stale">⚠ The film\'s history no longer matches its frames — nothing was changed</string>
+    <string name="history_busy_undo">undo</string>
+    <string name="history_busy_redo">redo</string>
+    <string name="history_aim_reason">an edit was undone or redone</string>
+    <string name="history_shot">took frame %1$d</string>
+    <string name="history_shots">took frames %1$d–%2$d</string>
+    <string name="history_added">added frame %1$d</string>
+    <string name="history_added_run">added frames %1$d–%2$d</string>
+    <string name="history_import">imported frame %1$d</string>
+    <string name="history_import_run">imported frames %1$d–%2$d</string>
+    <string name="history_reshoot">reshot frame %1$d</string>
+    <string name="history_insert">shot frame %1$d in between</string>
+    <string name="history_delete">deleted frame %1$d</string>
+    <string name="history_cut">cut frame %1$d</string>
+    <string name="history_cut_run">cut frames %1$d–%2$d</string>
+    <string name="history_paste">pasted frame %1$d</string>
+    <string name="history_paste_run">pasted frames %1$d–%2$d</string>
+    <string name="history_move_run">moved frames %1$d–%2$d to after %3$d</string>
+    <string name="history_move_one_after">moved frame %1$d to after %2$d</string>
+    <string name="history_move_frame">moved frame %1$d to %2$d</string>
+    <string name="history_hold">set the hold on frame %1$d to %2$dx</string>
+    <string name="history_hold_run">set the hold on frames %1$d–%2$d to %3$dx</string>
+    <string name="history_adjust">adjusted frame %1$d</string>
+    <string name="history_adjust_run">adjusted frames %1$d–%2$d</string>
+    <string name="history_card_add">added a title card as frame %1$d</string>
+    <string name="history_card_edit">changed the title card at frame %1$d</string>
+    <string name="history_label">labeled frame %1$d</string>
+    <plurals name="history_flicker">
+        <item quantity="one">evened out flicker on %1$d frame</item>
+        <item quantity="other">evened out flicker on %1$d frames</item>
+    </plurals>
+    <plurals name="history_flicker_undo">
+        <item quantity="one">put back the flicker adjustment of %1$d frame</item>
+        <item quantity="other">put back the flicker adjustments of %1$d frames</item>
+    </plurals>
     <string name="review_range">Range: copy, cut, paste, move…</string>
     <string name="review_match">Match exposure to neighbors</string>
     <string name="review_restore">Restore original exposure</string>
     <string name="review_drift">Check drift across the film</string>
     <string name="review_movement">Check for camera movement</string>
     <string name="review_picture_only">Picture only (tap it to come back)</string>
-    <string name="undo_shot_done">Took back frame %1$d — Undo delete, under More in Review, puts it back</string>
+    <string name="undo_shot_done">Took back frame %1$d — Redo in Review puts it back</string>
+    <string name="undo_shot_not_a_shot">The last change to the film was not a shot — Undo in Review takes it back</string>
 
     <!-- Export: its own page, opened from Review -->
     <string name="review_export">Export</string>

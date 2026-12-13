@@ -95,9 +95,9 @@ instant: there is no window in which the sequence exists twice or not at all, an
 way for a full card to leave it half moved. Deleting the current sequence closes
 Review and stops the interval first, then lands on another sequence.
 
-**Duplicate copies everything except `.thumbs`, `.trash` and `.tests`** — thumbnails
-rebuild on demand, and an undo in the copy must not restore a frame the original
-discarded. It checks free space and refuses rather than half-copying onto a full
+**Duplicate copies everything except `.thumbs`, `.trash`, `.history` and `.tests`** —
+thumbnails rebuild on demand, and an undo in the copy must not restore a frame the
+original discarded; the copy starts with no history, as a new film does. It checks free space and refuses rather than half-copying onto a full
 card, and a failed copy takes its own remains with it. The copy becomes the current
 sequence; the original is left alone.
 

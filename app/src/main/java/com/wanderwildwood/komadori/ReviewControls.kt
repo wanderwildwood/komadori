@@ -13,7 +13,8 @@ import android.widget.TextView
 /**
  * Review's own controls: the close mark and the film's length over the picture, the
  * transport line (Prev, Play, Next, Export), the labelled action row under it, the Timing
- * link on the label line, and the bar that offers to undo a delete.
+ * link on the label line, the bar that offers to undo a delete, and Undo and Redo at
+ * the top with the line that says what the last of them did.
  *
  * Views only. What each button does is the capture screen's business, handed in as
  * [Host]; where each one sits is ReviewLayout's, so the fit can be tested. Text
@@ -30,7 +31,11 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
         fun label(a: ReviewAction): String
         fun close()
         fun timing()
+        /** The delete the undo bar names. */
         fun undoDelete()
+        /** The film's Undo and Redo: any edit, back or forward one step. */
+        fun undo()
+        fun redo()
     }
 
     private val density = ctx.resources.displayMetrics.density
@@ -146,6 +151,56 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
     }
 
     private val expireUndo = Runnable { undoBar.visibility = View.GONE }
+
+    /** The ink of a button with nothing to do. */
+    private val muted = Color.rgb(110, 110, 110)
+
+    private fun historyButton(label: Int, onClick: () -> Unit) =
+        pill(ctx.getString(label), quiet, Color.WHITE, onClick).apply {
+            textSize = 14f
+            setPadding(dp(14f), 0, dp(14f), 0)
+            isEnabled = false
+            setTextColor(muted)
+        }
+
+    /** Undo: the film's last edit, whatever it was. Lit only when there is one. */
+    val undo: TextView = historyButton(R.string.review_undo) { host.undo() }
+
+    /** Redo: the edit Undo last took back. Lit only when there is one. */
+    val redo: TextView = historyButton(R.string.review_redo) { host.redo() }
+
+    /** "Undone: moved frames 8–10 to after 14". Gone while there is nothing to say. */
+    val historyLine: TextView = TextView(ctx).apply {
+        textSize = 12f
+        setTextColor(Color.rgb(170, 170, 170))
+        setBackgroundColor(0xAA000000.toInt())
+        setPadding(dp(8f), dp(3f), dp(8f), dp(3f))
+        maxLines = 2
+        ellipsize = TextUtils.TruncateAt.END
+        visibility = View.GONE
+    }
+
+    /** Undo and Redo side by side, with the line under them: top of Review, after Close. */
+    val history: LinearLayout = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        visibility = View.GONE
+        addView(LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            addView(undo, LinearLayout.LayoutParams(-2, dp(44f)))
+            addView(redo, LinearLayout.LayoutParams(-2, dp(44f)).apply { leftMargin = dp(ReviewLayout.GAP_DP) })
+        }, LinearLayout.LayoutParams(-2, -2))
+        addView(historyLine, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(4f) })
+    }
+
+    /** Light what can be done, and say what the last Undo or Redo did ("" for nothing). */
+    fun showHistory(canUndo: Boolean, canRedo: Boolean, line: String) {
+        for ((b, on) in listOf(undo to canUndo, redo to canRedo)) {
+            b.isEnabled = on
+            b.setTextColor(if (on) Color.WHITE else muted)
+        }
+        historyLine.text = line
+        historyLine.visibility = if (line.isEmpty()) View.GONE else View.VISIBLE
+    }
 
     /** Everything that fades back while playback runs; Play itself stays lit. */
     val dimmable: List<View> get() = buttons.filter { it !== play } + listOf(close, summary, timing)

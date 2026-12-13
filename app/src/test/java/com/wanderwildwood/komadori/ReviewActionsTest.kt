@@ -13,13 +13,16 @@ import org.junit.Test
  * [former] is the Edit list as it stood, entry by entry, each against the action that
  * carries it now. The screen is built from ReviewActions, so an entry that is in
  * neither the row nor a menu the row opens is an entry nobody can reach.
+ *
+ * One entry is not an action any more: "Undo delete" became the film's Undo, a button
+ * of its own at the top of Review that takes back any edit, a delete among them. It is
+ * listed apart in [becameUndo], and that it is gone from the actions is checked.
  */
 class ReviewActionsTest {
 
     /** The old Edit list, in its order, and what each entry is now. */
     private val former = listOf(
         "Delete this frame" to ReviewAction.DELETE,
-        "Undo delete" to ReviewAction.UNDO_DELETE,
         "Move earlier" to ReviewAction.MOVE_EARLIER,
         "Move later" to ReviewAction.MOVE_LATER,
         "Range: copy, cut, paste, move…" to ReviewAction.RANGE,
@@ -38,6 +41,14 @@ class ReviewActionsTest {
         "Adjust picture…" to ReviewAction.ADJUST,
         "Just the picture (long-press it to come back)" to ReviewAction.PICTURE_ONLY,
     )
+
+    /** The old entry that the history's Undo button replaced. */
+    private val becameUndo = "Undo delete"
+
+    @Test fun `undo delete is the history's Undo now, and no action of its own`() {
+        assertTrue(ReviewAction.entries.none { it.name.contains("UNDO") })
+        assertFalse(former.any { it.first == becameUndo })
+    }
 
     @Test fun `every entry of the old Edit list can still be reached`() {
         for ((label, action) in former)
@@ -77,7 +88,7 @@ class ReviewActionsTest {
         // thing Review could not do before; nothing else is new here.
         assertEquals(setOf(ReviewAction.MOVE, ReviewAction.MORE, ReviewAction.MOVE_TO), added)
         assertEquals(2, ReviewActions.taps(ReviewAction.MOVE_TO))
-        assertEquals("the old list had eighteen entries", 18, former.size)
+        assertEquals("the old list had eighteen entries, one of them now the Undo button", 17, former.size)
         // Only the two exports share an action, and they share it on purpose.
         val shared = former.groupBy({ it.second }, { it.first }).filter { it.value.size > 1 }
         assertEquals(mapOf(ReviewAction.EXPORT to listOf("Export", "Export MP4…")), shared)

@@ -138,8 +138,16 @@ green screen is keyed by the recipe only; the video made on the phone keeps the 
 and the page says so. Sharing the files goes through a FileProvider that can name
 files under the films folder and nothing else.
 
-- Delete offers **Undo** on screen for a few seconds, and Undo delete stays under More
-  after that; move, reshoot in place, insert mid-film
+- **Undo** and **Redo** at the top of Review walk one history of every edit to the
+  film: shots, reshoots and inserts, deletes, cuts, pastes, moves and drags, holds,
+  picture adjustments, labels and title cards. Fifty edits deep; the history is kept
+  with the film, so it is still there after the app is closed, and a line under the
+  buttons says what the last Undo or Redo did. A deleted frame, or the take a reshoot
+  replaced, waits in the history with its raw until the edit falls off the end. The
+  camera's **Undo shot** is the same Undo, when the last edit was a shot. (Exposure
+  match has its own Restore, and is not in the history.)
+- Delete also offers **Undo** on screen for a few seconds; move, reshoot in place,
+  insert mid-film
 - **Drag to reorder**: hold a frame in the strip to lift it, drag it along (the strip
   scrolls when the finger is held at an edge), and let go where the marker says it
   will land ("frame 12 goes after 13"). A frame let go over "Drop here to delete" is
@@ -209,6 +217,7 @@ and New film are all there.
       export.txt                ffmpeg concat list
       export-command.txt        the command to run on the desktop
       .thumbs/ .trash/ .originals/ .tests/
+      .history/                 Undo and Redo: each edit, and the frames it took out
 
 A frame is five things — the JPEG, its raw, a thumbnail, an exposure backup and a hold
 in `timing.txt` — and every path that renumbers has to move all five. That is where the
