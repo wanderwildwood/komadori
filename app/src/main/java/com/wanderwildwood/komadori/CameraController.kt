@@ -384,6 +384,8 @@ class CameraController(private val cm: CameraManager) {
     }
 
     private fun focusAtNow(nx: Float, ny: Float, onDone: (Float?, String) -> Unit) {
+        // A sweep replaces the repeating request, and an auto-shoot run is one.
+        if (auto != null) return onDone(null, "busy with an auto-shoot run")
         val fseq = ++focusSeq
         val d = device ?: return onDone(null, "camera not open")
         val sess = session ?: return onDone(null, "no session")
@@ -540,6 +542,8 @@ class CameraController(private val cm: CameraManager) {
     } }
 
     private fun resumeAuto() { runCatching {
+        // An auto-shoot run owns the repeating request; what changed is applied when it ends.
+        if (auto != null) return@runCatching
         val d = device ?: return@runCatching
         val s = session ?: return@runCatching
         val preview = previewSurface ?: return@runCatching
@@ -726,6 +730,7 @@ class CameraController(private val cm: CameraManager) {
             return
         }
         openRoute = route
+        openCharsId = route.charsId
         fusedNote = if (route.fused) "${lens.label} fused (zoom ${"%.2f".format(java.util.Locale.US, route.zoom)}x)" else null
         discoverPinnableModes(chars)
         minFocusDioptres = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
@@ -929,6 +934,7 @@ class CameraController(private val cm: CameraManager) {
     private var abortLock: (() -> Unit)? = null
 
     private fun lockExposureNow(onLocked: (Locked?) -> Unit) {
+        if (auto != null) return onLocked(null)
         val d = device ?: return onLocked(null)
         val s = session ?: return onLocked(null)
         val preview = previewSurface ?: return onLocked(null)
@@ -1029,6 +1035,8 @@ class CameraController(private val cm: CameraManager) {
         // Wrapped whole. Only setRepeatingRequest was guarded, and it is
         // createCaptureRequest that throws on a device closed since the null check
         // two lines above it.
+        // An auto-shoot run owns the repeating request; what changed is applied when it ends.
+        if (auto != null) return@runCatching
         val d = device ?: return@runCatching
         val s = session ?: return@runCatching
         val preview = previewSurface ?: return@runCatching
@@ -1202,6 +1210,8 @@ class CameraController(private val cm: CameraManager) {
 
     private fun captureNow(onFrame: (jpeg: ByteArray?, dng: ByteArray?) -> Unit) {
         captureRequested = false
+        // The still stream is not part of the session while an auto-shoot run records.
+        if (auto != null) return onFrame(null, null)
         // Overlapping captures replaced each other's ImageReader listeners, so one
         // frame's picture was delivered as the other's and the frame in between got
         // nothing. A stop-motion shutter is a deliberate act; dropping a double-press
@@ -1474,6 +1484,478 @@ class CameraController(private val cm: CameraManager) {
         }
     }
 
+
+    // ------------------------------------------------------------- auto shoot
+
+    /**
+     * The characteristics the open lens is described by, for [autoCamera], which is
+     * asked from the screen's thread.
+     */
+    @Volatile
+    private var openCharsId: String? = null
+
+    /** What the open lens can stream to an encoder, for [AutoShoot] to choose from. */
+    class AutoCamera(
+        val streams: List<AutoShoot.Stream>,
+        /** The camera's frame-rate ranges in frames a second, whatever unit it lists them in. */
+        val ranges: List<Pair<Int, Int>>,
+        /** What a listed range is multiplied by to give it back: 1, or 1000 on an old camera. */
+        val rangeScale: Int,
+        val manual: Boolean,
+        val maxFrameNs: Long,
+        /** The still size, in the sensor's orientation: the film's shape. */
+        val still: Size,
+    )
+
+    fun autoCamera(): AutoCamera? {
+        val id = openCharsId ?: return null
+        val still = jpegSize ?: return null
+        val chars = runCatching { cm.getCameraCharacteristics(id) }.getOrNull() ?: return null
+        val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
+        val codec = android.media.MediaCodec::class.java
+        val sizes = runCatching { map.getOutputSizes(codec) }.getOrNull() ?: return null
+        val streams = sizes.map { sz ->
+            val ns = runCatching { map.getOutputMinFrameDuration(codec, sz) }.getOrDefault(0L)
+            AutoShoot.Stream(sz.width, sz.height, if (ns > 0L) (1_000_000_000.0 / ns + 0.05).toInt() else 30)
+        }
+        val listed = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES) ?: emptyArray()
+        val scale = if (listed.any { it.upper >= 1000 }) 1000 else 1
+        return AutoCamera(
+            streams, listed.map { it.lower / scale to it.upper / scale }, scale,
+            chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+                ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) == true,
+            chars.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) ?: 0L, still)
+    }
+
+    /** One auto-shoot run, as the camera is asked for it. */
+    class AutoRequest(
+        /** The encoder's input. */
+        val surface: Surface,
+        val source: AutoShoot.Source,
+        val rangeScale: Int,
+        /**
+         * Once, on the camera thread: whether pictures are now going to the encoder. When
+         * they are not, the camera is back as it was before this was called and [why] is
+         * one of [AUTO_BUSY], [AUTO_CONFIG] (this phone will not run that stream beside
+         * its preview: try a smaller one) or [AUTO_CAMERA].
+         */
+        val onReady: (ok: Boolean, why: String, info: AutoInfo?) -> Unit,
+        /** On the camera thread: the camera was closed or lost under the run. */
+        val onLost: (why: String) -> Unit,
+    )
+
+    /** How a run was exposed, for the log and for what is said after it. */
+    class AutoInfo(
+        /** Driven by literal values; otherwise held by the camera's own exposure and color locks. */
+        val manual: Boolean,
+        /** The values are the animator's own Lock, not ones settled for this run. */
+        val heldLock: Boolean,
+        val exposureNs: Long,
+        val iso: Int,
+        /** The locked shutter was longer than a frame, and was shortened to it. */
+        val shortened: Boolean,
+        /** ... and the gain could not make up all of the difference. */
+        val darker: Boolean,
+        /** Auto exposure had settled before it was held. */
+        val settled: Boolean,
+    )
+
+    private class AutoState(val req: AutoRequest) {
+        var ending = false
+        var answered = false
+        var results = 0
+        var lost = 0
+        var failed = 0
+        var firstStamp = 0L
+        var lastStamp = 0L
+        var timeout: Runnable? = null
+    }
+
+    /** The run in progress, from the moment its session is asked for. Camera thread only. */
+    private var auto: AutoState? = null
+
+    /** True from the moment a run is asked for until the camera is back to taking stills. */
+    @Volatile
+    var autoActive = false
+        private set
+
+    /**
+     * Start streaming to an encoder, at a fixed rate, with exposure, color and focus held.
+     *
+     * The session is rebuilt for the run with two outputs, the preview and the
+     * encoder, and rebuilt again as it was when the run ends. The still and raw
+     * streams are left out on purpose: preview plus one recording stream is the
+     * combination every camera is required to run, where preview, a full still and a
+     * 4K recording together is one many refuse -- and nothing takes a still mid-run.
+     *
+     * A Lock already held is used as it is. Without one, auto exposure is given a
+     * moment under the run's frame rate, and what it settles on is held for the run:
+     * as literal values on a camera with manual control, or by the camera's own
+     * exposure and white-balance locks on one without. Either way the run starts on
+     * the preview alone, and the encoder is added only once frames are arriving with
+     * those settings, so its first picture is exposed like its last.
+     */
+    fun beginAuto(req: AutoRequest) {
+        autoActive = true
+        handler.post { beginAutoNow(req) }
+    }
+
+    private fun beginAutoNow(req: AutoRequest) {
+        val d = device
+        val preview = previewSurface
+        if (auto != null) { req.onReady(false, AUTO_BUSY, null); return }
+        if (d == null || session == null || preview == null || stillReader == null) {
+            autoActive = false
+            req.onReady(false, AUTO_CAMERA, null)
+            return
+        }
+        if (capturing || captureRequested) {
+            autoActive = false
+            req.onReady(false, AUTO_BUSY, null)
+            return
+        }
+        // A focus sweep or a lock still settling would be cut off by the new session
+        // without a word; answer them first, as closing the camera does.
+        focusTimeout?.let { handler.removeCallbacks(it) }
+        focusTimeout = null
+        focusSeq++
+        abortFocus?.invoke()
+        abortFocus = null
+        abortLock?.invoke()
+        abortLock = null
+        lockSeq++
+
+        val st = AutoState(req)
+        val seq = openSeq
+        val physical = openRoute?.physical
+        fun out(s: Surface) = OutputConfiguration(s).apply { physical?.let { setPhysicalCameraId(it) } }
+        val config = runCatching {
+            SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
+                listOf(out(preview), out(req.surface)), executor,
+                object : CameraCaptureSession.StateCallback() {
+                    override fun onConfigured(s: CameraCaptureSession) {
+                        if (seq != openSeq || auto !== st || st.ending) { runCatching { s.close() }; return }
+                        session = s
+                        settleAuto(st, d, s, preview)
+                    }
+                    override fun onConfigureFailed(s: CameraCaptureSession) {
+                        runCatching { s.close() }
+                        if (seq != openSeq || auto !== st) return
+                        failAuto(st, d, preview, AUTO_CONFIG)
+                    }
+                }).apply {
+                    // The frame rate is a thing some cameras set up with the streams.
+                    runCatching {
+                        sessionParameters = d.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).also {
+                            setAutoRange(it, req)
+                            applySteady(it)
+                        }.build()
+                    }
+                }
+        }.getOrElse {
+            autoActive = false
+            req.onReady(false, AUTO_CAMERA, null)
+            return
+        }
+        // Asked first where the phone will answer, so a stream it will not run costs
+        // nothing: the session in use is only given up for one it says it can make.
+        val supported = runCatching { d.isSessionConfigurationSupported(config) }.getOrNull()
+        if (supported == false) {
+            Log.i(AUTO_TAG, "this camera says it cannot run that stream beside its preview")
+            autoActive = false
+            req.onReady(false, AUTO_CONFIG, null)
+            return
+        }
+        auto = st
+        session = null
+        val t = Runnable {
+            if (auto === st && !st.answered) {
+                Log.w(AUTO_TAG, "the run did not start in time")
+                failAuto(st, d, preview, AUTO_CAMERA)
+            }
+        }
+        st.timeout = t
+        handler.postDelayed(t, 8000)
+        try {
+            d.createCaptureSession(config)
+        } catch (e: Exception) {
+            Log.w(AUTO_TAG, "the run's session was refused: ${e.javaClass.simpleName}")
+            failAuto(st, d, preview, AUTO_CONFIG)
+        }
+    }
+
+    /** A run that could not start: the camera goes back to stills, and only then is it said. */
+    private fun failAuto(st: AutoState, d: CameraDevice, preview: Surface, why: String) {
+        if (auto !== st) return
+        auto = null
+        st.timeout?.let { handler.removeCallbacks(it) }
+        st.timeout = null
+        session = null
+        restoreSession(d, preview) {
+            autoActive = false
+            if (!st.answered) { st.answered = true; st.req.onReady(false, why, null) }
+        }
+    }
+
+    private fun setAutoRange(r: CaptureRequest.Builder, req: AutoRequest) {
+        r.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
+            android.util.Range(req.source.lo * req.rangeScale, req.source.hi * req.rangeScale))
+    }
+
+    /** Auto exposure and color, with focus where it was put: what the unlocked preview runs on. */
+    private fun applyAutoModes(r: CaptureRequest.Builder) {
+        r.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
+        r.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+        r.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
+        val f = focusOverride
+        if (f != null) {
+            r.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
+            r.set(CaptureRequest.LENS_FOCUS_DISTANCE, f)
+        } else {
+            r.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_AUTO)
+        }
+    }
+
+    /** With no Lock held: let auto exposure settle under the run's frame rate, then hold what it found. */
+    private fun settleAuto(st: AutoState, d: CameraDevice, s: CameraCaptureSession, preview: Surface) {
+        val held = locked
+        if (held != null) { streamAuto(st, d, s, preview, held, heldLock = true, settled = true); return }
+        val request = runCatching {
+            d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).also {
+                it.addTarget(preview)
+                applyAutoModes(it)
+                setAutoRange(it, st.req)
+                applySteady(it)
+            }.build()
+        }.getOrElse { failAuto(st, d, preview, AUTO_CAMERA); return }
+
+        var seen = 0
+        var steady = 0
+        var done = false
+        var last: TotalCaptureResult? = null
+        fun finish(settled: Boolean) {
+            if (done || auto !== st || st.ending) return
+            done = true
+            val res = last
+            val exp = res?.get(CaptureResult.SENSOR_EXPOSURE_TIME)
+            val iso = res?.get(CaptureResult.SENSOR_SENSITIVITY)
+            // canLockBlackLevel is "this sensor takes manual values" (see discoverPinnableModes).
+            val l = if (res != null && canLockBlackLevel && exp != null && iso != null) Locked(
+                exp, iso, focusOverride ?: (res.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: 0f),
+                res.get(CaptureResult.COLOR_CORRECTION_GAINS),
+                res.get(CaptureResult.COLOR_CORRECTION_TRANSFORM),
+                res.get(CaptureResult.CONTROL_POST_RAW_SENSITIVITY_BOOST),
+                res.get(CaptureResult.CONTROL_AE_ANTIBANDING_MODE)) else null
+            streamAuto(st, d, s, preview, l, heldLock = false, settled = settled)
+        }
+        // Not for ever: some cameras never report a settled exposure.
+        val deadline = Runnable { finish(false) }
+        handler.postDelayed(deadline, 2500)
+        runCatching {
+            s.setRepeatingRequest(request, object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureCompleted(cs: CameraCaptureSession, rq: CaptureRequest, res: TotalCaptureResult) {
+                    if (done) return
+                    last = res
+                    seen++
+                    val ae = res.get(CaptureResult.CONTROL_AE_STATE)
+                    val ok = ae == null || ae == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
+                        ae == CaptureResult.CONTROL_AE_STATE_LOCKED ||
+                        ae == CaptureResult.CONTROL_AE_STATE_FLASH_REQUIRED
+                    steady = if (ok) steady + 1 else 0
+                    // The first frames of a new session are not yet the scene's.
+                    if (seen >= 4 && steady >= 3) {
+                        handler.removeCallbacks(deadline)
+                        finish(true)
+                    }
+                }
+            }, handler)
+        }.onFailure {
+            handler.removeCallbacks(deadline)
+            failAuto(st, d, preview, AUTO_CAMERA)
+        }
+    }
+
+    /** The run itself: a few frames on the preview alone with the settings held, then the encoder as well. */
+    private fun streamAuto(
+        st: AutoState, d: CameraDevice, s: CameraCaptureSession, preview: Surface,
+        l: Locked?, heldLock: Boolean, settled: Boolean,
+    ) {
+        if (auto !== st || st.ending) return
+        val src = st.req.source
+        val frameNs = src.frameNs ?: (1_000_000_000L / src.fps.coerceAtLeast(1))
+        var info = AutoInfo(false, false, 0L, 0, false, false, settled)
+        val builder = runCatching {
+            val r = d.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
+            r.addTarget(preview)
+            if (l != null) {
+                applyLock(r, l)
+                // The animator's own Lock carries the trims made since; values settled
+                // for this run are taken as they were read.
+                val baseNs = if (heldLock) exposureOverride ?: l.exposureNs else l.exposureNs
+                val baseIso = if (heldLock) isoOverride ?: l.iso else l.iso
+                val maxIso = openCharsId?.let { runCatching { cm.getCameraCharacteristics(it) }.getOrNull() }
+                    ?.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.upper ?: 0
+                val fit = AutoShoot.fitExposure(baseNs, baseIso, frameNs, maxIso)
+                r.set(CaptureRequest.SENSOR_EXPOSURE_TIME, fit.ns)
+                r.set(CaptureRequest.SENSOR_SENSITIVITY, fit.iso)
+                r.set(CaptureRequest.SENSOR_FRAME_DURATION, frameNs)
+                info = AutoInfo(true, heldLock, fit.ns, fit.iso, fit.shortened, fit.darker, settled)
+            } else {
+                applyAutoModes(r)
+                r.set(CaptureRequest.CONTROL_AE_LOCK, true)
+                r.set(CaptureRequest.CONTROL_AWB_LOCK, true)
+                applyStages(r)
+                applySteady(r)
+            }
+            setAutoRange(r, st.req)
+            r
+        }.getOrElse { failAuto(st, d, preview, AUTO_CAMERA); return }
+        Log.i(AUTO_TAG, "camera: asking ${src.fps} a second, range ${src.lo}-${src.hi}, " +
+            "frame ${frameNs / 1000}us" + (if (src.frameNs != null) " set by hand" else " left to the range") +
+            ", " + (if (info.manual) "shutter ${info.exposureNs / 1000}us iso ${info.iso}" +
+                (if (info.heldLock) " (the Lock)" else " (settled for the run)") +
+                (if (info.shortened) " SHORTENED to fit the frame" else "") +
+                (if (info.darker) " and DARKER, the gain ran out" else "")
+            else "held by the camera's own exposure and color locks") +
+            (if (settled) "" else ", exposure had NOT settled"))
+
+        val run = object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(cs: CameraCaptureSession, rq: CaptureRequest, res: TotalCaptureResult) {
+                if (auto !== st) return
+                val stamp = res.get(CaptureResult.SENSOR_TIMESTAMP) ?: 0L
+                if (st.results == 0) {
+                    st.firstStamp = stamp
+                    Log.i(AUTO_TAG, "camera: first frame shutter " +
+                        "${(res.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L) / 1000}us " +
+                        "iso ${res.get(CaptureResult.SENSOR_SENSITIVITY)} " +
+                        "frame ${(res.get(CaptureResult.SENSOR_FRAME_DURATION) ?: 0L) / 1000}us")
+                    if (!st.answered) {
+                        st.answered = true
+                        st.timeout?.let { handler.removeCallbacks(it) }
+                        st.timeout = null
+                        st.req.onReady(true, "", info)
+                    }
+                }
+                st.results++
+                st.lastStamp = stamp
+            }
+            override fun onCaptureBufferLost(cs: CameraCaptureSession, rq: CaptureRequest, target: Surface, frameNumber: Long) {
+                if (auto === st && target == st.req.surface) st.lost++
+            }
+            override fun onCaptureFailed(cs: CameraCaptureSession, rq: CaptureRequest, f: CaptureFailure) {
+                if (auto === st) st.failed++
+            }
+        }
+        var warm = 0
+        var streaming = false
+        runCatching {
+            s.setRepeatingRequest(builder.build(), object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureCompleted(cs: CameraCaptureSession, rq: CaptureRequest, res: TotalCaptureResult) {
+                    if (streaming || auto !== st || st.ending) return
+                    if (++warm < 4) return
+                    streaming = true
+                    runCatching {
+                        builder.addTarget(st.req.surface)
+                        s.setRepeatingRequest(builder.build(), run, handler)
+                    }.onFailure {
+                        Log.w(AUTO_TAG, "the encoder could not be added: ${it.javaClass.simpleName}")
+                        failAuto(st, d, preview, AUTO_CAMERA)
+                    }
+                }
+            }, handler)
+        }.onFailure { failAuto(st, d, preview, AUTO_CAMERA) }
+    }
+
+    private fun logAuto(st: AutoState, why: String) {
+        val span = st.lastStamp - st.firstStamp
+        val rate = if (st.results > 1 && span > 0L) (st.results - 1) * 1_000_000_000.0 / span else 0.0
+        Log.i(AUTO_TAG, "camera: run ended ($why): ${st.results} frames at " +
+            String.format(java.util.Locale.US, "%.2f", rate) + " a second by the sensor's clock, " +
+            "${st.lost} lost on the way to the encoder, ${st.failed} failed")
+    }
+
+    /**
+     * End the run and put the camera back to stills: the session as it was, with the
+     * Lock as it is now, or auto exposure if there is none. [onRestored] is called on
+     * the camera thread once the camera has let go of the encoder -- only then may the
+     * encoder be finished and released -- with whether the camera came back.
+     */
+    fun endAuto(onRestored: (Boolean) -> Unit) { handler.post { endAutoNow(onRestored) } }
+
+    private fun endAutoNow(onRestored: (Boolean) -> Unit) {
+        val st = auto
+        if (st == null || st.ending) { onRestored(false); return }
+        st.ending = true
+        st.timeout?.let { handler.removeCallbacks(it) }
+        st.timeout = null
+        logAuto(st, "stopped")
+        val d = device
+        val preview = previewSurface
+        runCatching { session?.stopRepeating() }
+        auto = null
+        session = null
+        if (d == null || preview == null) {
+            autoActive = false
+            onRestored(false)
+            return
+        }
+        restoreSession(d, preview) { ok ->
+            autoActive = false
+            onRestored(ok)
+        }
+    }
+
+    /**
+     * The session for stills again, on the camera already open: the preview, the still
+     * reader and the raw reader, exactly as [configure] makes it. Making it closes
+     * the one before it, once that one's frames in flight have been delivered.
+     */
+    private fun restoreSession(d: CameraDevice, preview: Surface, then: (Boolean) -> Unit) {
+        val seq = openSeq
+        val reader = stillReader
+        if (reader == null) { then(false); return }
+        fun lostIt(why: String) {
+            Log.w(AUTO_TAG, "the camera did not come back after the run: $why")
+            then(false)
+            if (seq == openSeq) {
+                closeNow()
+                onCameraLost?.invoke("camera did not come back after auto shoot")
+            }
+        }
+        try {
+            val physical = openRoute?.physical
+            fun out(s: Surface) = OutputConfiguration(s).apply { physical?.let { setPhysicalCameraId(it) } }
+            val outputs = buildList {
+                add(out(preview))
+                add(out(reader.surface))
+                rawReader?.let { add(out(it.surface)) }
+            }
+            d.createCaptureSession(SessionConfiguration(
+                SessionConfiguration.SESSION_REGULAR, outputs, executor,
+                object : CameraCaptureSession.StateCallback() {
+                    override fun onConfigured(s: CameraCaptureSession) {
+                        if (seq != openSeq) { runCatching { s.close() }; then(false); return }
+                        session = s
+                        restorePreview()
+                        then(true)
+                    }
+                    override fun onConfigureFailed(s: CameraCaptureSession) {
+                        runCatching { s.close() }
+                        lostIt("session config failed")
+                    }
+                }))
+        } catch (e: Exception) {
+            lostIt(e.javaClass.simpleName)
+        }
+    }
+
+    companion object {
+        const val AUTO_TAG = "komadori.auto"
+        const val AUTO_BUSY = "busy"
+        const val AUTO_CONFIG = "config"
+        const val AUTO_CAMERA = "camera"
+    }
+
     /** JPEG_ORIENTATION degrees to the EXIF constant DngCreator expects. */
     private fun exifOrientationFor(degrees: Int) = when ((degrees % 360 + 360) % 360) {
         90 -> android.media.ExifInterface.ORIENTATION_ROTATE_90
@@ -1525,6 +2007,15 @@ class CameraController(private val cm: CameraManager) {
         device = null
         runCatching { oldSession?.close() }
         runCatching { oldDevice?.close() }
+        // An auto-shoot run ends with the camera: its recorder is told only now that the
+        // camera has let go of the encoder, so what it took is still saved.
+        auto?.let { st ->
+            auto = null
+            st.timeout?.let { handler.removeCallbacks(it) }
+            logAuto(st, "the camera closed")
+            st.req.onLost("camera closed")
+        }
+        autoActive = false
         // Anything outstanding is not going to finish; say so now that nothing they do
         // can reach a live handle.
         abortCapture?.invoke()
@@ -1573,6 +2064,7 @@ class CameraController(private val cm: CameraManager) {
         stillReader = null; rawReader = null
         locked = null
         openRoute = null
+        openCharsId = null
         fusedNote = null
         dngRefused = null
     }

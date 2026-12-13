@@ -93,8 +93,62 @@ object Export {
      */
     fun sizeChangeNote(prev: Size?, now: Size?): String? {
         if (prev == null || now == null || prev == now) return null
+        // The same picture at another scale is not another lens: an auto-shoot frame is
+        // smaller than the still before it and the same shape, and the exports scale it.
+        if (sameShape(prev, now)) return null
         return "⚠ frame size changed $prev → $now (a different lens) — " +
             "run the crop the export writes, or the film comes out squashed"
+    }
+
+    /**
+     * Whether two sizes are the same picture at different scales: either brought to
+     * the other's height comes within a pixel of its width, and the same across. A 4:3
+     * frame from the video stream and a 4:3 still are; the tele lens's 4080x3072 beside
+     * 4096x3072 is not -- sixteen pixels at the same height is a different shape.
+     */
+    fun sameShape(a: Size, b: Size): Boolean {
+        if (a.w <= 0 || a.h <= 0 || b.w <= 0 || b.h <= 0) return false
+        val (s, l) = if (a.w.toLong() * a.h <= b.w.toLong() * b.h) a to b else b to a
+        val w = l.w.toDouble() * s.h / l.h
+        val h = l.h.toDouble() * s.w / l.w
+        return kotlin.math.abs(w - s.w) <= 1.0 && kotlin.math.abs(h - s.h) <= 1.0
+    }
+
+    /**
+     * How a film whose frames are not all one size is brought to one.
+     *
+     * @param size what the film is exported at
+     * @param shapes how many different shapes the frames have; more than one is more
+     *   than one lens, and is warned about
+     * @param scaled frames smaller than [size], which are scaled up to it
+     * @param cropped frames with pixels outside [size], which are cut down to it
+     */
+    data class Fit(val size: Size, val shapes: Int, val scaled: Int, val cropped: Int) {
+        val mixedShapes get() = shapes > 1
+        /** Whether any frame has to be changed to fit. */
+        val uneven get() = scaled > 0 || cropped > 0
+    }
+
+    /**
+     * The size a film is exported at, and what each frame needs to get there.
+     *
+     * Frames of one shape are one picture at different scales -- full stills, and the
+     * smaller frames an auto-shoot run takes from the video stream -- and the largest
+     * of them is the film's size: the smaller are scaled up to it, so a run by the
+     * creek never costs the stills around it their pixels. Shapes that differ (two
+     * lenses) are still cropped to what they share, as [commonSize] always did, but
+     * counted from the largest frame of each shape. Every frame is then fitted the same
+     * way: scaled until it covers the size, and cut to it from the middle.
+     */
+    fun fit(sizes: List<Size>): Fit? {
+        if (sizes.isEmpty()) return null
+        val largest = mutableListOf<Size>()
+        for (s in sizes.distinct().sortedByDescending { it.w.toLong() * it.h })
+            if (largest.none { sameShape(it, s) }) largest += s
+        val size = Size(largest.minOf { it.w }, largest.minOf { it.h })
+        val scaled = sizes.count { it.w < size.w || it.h < size.h }
+        val cropped = sizes.count { !(it.w < size.w || it.h < size.h) && it != size }
+        return Fit(size, largest.size, scaled, cropped)
     }
 
     /** Total frames the film runs for, which is the sum of the holds. */

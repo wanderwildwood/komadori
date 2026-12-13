@@ -37,19 +37,23 @@ object ExportFacts {
 
     /** What the frames' headers say, taken together. */
     data class Sizes(
-        /** The size every frame can supply, which both exports crop to; null when none could be read. */
+        /** The size the film is exported at ([Export.fit]); null when no frame could be read. */
         val common: Export.Size?,
+        /** More than one shape of frame: more than one lens. */
         val mixed: Boolean,
         /** "98 x 4096x3072, 6 x 4080x3072", for saying what is mixed. */
         val summary: String,
         val unreadable: Int,
+        /** Smaller frames that are scaled up to [common]: an auto-shoot run among full stills. */
+        val scaled: Int = 0,
     )
 
     /** @param sized one per frame, null for a frame whose header could not be read */
     fun sizes(sized: List<Export.Size?>): Sizes {
         val read = sized.filterNotNull()
-        return Sizes(Export.commonSize(read), Export.mixedSizes(read), Export.sizeSummary(read),
-            sized.size - read.size)
+        val fit = Export.fit(read)
+        return Sizes(fit?.size, fit?.mixedShapes == true, Export.sizeSummary(read),
+            sized.size - read.size, fit?.scaled ?: 0)
     }
 
     /** Which kind of place a saved film went to, so the page can say it in words. */
