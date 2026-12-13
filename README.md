@@ -1,4 +1,4 @@
-# Komadori
+# komadori
 
 駒撮り · stop motion
 
@@ -15,7 +15,7 @@ Pixel 4a, Mudita Kompakt.
 
 Many phones list only some of their rear lenses. `getCameraIdList()` advertises a
 logical camera, or a couple of ids, and an app that trusts that list finds one rear lens
-and concludes the rest are unreachable. Komadori also probes ids the list leaves out and
+and concludes the rest are unreachable. komadori also probes ids the list leaves out and
 the physical lenses behind each logical camera. A lens that will not open on its own is
 reached through its logical camera, as a stream of that camera, so every lens the phone
 exposes appears in the picker.
