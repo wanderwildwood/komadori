@@ -2898,9 +2898,11 @@ class CaptureActivity : Activity() {
         steps.add("check the GIF decodes and the movie is as long as its fades make it" to {
             val g = gifResult
             check("gif: the encoder says it is done", g is Mp4Encoder.Result.Done, "$g")
-            // Six fade pictures each way at 12 fps half a second, and three pictures between.
+            // The fade pictures each way at the film's own fps, and the three pictures between
+            // (fewer if the camera gave two identical ones, which are written once).
+            val fadePics = Fades.framesIn(faded, baseFps) + Fades.framesOut(faded, baseFps)
             check("gif: it holds the fades and the film's pictures, once each",
-                gifFrames in 13..15, "$gifFrames")
+                gifFrames in (fadePics + 1)..(fadePics + 3), "$gifFrames at ${baseFps}fps, fades $fadePics")
             val decoded = runCatching {
                 android.graphics.ImageDecoder.decodeDrawable(
                     android.graphics.ImageDecoder.createSource(gifFile!!))
