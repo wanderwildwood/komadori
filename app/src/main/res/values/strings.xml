@@ -12,6 +12,15 @@
     <string name="films_rename">Rename</string>
     <string name="films_duplicate">Duplicate</string>
     <string name="films_delete">Delete</string>
+    <string name="films_delete_title">Delete %1$s?</string>
+    <plurals name="films_delete_body">
+        <item quantity="one">%1$d frame, %2$s.\n\nIt waits in Recently deleted, at the foot of the films, for %3$d days, and can be restored from there until then.</item>
+        <item quantity="other">%1$d frames, %2$s.\n\nIt waits in Recently deleted, at the foot of the films, for %3$d days, and can be restored from there until then.</item>
+    </plurals>
+    <plurals name="films_deleted">
+        <item quantity="one">Deleted %1$s (%2$d frame). It waits in Recently deleted for %3$d days.</item>
+        <item quantity="other">Deleted %1$s (%2$d frames). It waits in Recently deleted for %3$d days.</item>
+    </plurals>
     <string name="film_name_title">Name this film</string>
     <string name="film_name_hint">A name for this film</string>
     <string name="film_rename">Rename</string>

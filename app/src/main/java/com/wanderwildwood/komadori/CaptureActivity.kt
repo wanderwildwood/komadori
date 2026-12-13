@@ -56,6 +56,8 @@ class CaptureActivity : Activity() {
         const val HISTORY_LEFT_DP = 64
         /** The running interval's bar, down from the top: under the countdown and the lens row. */
         const val INTERVAL_BAR_TOP_DP = 92
+        /** Recently deleted, on disk. The old name, kept so films deleted before still show. */
+        const val DELETED_DIR = "deleted-sequences"
     }
 
 
@@ -537,6 +539,16 @@ class CaptureActivity : Activity() {
                 say("Camera lost — $msg. Another app may have taken it; tap the lens to reopen.",
                     warn = true)
             }
+        }
+
+        // Housekeeping off the main thread: the clipboard a closed session left (only on
+        // a fresh start, never when the screen is being rebuilt mid-session), and
+        // deleted films that have waited their thirty days.
+        // The clipboard here, before anything could copy to it, so a copy made in this
+        // session can never be what is cleared; a few files, and gone in a moment.
+        getExternalFilesDir(null)?.let { base ->
+            if (ClipboardLife.clearAtStart(restoringState = savedInstanceState != null)) ClipboardLife.clear(base)
+            Thread { RecentlyDeleted.sweep(File(base, DELETED_DIR), System.currentTimeMillis()) }.start()
         }
 
         val prefs = getPreferences(MODE_PRIVATE)
@@ -10461,7 +10473,7 @@ class CaptureActivity : Activity() {
      * deleted again. The name is plain rather than dotted on purpose, so a file
      * manager or a pull off the phone finds it without being told where to look.
      */
-    private fun deletedRoot() = File(getExternalFilesDir(null), "deleted-sequences").apply { mkdirs() }
+    private fun deletedRoot() = File(getExternalFilesDir(null), DELETED_DIR).apply { mkdirs() }
 
     /** Bytes a directory occupies, for the room-to-copy check. */
     private fun sizeOnDisk(dir: File): Long =
@@ -10562,12 +10574,12 @@ class CaptureActivity : Activity() {
     private fun confirmDeleteSequence(dir: File) {
         val n = frameCountIn(dir)
         AlertDialog.Builder(this)
-            .setTitle("Delete ${dir.name}?")
-            .setMessage("$n frame${if (n == 1) "" else "s"}, ${human(sizeOnDisk(dir))}.\n\n" +
-                "Moved to deleted-sequences/, not erased — recover it with a file " +
-                "manager or when you next pull the phone.")
-            .setPositiveButton("Delete") { _, _ -> doDeleteSequence(dir) }
-            .setNegativeButton("Cancel", null)
+            .setTitle(getString(R.string.films_delete_title,
+                Films.displayName(dir.name, getString(R.string.films_untitled))))
+            .setMessage(resources.getQuantityString(R.plurals.films_delete_body, n, n, human(sizeOnDisk(dir)),
+                RecentlyDeleted.DAYS))
+            .setPositiveButton(R.string.films_delete) { _, _ -> doDeleteSequence(dir) }
+            .setNegativeButton(R.string.cancel, null)
             .let { show(it) }
     }
 
@@ -10575,10 +10587,6 @@ class CaptureActivity : Activity() {
         if (blockedByWork("delete it")) return
         val n = frameCountIn(dir)
         val wasCurrent = dir == projectDir
-        // A rename, not a copy-then-delete: it is atomic and instant, so there is no
-        // window in which the sequence exists in two places or in neither, and no way
-        // for a full card to leave it half moved.
-        val target = Projects.freeDir(deletedRoot(), dir.name)
         if (wasCurrent) {
             // Nothing may be pointing into it when it moves. Review holds file handles
             // and an index; the interval would shoot into a directory that has gone.
@@ -10587,7 +10595,10 @@ class CaptureActivity : Activity() {
             intervalMs = 0
         }
         mutationGeneration++
-        if (!dir.renameTo(target)) {
+        // A rename, not a copy-then-delete: it is atomic and instant, so there is no
+        // window in which the film exists in two places or in neither, and no way for a
+        // full card to leave it half moved. It waits in Recently deleted (RecentlyDeleted).
+        if (RecentlyDeleted.put(dir, deletedRoot(), System.currentTimeMillis()) == null) {
             say("⚠ could not delete ${dir.name} — nothing was moved", warn = true)
             return
         }
@@ -10596,7 +10607,8 @@ class CaptureActivity : Activity() {
             val next = allProjects().firstOrNull()
             if (next != null) switchTo(next) else startNewSequence()
         }
-        say("Deleted ${dir.name} — $n frame${if (n == 1) "" else "s"} moved to deleted-sequences/")
+        say(resources.getQuantityString(R.plurals.films_deleted, n,
+            Films.displayName(dir.name, getString(R.string.films_untitled)), n, RecentlyDeleted.DAYS))
         filmsPage?.reload()
     }
 
@@ -12347,6 +12359,11 @@ class CaptureActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        // Closed for good -- Back out of the app, not a turn of the phone -- so the
+        // clipboard can no longer be pasted from: emptied (ClipboardLife).
+        if (isFinishing && !isChangingConfigurations) {
+            getExternalFilesDir(null)?.let { base -> Thread { ClipboardLife.clear(base) }.start() }
+        }
         // Queued frames still finish: shutdown lets them run and only refuses new ones.
         uprightWorker.shutdown()
         runCatching { shutterSound.release() }
