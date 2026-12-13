@@ -2592,6 +2592,7 @@ class CaptureActivity : Activity() {
 
         // ---- the controls hidden and shown (the new look's camera screen) ----
         var pictureShown = 0 to 0
+        var pictureHidden = -1 to -1
         steps.add("hide the controls" to {
             pictureShown = preview.width to preview.height
             warningUntil = 0L; noticeUntil = 0L
@@ -2602,6 +2603,7 @@ class CaptureActivity : Activity() {
         steps.add("check hidden leaves only the picture, the shutter, Controls and the count" to {
             // Nothing owed the screen from a message some other part said in the meantime.
             noticeUntil = 0L; paintNotice()
+            pictureHidden = preview.width to preview.height
             // The status line may stand for a standing warning; the battery line for a
             // battery or card running out. Nothing else.
             val allowed = setOf("shutter", "Controls", "count") +
@@ -2640,8 +2642,9 @@ class CaptureActivity : Activity() {
             check("controls: shown, the one button says Hide",
                 bar.toggle.text.toString() == getString(R.string.bar_hide), "${bar.toggle.text}")
             check("controls: shown is remembered for the next start", storedControlsShown())
-            check("controls: the picture keeps its place either way",
-                preview.width to preview.height == pictureShown, "$pictureShown vs ${preview.width to preview.height}")
+            check("controls: the picture keeps its size either way",
+                pictureHidden == pictureShown && preview.width to preview.height == pictureShown,
+                "shown $pictureShown, hidden $pictureHidden, shown again ${preview.width to preview.height}")
             val band = onTheHoleBand(cameraControls())
             check("cutout: shown, no control is in the camera hole's band", band.isEmpty(), "$band in $cutoutPx")
         })
