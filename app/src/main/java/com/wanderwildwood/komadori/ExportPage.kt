@@ -32,6 +32,8 @@ class ExportFilm(
     val greenScreen: Boolean,
     /** The sound track's file name, or null when the film has none. */
     val sound: String?,
+    /** The delivery aspect (width over height), or zero or less for none: the film is kept whole. */
+    val ratio: Float = 0f,
 )
 
 /** What the Export page needs from the capture screen. Every action is today's own code. */
@@ -41,8 +43,10 @@ interface ExportHost {
     fun film(): ExportFilm?
     /** A frame's pixel size from its header. Called off the main thread. */
     fun frameSize(frame: File): Export.Size?
+    /** The choices made for this film: movie or GIF, and the fades. Setting them keeps them with the film. */
+    var options: ExportOptions
     /**
-     * Ask where the video should go and make it there: the picker, the progress
+     * Ask where the movie or GIF (whichever [options] says) should go and make it there: the picker, the progress
      * dialog with Cancel, the copy into the chosen document. A film that was saved
      * comes back through [ExportPage.saved]; anything else through [ExportPage.note].
      */
@@ -93,7 +97,33 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
     val write: TextView = button(R.string.export_recipe_write, primary = false) { writeRecipe() }
     private val share = button(R.string.export_recipe_share, primary = false) { shareRecipe() }
     private val copy = button(R.string.export_recipe_copy, primary = false) { copyCommand() }
-    private val make = button(R.string.export_make, primary = true) { host.makeVideo() }
+    private val make = button(R.string.export_save_movie, primary = true) { host.makeVideo() }
+    private val makeAbout = line(13f, grey)
+    private val fadedView = line(13f, grey)
+    private var options = host.options
+    private var common: Export.Size? = null
+    private val refreshers = mutableListOf<() -> Unit>()
+    /** What the last saved file was, for the Share button's words. */
+    private var savedMake = Make.MOVIE
+    private val shareSaved = button(R.string.export_share_video, primary = false) { shareVideo() }
+
+    /** The page's choices, for the harness. */
+    val currentOptions: ExportOptions get() = options
+
+    /** What the page says about the choice under Make, for the harness. */
+    val makeAboutText: String get() = makeAbout.text.toString()
+
+    /** The line that says how long the film runs with its fades, for the harness. */
+    val fadedText: String get() = if (fadedView.visibility == View.VISIBLE) fadedView.text.toString() else ""
+
+    /** The main button's label, for the harness. */
+    val saveLabel: String get() = make.text.toString()
+
+    /** Picks a choice as a tap would, for the harness. */
+    fun choose(m: Make) = change { it.copy(make = m) }
+    fun chooseFadeIn(f: FadeTo) = change { it.copy(fadeIn = f) }
+    fun chooseFadeOut(f: FadeTo) = change { it.copy(fadeOut = f) }
+    fun chooseLength(l: FadeLength) = change { it.copy(length = l) }
 
     private var film: ExportFilm? = null
     private var savedUri: Uri? = null
@@ -134,6 +164,83 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
         }
         setTextColor(if (primary) Color.BLACK else amber)
         setOnClickListener { onClick() }
+    }
+
+    /** A small amber heading over a group of choices. */
+    private fun heading(label: Int, top: Int) = TextView(act).apply {
+        text = act.getString(label)
+        textSize = 13f
+        setTextColor(amber)
+        setPadding(dp(16), dp(top), dp(16), dp(0))
+    }
+
+    /**
+     * A row of choices side by side, one lit. [selected] says which is lit now; a tap
+     * calls [onPick] with its place and the row is redrawn along with the rest of the page.
+     */
+    private fun choice(labels: List<Int>, selected: () -> Int, onPick: (Int) -> Unit): LinearLayout {
+        val row = LinearLayout(act)
+        row.orientation = LinearLayout.HORIZONTAL
+        val cells = labels.mapIndexed { i, l ->
+            TextView(act).apply {
+                text = act.getString(l)
+                textSize = 15f
+                gravity = Gravity.CENTER
+                minHeight = dp(48)
+                setPadding(dp(6), dp(6), dp(6), dp(6))
+                setOnClickListener { onPick(i) }
+            }
+        }
+        for ((i, c) in cells.withIndex())
+            row.addView(c, LinearLayout.LayoutParams(0, -2, 1f).apply { if (i > 0) leftMargin = dp(6) })
+        refreshers += {
+            for ((i, c) in cells.withIndex()) {
+                val on = i == selected()
+                c.background = GradientDrawable().apply {
+                    cornerRadius = dp(8).toFloat()
+                    if (on) setColor(amber) else setStroke(dp(2), amber)
+                }
+                c.setTextColor(if (on) Color.BLACK else amber)
+                c.isSelected = on
+            }
+        }
+        return row
+    }
+
+    /** Applies a change to the choices, keeps it with the film, and redraws what depends on it. */
+    private fun change(f: (ExportOptions) -> ExportOptions) {
+        val next = f(options)
+        if (next == options) return
+        options = next
+        host.options = next
+        // Fades are written into the recipe, so a recipe written before this one is stale.
+        if (recipeReady) { setReady(false); filesView.text = act.getString(R.string.export_recipe_not_yet) }
+        refreshOptions()
+    }
+
+    /** Redraws everything that follows from the choices: the lit cells, the sentences, the button. */
+    private fun refreshOptions() {
+        for (r in refreshers) r()
+        val f = film
+        val gif = options.make == Make.GIF
+        make.text = act.getString(if (gif) R.string.export_save_gif else R.string.export_save_movie)
+        makeAbout.text = if (!gif) act.getString(R.string.export_make_about) else {
+            val base = act.getString(R.string.export_gif_about, Gif.WIDTH)
+            val c = common
+            if (f == null || c == null) base else {
+                val size = Gif.size(Mp4Plan.deliverySize(Mp4Plan.Dims(c.w, c.h), f.ratio))
+                val bytes = Gif.estimateBytes(size, Gif.pictures(f.frames.size, options, f.fps))
+                val about = ExportFacts.bytes(bytes)
+                base + " " + act.getString(
+                    if (bytes <= SMALL_ENOUGH) R.string.export_gif_small else R.string.export_gif_big, about)
+            }
+        }
+        if (f != null && options.hasFades) {
+            val us = Fades.durationUs(f.holds, options, f.fps)
+            fadedView.text = act.getString(R.string.export_with_fades,
+                String.format(java.util.Locale.US, "%.2f", us / 1e6))
+            fadedView.visibility = View.VISIBLE
+        } else fadedView.visibility = View.GONE
     }
 
     private fun wide() = LinearLayout.LayoutParams(-1, -2).apply {
@@ -179,16 +286,32 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
         for (v in listOf(countView, sizeView, soundView, adjustView, greenView))
             column.addView(v, LinearLayout.LayoutParams(-1, -2))
 
-        column.addView(make, wide().apply { topMargin = dp(14) })
-        column.addView(line(13f, grey).apply { text = act.getString(R.string.export_make_about) },
-            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+        column.addView(heading(R.string.export_make_head, 18))
+        column.addView(choice(listOf(R.string.export_make_movie, R.string.export_make_gif),
+            { options.make.ordinal }) { change { o -> o.copy(make = Make.values()[it]) } }, wide().apply { topMargin = dp(4) })
+        column.addView(makeAbout, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+
+        val fadeColors = listOf(R.string.export_fade_none, R.string.export_fade_black, R.string.export_fade_white)
+        column.addView(heading(R.string.export_fade_in, 16))
+        column.addView(choice(fadeColors, { options.fadeIn.ordinal }) {
+            change { o -> o.copy(fadeIn = FadeTo.values()[it]) } }, wide().apply { topMargin = dp(4) })
+        column.addView(heading(R.string.export_fade_out, 12))
+        column.addView(choice(fadeColors, { options.fadeOut.ordinal }) {
+            change { o -> o.copy(fadeOut = FadeTo.values()[it]) } }, wide().apply { topMargin = dp(4) })
+        column.addView(heading(R.string.export_fade_length, 12))
+        column.addView(choice(listOf(R.string.export_len_half, R.string.export_len_one, R.string.export_len_two),
+            { options.length.ordinal }) { change { o -> o.copy(length = FadeLength.values()[it]) } },
+            wide().apply { topMargin = dp(4) })
+        column.addView(fadedView, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(6) })
+
+        column.addView(make, wide().apply { topMargin = dp(16) })
 
         // What a finished video leaves on the page: where it went, and Share.
         result.orientation = LinearLayout.VERTICAL
         result.visibility = View.GONE
         result.addView(savedView, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         result.addView(savedDetail, LinearLayout.LayoutParams(-1, -2))
-        result.addView(button(R.string.export_share_video, primary = false) { shareVideo() }, wide())
+        result.addView(shareSaved, wide())
         column.addView(result, LinearLayout.LayoutParams(-1, -2))
 
         column.addView(TextView(act).apply {
@@ -234,6 +357,7 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
                 android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
         }
         describe()
+        refreshOptions()
     }
 
     /** Closes the page. True if it was open (so a back press has been used up). */
@@ -327,6 +451,8 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
             common != null -> sizeView.text = act.getString(R.string.export_size, common.toString())
             else -> sizeView.text = act.getString(R.string.mp4_no_size)
         }
+        this.common = common
+        refreshOptions()
     }
 
     // ------------------------------------------------------------ the video
@@ -335,6 +461,9 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
     fun saved(target: Uri, r: Mp4Encoder.Result.Done) {
         if (closed) return
         savedUri = target
+        savedMake = options.make
+        shareSaved.text = act.getString(
+            if (savedMake == Make.GIF) R.string.export_share_gif else R.string.export_share_video)
         val name = runCatching {
             act.contentResolver.query(target, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
@@ -358,7 +487,8 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
 
     private fun shareVideo() {
         val uri = savedUri ?: return
-        runCatching { act.startActivity(Pickers.share(uri, act.getString(R.string.share_film))) }
+        val type = if (savedMake == Make.GIF) Pickers.GIF else Pickers.MP4
+        runCatching { act.startActivity(Pickers.share(uri, act.getString(R.string.share_film), type)) }
             .onFailure { note(act.getString(R.string.share_none), true) }
     }
 
@@ -418,5 +548,8 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
 
         /** After the package name: the FileProvider in the manifest, which serves the films folder only. */
         const val AUTHORITY_SUFFIX = ".export"
+
+        /** A GIF this size or smaller is called small enough to send in a message. */
+        const val SMALL_ENOUGH = 6L * 1024 * 1024
     }
 }

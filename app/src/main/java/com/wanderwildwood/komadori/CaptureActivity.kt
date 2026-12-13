@@ -161,6 +161,9 @@ class CaptureActivity : Activity() {
     private var keySmoothness = ChromaKey.DEFAULT_SMOOTHNESS
     private var keySpill = ChromaKey.DEFAULT_SPILL
 
+    /** The Export page's choices for this film: movie or GIF, and the fades. Kept in timing.txt. */
+    private var exportOptions = ExportOptions()
+
     /** Brightness of the previous frame, so drift is reported as it happens. */
     private var lastLuma: Double? = null
 
@@ -5326,6 +5329,7 @@ class CaptureActivity : Activity() {
             keySimilarity = ChromaKey.DEFAULT_SIMILARITY
             keySmoothness = ChromaKey.DEFAULT_SMOOTHNESS
             keySpill = ChromaKey.DEFAULT_SPILL
+            exportOptions = ExportOptions()
             aspectIndex = 0
             for (line in f.readLines()) {
                 val t = line.trim()
@@ -5344,6 +5348,9 @@ class CaptureActivity : Activity() {
                     t.startsWith("keysim=") -> keySimilarity = t.removePrefix("keysim=").toFloatOrNull() ?: keySimilarity
                     t.startsWith("keysmooth=") -> keySmoothness = t.removePrefix("keysmooth=").toFloatOrNull() ?: keySmoothness
                     t.startsWith("keyspill=") -> keySpill = t.removePrefix("keyspill=").toFloatOrNull() ?: keySpill
+                    t.startsWith("make=") || t.startsWith("fadein=") ||
+                        t.startsWith("fadeout=") || t.startsWith("fadelen=") ->
+                        exportOptions = exportOptions.withLine(t)
                     t.startsWith("aspect=") -> {
                         // Only the value: loadTimings runs before the views exist, so
                         // touching `guides` here crashes on launch. The mask is applied
@@ -5499,6 +5506,7 @@ class CaptureActivity : Activity() {
             "key=${if (chromaKey) 1 else 0}\n" +
             "aspect=${ASPECTS.getOrElse(aspectIndex) { ASPECTS[0] }.first}\n" +
             "keysim=$keySimilarity\nkeysmooth=$keySmoothness\nkeyspill=$keySpill\n" +
+            exportOptions.encode() +
             lockLine +
             // Before the holds: the file ends with them, and the harness and older
             // builds both read the trailing integers as the film's timing.
@@ -6722,6 +6730,8 @@ class CaptureActivity : Activity() {
         // Per-frame adjustments, as eq filters switched on for their own beats. Empty
         // when nothing is adjusted, which leaves the command exactly as before.
         val eqs = ColorAdjust.eqTimeline(holds, fs.indices.map { metaAt(it).adjust })
+        // Fades last, after the crop and the adjustments, which count the film's own beats.
+        val fadeFilters = Fades.ffmpegFilters(holds, exportOptions, baseFps)
         // Guarded. This app shows frames-remaining precisely because a card fills
         // mid-shoot, and then the export -- the one step that turns the work into a
         // film -- threw and killed the process.
@@ -6741,7 +6751,8 @@ class CaptureActivity : Activity() {
         // The sound track, cut at the film's end. From the pre-pass's subdirectory
         // when there is one, since the command then runs from there.
         val (soundIn, soundOut) = Soundtrack.find(dir)?.let {
-            Soundtrack.commandArgs(it.name, Mp4Plan.durationUs(holds, baseFps), preamble.isNotEmpty())
+            Soundtrack.commandArgs(it.name, Fades.durationUs(holds, exportOptions, baseFps),
+                preamble.isNotEmpty(), Fades.ffmpegAudioDelay(exportOptions, baseFps))
         } ?: ("" to "")
         // Same guard as export.txt: this is written on the same full card.
         runCatching {
@@ -6759,7 +6770,7 @@ class CaptureActivity : Activity() {
                     keySimilarity.coerceIn(0.01f, 1f))}:" +
                 "${String.format(java.util.Locale.US, "%.3f", keySmoothness)}," +
                 "despill=type=green:mix=${String.format(java.util.Locale.US, "%.2f", keySpill)}:expand=0" +
-                eqs.joinToString("") { ",$it" } + "\" " +
+                eqs.joinToString("") { ",$it" } + fadeFilters.joinToString("") { ",$it" } + "\" " +
                 soundOut + "-c:v qtrle -movflags +faststart \"${dir.name}-keyed.mov\"\n" +
                 "\n# Over a background instead, keeping it all in one pass:\n" +
                 "# ffmpeg -i BACKGROUND -f concat -safe 0 -i export.txt -r $baseFps \\\n" +
@@ -6773,7 +6784,7 @@ class CaptureActivity : Activity() {
                 // what was composed against, so they are what should be exported; on
                 // frames written since, the tag is 0 and this changes nothing.
                 "ffmpeg -noautorotate -f concat -safe 0 -i export.txt " + soundIn + "-r $baseFps " +
-                (listOfNotNull(cropFilter).plus(eqs).takeIf { it.isNotEmpty() }
+                (listOfNotNull(cropFilter).plus(eqs).plus(fadeFilters).takeIf { it.isNotEmpty() }
                     ?.let { "-vf \"${it.joinToString(",")}\" " } ?: "") +
                 soundOut + "-pix_fmt yuv420p -c:v libx264 -crf 18 -movflags +faststart " +
                 "\"${dir.name}.mp4\"\n")
@@ -6804,8 +6815,10 @@ class CaptureActivity : Activity() {
                 "lens. export-command.txt starts with a crop to ${common} that must " +
                 "be run first, or the film comes out squashed", warn = true)
         } else {
+            val faded = Fades.totalBeats(holds, exportOptions, baseFps)
             say("Wrote export.txt — ${fs.size} frames, $total at ${baseFps}fps, " +
-                "${"%.2f".format(total.toDouble() / baseFps)}s")
+                "${"%.2f".format(total.toDouble() / baseFps)}s" +
+                (if (exportOptions.hasFades) ", ${"%.2f".format(faded.toDouble() / baseFps)}s with fades" else ""))
         }
     }
 
@@ -6827,14 +6840,17 @@ class CaptureActivity : Activity() {
         }
     }
 
-    /** Ask where the film should go; the export itself starts when the picker answers. */
+    /** Ask where the film should go, as a movie or a GIF; the export itself starts when the picker answers. */
     private fun startMp4Export() {
         playing = false
         if (blockedByWork("export it")) return
         val dir = projectDir
         if (dir == null || frames().isEmpty()) { say(getString(R.string.mp4_no_frames)); return }
-        runCatching { startActivityForResult(Pickers.createMp4("${dir.name}.mp4"), Pickers.REQ_EXPORT_MP4) }
-            .onFailure { say(getString(R.string.no_picker)) }
+        val gif = exportOptions.make == Make.GIF
+        runCatching {
+            if (gif) startActivityForResult(Pickers.createGif("${dir.name}.gif"), Pickers.REQ_EXPORT_GIF)
+            else startActivityForResult(Pickers.createMp4("${dir.name}.mp4"), Pickers.REQ_EXPORT_MP4)
+        }.onFailure { say(getString(R.string.no_picker)) }
     }
 
     /** The answers from the pickers the newer features open. True when handled. */
@@ -6842,7 +6858,11 @@ class CaptureActivity : Activity() {
         when (requestCode) {
             Pickers.REQ_EXPORT_MP4 -> {
                 val uri = data?.data
-                if (resultCode == RESULT_OK && uri != null) runMp4Export(uri)
+                if (resultCode == RESULT_OK && uri != null) runMp4Export(uri, Make.MOVIE)
+            }
+            Pickers.REQ_EXPORT_GIF -> {
+                val uri = data?.data
+                if (resultCode == RESULT_OK && uri != null) runMp4Export(uri, Make.GIF)
             }
             Pickers.REQ_SOUND -> {
                 val uri = data?.data
@@ -6859,7 +6879,7 @@ class CaptureActivity : Activity() {
      * The frames, holds and rate are copied now, and `busy` holds every edit off
      * until the export finishes, so the film cannot renumber under the worker.
      */
-    private fun runMp4Export(target: android.net.Uri) {
+    private fun runMp4Export(target: android.net.Uri, make: Make) {
         if (blockedByWork("export it")) return
         val fs = frames()
         if (fs.isEmpty()) { say(getString(R.string.mp4_no_frames)); return }
@@ -6874,11 +6894,15 @@ class CaptureActivity : Activity() {
         val adjusts = fs.indices.map { metaAt(it).adjust }
         val sound = projectDir?.let { Soundtrack.find(it) }
         val fps = baseFps
-        mp4Flow.start({ out ->
-            Mp4Encoder.Job(fs, holdList, fps, size, out,
-                filterFor = { i -> ColorAdjust.colorFilter(adjusts.getOrElse(i) { Adjust.NONE }) },
-                sound = sound)
-        }, target)
+        val options = exportOptions
+        val filter = { i: Int -> ColorAdjust.colorFilter(adjusts.getOrElse(i) { Adjust.NONE }) }
+        if (make == Make.GIF) {
+            mp4Flow.start({ out -> GifEncoder(GifEncoder.Job(fs, holdList, fps, size, out, filter, options)) },
+                "gif", target)
+        } else {
+            mp4Flow.start({ out -> Mp4Encoder(Mp4Encoder.Job(fs, holdList, fps, size, out, filter, sound, options)) },
+                "mp4", target)
+        }
     }
 
     // ------------------------------------------------------- sound track
@@ -9666,8 +9690,11 @@ class CaptureActivity : Activity() {
                 if (fs.isEmpty()) return null
                 return ExportFilm(dir, fs, fs.indices.map { holdAt(it) }, baseFps,
                     fs.indices.count { metaAt(it).adjust != Adjust.NONE }, chromaKey,
-                    Soundtrack.find(dir)?.name)
+                    Soundtrack.find(dir)?.name, ASPECTS.getOrElse(aspectIndex) { ASPECTS[0] }.second)
             }
+            override var options: ExportOptions
+                get() = exportOptions
+                set(v) { exportOptions = v; saveTimings() }
             override fun frameSize(frame: File) = this@CaptureActivity.frameSize(frame)
             override fun makeVideo() = startMp4Export()
             override fun writeRecipe(): Boolean { writeExportList(); return exportWritten }

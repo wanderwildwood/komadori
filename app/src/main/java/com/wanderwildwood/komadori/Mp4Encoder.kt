@@ -53,7 +53,7 @@ import java.nio.FloatBuffer
  * texture, which is then drawn once per beat of its hold. Memory stays flat: one
  * decoded photograph and one film-sized bitmap, whatever the length of the film.
  */
-class Mp4Encoder(private val job: Job) {
+class Mp4Encoder(private val job: Job) : FilmEncoder {
 
     /** Everything one export needs, snapshotted before the worker starts. */
     class Job(
@@ -68,6 +68,8 @@ class Mp4Encoder(private val job: Job) {
         val filterFor: (Int) -> ColorFilter? = { null },
         /** An AAC track to carry across unchanged, or null for a silent film. */
         val sound: File? = null,
+        /** Fades: extra pictures before and after the film, and the sound waits for the first. */
+        val options: ExportOptions = ExportOptions(),
     )
 
     sealed class Result {
@@ -76,15 +78,15 @@ class Mp4Encoder(private val job: Job) {
         data class Failed(val why: String) : Result()
     }
 
-    @Volatile var cancelled = false
+    @Volatile override var cancelled = false
 
     /** How many source frames the progress counts through. */
-    val frameCount: Int get() = job.frames.size
+    override val frameCount: Int get() = job.frames.size
 
     /** Called after each source frame, from the worker thread. */
-    var onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
+    override var onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
 
-    fun run(): Result {
+    override fun run(): Result {
         val (codecName, size) = chooseEncoder(job.size, job.fps)
             ?: return Result.Failed("no H.264 encoder on this phone takes ${job.size} or any smaller size of that shape")
         job.target.delete()
@@ -110,8 +112,12 @@ class Mp4Encoder(private val job: Job) {
             val mux = MediaMuxer(job.target.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
             muxer = mux
 
-            val durationUs = Mp4Plan.durationUs(job.holds, job.fps)
-            val drain = Drain(codec, mux, audio, durationUs)
+            val opts = job.options
+            val fadeIn = Fades.weights(Fades.framesIn(opts, job.fps), rising = true)
+            val fadeOut = Fades.weights(Fades.framesOut(opts, job.fps), rising = false)
+            val durationUs = Fades.durationUs(job.holds, opts, job.fps)
+            // The sound waits out the fade in, so it starts with the first real picture.
+            val drain = Drain(codec, mux, audio, durationUs, Fades.audioOffsetUs(opts, job.fps))
 
             val frameBmp = Bitmap.createBitmap(size.w, size.h, Bitmap.Config.ARGB_8888)
             val canvas = Canvas(frameBmp)
@@ -135,9 +141,22 @@ class Mp4Encoder(private val job: Job) {
                     Rect(0, 0, size.w, size.h), paint)
                 src.recycle()
                 egl.upload(frameBmp)
+                if (i == 0) for (w in fadeIn) {
+                    if (cancelled) return Result.Cancelled
+                    egl.draw(Mp4Plan.ptsUs(beat, job.fps) * 1000L, w, opts.fadeIn.rgb)
+                    beat++
+                    drain.pump(false)
+                }
                 repeat(job.holds.getOrElse(i) { 1 }.coerceAtLeast(1)) {
                     if (cancelled) return Result.Cancelled
                     egl.draw(Mp4Plan.ptsUs(beat, job.fps) * 1000L)
+                    beat++
+                    drain.pump(false)
+                }
+                // The last picture is still the texture: sink it into the colour.
+                if (i == job.frames.lastIndex) for (w in fadeOut) {
+                    if (cancelled) return Result.Cancelled
+                    egl.draw(Mp4Plan.ptsUs(beat, job.fps) * 1000L, w, opts.fadeOut.rgb)
                     beat++
                     drain.pump(false)
                 }
@@ -173,6 +192,8 @@ class Mp4Encoder(private val job: Job) {
         val muxer: MediaMuxer,
         val audio: AudioPassthrough?,
         val durationUs: Long,
+        /** How far the sound is moved later than it sits in its own file. */
+        val audioOffsetUs: Long = 0L,
     ) {
         var started = false
         private var videoTrack = -1
@@ -205,7 +226,7 @@ class Mp4Encoder(private val job: Job) {
                             muxer.writeSampleData(videoTrack, buf, info)
                             // Interleaved as the picture goes, so a player does not
                             // have to seek to the far end of the file for the sound.
-                            audio?.writeUpTo(muxer, info.presentationTimeUs, durationUs)
+                            audio?.writeUpTo(muxer, info.presentationTimeUs, durationUs, audioOffsetUs)
                         }
                         codec.releaseOutputBuffer(idx, false)
                         if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) return
@@ -215,7 +236,7 @@ class Mp4Encoder(private val job: Job) {
         }
 
         fun finishAudio() {
-            if (started) audio?.writeUpTo(muxer, durationUs, durationUs)
+            if (started) audio?.writeUpTo(muxer, durationUs, durationUs, audioOffsetUs)
         }
     }
 
@@ -274,7 +295,8 @@ class Mp4Encoder(private val job: Job) {
             uploaded = true
         }
 
-        fun draw(ptsNs: Long) {
+        /** One full-frame picture at [weight] of its strength over the colour [rgb]. */
+        fun draw(ptsNs: Long, weight: Float = 1f, rgb: Int = 0) {
             GLES20.glClearColor(0f, 0f, 0f, 1f)
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             GLES20.glUseProgram(program)
@@ -287,6 +309,9 @@ class Mp4Encoder(private val job: Job) {
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES20.GL_TEXTURE_2D, texture)
             GLES20.glUniform1i(GLES20.glGetUniformLocation(program, "uTex"), 0)
+            GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uMix"), weight)
+            GLES20.glUniform3f(GLES20.glGetUniformLocation(program, "uCol"),
+                (rgb shr 16 and 0xFF) / 255f, (rgb shr 8 and 0xFF) / 255f, (rgb and 0xFF) / 255f)
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
             EGLExt.eglPresentationTimeANDROID(display, eglSurface, ptsNs)
             check(EGL14.eglSwapBuffers(display, eglSurface)) { "eglSwapBuffers failed" }
@@ -330,7 +355,8 @@ class Mp4Encoder(private val job: Job) {
             "void main() { gl_Position = aPos; vTex = aTex; }\n"
         private const val FRAGMENT =
             "precision mediump float; varying vec2 vTex; uniform sampler2D uTex;\n" +
-            "void main() { gl_FragColor = texture2D(uTex, vTex); }\n"
+            "uniform float uMix; uniform vec3 uCol;\n" +
+            "void main() { gl_FragColor = vec4(mix(uCol, texture2D(uTex, vTex).rgb, uMix), 1.0); }\n"
 
         private fun floats(vararg v: Float): FloatBuffer =
             ByteBuffer.allocateDirect(v.size * 4).order(ByteOrder.nativeOrder())

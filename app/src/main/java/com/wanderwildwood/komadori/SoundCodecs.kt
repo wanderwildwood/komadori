@@ -237,17 +237,21 @@ class AudioPassthrough private constructor(private val ex: MediaExtractor, priva
         track = muxer.addTrack(format)
     }
 
-    /** Every sample that starts before [uptoUs], and before the film ends at [endUs]. */
-    fun writeUpTo(muxer: MediaMuxer, uptoUs: Long, endUs: Long) {
+    /**
+     * Every sample that, moved [offsetUs] later, starts by [uptoUs] and before the film
+     * ends at [endUs] (both on the film's clock).
+     */
+    fun writeUpTo(muxer: MediaMuxer, uptoUs: Long, endUs: Long, offsetUs: Long = 0L) {
         if (track < 0) return
         while (!done) {
+            // The film's clock: the sample's own time, moved later by [offsetUs].
             val t = ex.sampleTime
-            if (t < 0 || t >= endUs) { done = true; return }
-            if (t > uptoUs) return
+            if (t < 0 || t + offsetUs >= endUs) { done = true; return }
+            if (t + offsetUs > uptoUs) return
             buf.clear()
             val n = ex.readSampleData(buf, 0)
             if (n < 0) { done = true; return }
-            info.set(0, n, t, if (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0)
+            info.set(0, n, t + offsetUs, if (ex.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0)
                 MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
             muxer.writeSampleData(track, buf, info)
             ex.advance()

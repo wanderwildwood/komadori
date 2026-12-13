@@ -10,7 +10,7 @@ import android.widget.TextView
 import java.io.File
 
 /**
- * Running an MP4 export: a worker thread, a progress dialog with Cancel, the copy into
+ * Running an MP4 or GIF export: a worker thread, a progress dialog with Cancel, the copy into
  * the document the animator chose, and the offer to share it.
  *
  * Plain views and an AlertDialog, the way the rest of the app is built, so a later
@@ -35,9 +35,13 @@ class Mp4ExportFlow(
      */
     var onSaved: ((Uri, Mp4Encoder.Result.Done) -> Boolean)? = null
 
-    fun start(job: (File) -> Mp4Encoder.Job, target: Uri) {
-        val scratch = File(activity.externalCacheDir ?: activity.cacheDir, "export.mp4")
-        val encoder = Mp4Encoder(job(scratch))
+    /**
+     * @param make the encoder for a scratch file to write into
+     * @param extension the scratch file's extension, "mp4" or "gif"
+     */
+    fun start(make: (File) -> FilmEncoder, extension: String, target: Uri) {
+        val scratch = File(activity.externalCacheDir ?: activity.cacheDir, "export.$extension")
+        val encoder = make(scratch)
         val total = encoder.frameCount
 
         val text = TextView(activity).apply {
@@ -89,7 +93,8 @@ class Mp4ExportFlow(
                 setBusy(false)
                 runCatching { dialog.dismiss() }
                 when (r) {
-                    is Mp4Encoder.Result.Done -> if (onSaved?.invoke(target, r) != true) offerShare(target, r)
+                    is Mp4Encoder.Result.Done ->
+                        if (onSaved?.invoke(target, r) != true) offerShare(target, r, extension)
                     is Mp4Encoder.Result.Cancelled ->
                         say(activity.getString(R.string.mp4_cancelled), false)
                     is Mp4Encoder.Result.Failed ->
@@ -99,7 +104,7 @@ class Mp4ExportFlow(
         }.start()
     }
 
-    private fun offerShare(target: Uri, r: Mp4Encoder.Result.Done) {
+    private fun offerShare(target: Uri, r: Mp4Encoder.Result.Done, extension: String) {
         show(AlertDialog.Builder(activity)
             .setTitle(R.string.mp4_saved_title)
             .setMessage(activity.getString(
@@ -109,7 +114,8 @@ class Mp4ExportFlow(
             .setPositiveButton(R.string.share) { _, _ ->
                 runCatching {
                     activity.startActivity(
-                        Pickers.share(target, activity.getString(R.string.share_film)))
+                        Pickers.share(target, activity.getString(R.string.share_film),
+                            if (extension == "gif") Pickers.GIF else Pickers.MP4))
                 }.onFailure { say(activity.getString(R.string.share_none), true) }
             }
             .setNegativeButton(R.string.close, null))
