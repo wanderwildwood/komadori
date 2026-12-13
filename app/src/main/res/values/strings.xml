@@ -395,6 +395,7 @@
     <string name="review_summary_desc">Film: %1$s. Opens the Film page.</string>
     <string name="film_name_link">%1$s ›</string>
     <string name="review_timing">Timing ›</string>
+    <string name="review_timing_close">Close Timing</string>
     <string name="review_prev">Prev</string>
     <string name="review_play">Play</string>
     <string name="review_pause">Pause</string>

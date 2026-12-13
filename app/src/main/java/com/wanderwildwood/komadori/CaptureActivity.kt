@@ -2634,7 +2634,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 262
+        val EXPECTED_CHECKS = 265
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -3139,7 +3139,23 @@ class CaptureActivity : Activity() {
             check("timing: the link on the label line opens Timing",
                 inBarPanelOpen() && panelTitle?.text?.startsWith("Timing") == true,
                 "${panelTitle?.text}")
-            closeInBar()
+            // The link is its own way back, so the panel carries no Close of its own
+            // and the link's chevron says which way it is.
+            val timingTexts = texts(reviewPanel)
+            check("timing: open, the link's chevron says so and the panel has no Close button",
+                reviewUi.timingOpen && reviewUi.timing.isShown && "Close" !in timingTexts,
+                "open=${reviewUi.timingOpen} shown=${reviewUi.timing.isShown} $timingTexts")
+            reviewUi.timing.performClick()
+            check("timing: a second tap on Timing puts it away and brings the buttons back",
+                !inBarPanelOpen() && !reviewUi.timingOpen && reviewControlsHost.visibility == View.VISIBLE,
+                "panel=${inBarPanelOpen()} open=${reviewUi.timingOpen}")
+            reviewUi.timing.performClick()
+            val reopened = inBarPanelOpen()
+            // Only with the panel up: with nothing to close, Back would leave the app.
+            if (reopened) onBackPressed()
+            check("timing: Back closes it too, and leaves Review open",
+                reopened && !inBarPanelOpen() && !reviewUi.timingOpen && reviewBar.visibility == View.VISIBLE,
+                "reopened=$reopened panel=${inBarPanelOpen()} review=${reviewBar.visibility}")
         })
         steps.add("delete from the row, and take it back from the bar that offers to" to {
             // Lengths, as the take-back step below uses: no two frames off this camera
@@ -4866,7 +4882,9 @@ class CaptureActivity : Activity() {
             override fun act(a: ReviewAction) = reviewAct(a).second()
             override fun label(a: ReviewAction) = reviewAct(a).first
             override fun close() = closeReview()
-            override fun timing() { haltPlayback(); openTimingPanel() }
+            // One tap opens Timing and the next puts it away again: the link stays where
+            // it is on the label line the whole time, so it is its own way back.
+            override fun timing() { haltPlayback(); if (timingPanelOpen()) closeInBar() else openTimingPanel() }
             override fun undo() { undoEdit() }
             override fun redo() { redoEdit() }
             // The bar offers to take back the delete it names. Any other edit since
@@ -8253,9 +8271,11 @@ class CaptureActivity : Activity() {
      * The picture and the whole strip stay exactly where they are, so the frame being
      * changed and its position in the film are both still visible while the change is
      * made. A title line and a Close sit with the content, because with no dialog
-     * frame there is otherwise nothing to say what this is or how to leave.
+     * frame there is otherwise nothing to say what this is or how to leave. Timing has no
+     * Close ([closeButton] false): the link that opened it is still on the label line
+     * above, and closes it; its list takes the room the button had.
      */
-    private fun openInBar(title: String, content: View) {
+    private fun openInBar(title: String, content: View, closeButton: Boolean = true) {
         // Only review shows the bar, so a panel opened outside it would be added to a
         // GONE parent and simply never appear -- a guard that fails silently, which is
         // the shape of half the defects in this file's history. Say so instead.
@@ -8305,8 +8325,10 @@ class CaptureActivity : Activity() {
             addView(scroller, FrameLayout.LayoutParams(-1, -1))
             addView(below, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         }, LinearLayout.LayoutParams(-1,
-            if (reviewSide) 0 else dp(ReviewLayout.PANEL_SCROLL_DP.toInt()), if (reviewSide) 1f else 0f))
-        reviewPanel.addView(button("Close") { closeInBar() })
+            if (reviewSide) 0
+            else dp((ReviewLayout.PANEL_SCROLL_DP + if (closeButton) 0f else ReviewLayout.PANEL_CLOSE_DP).toInt()),
+            if (reviewSide) 1f else 0f))
+        if (closeButton) reviewPanel.addView(button("Close") { closeInBar() })
         reviewPanel.visibility = View.VISIBLE
         reviewControlsHost.visibility = View.GONE
     }
@@ -8315,6 +8337,8 @@ class CaptureActivity : Activity() {
     private fun closeInBar() {
         if (!::reviewPanel.isInitialized) return
         panelTitle = null
+        timingInBar = false
+        if (::reviewUi.isInitialized) reviewUi.showTimingOpen(false)
         reviewPanel.removeAllViews()
         reviewPanel.visibility = View.GONE
         reviewControlsHost.visibility = View.VISIBLE
@@ -8323,6 +8347,11 @@ class CaptureActivity : Activity() {
     /** Whether a panel is standing in for the review buttons. */
     private fun inBarPanelOpen() =
         ::reviewPanel.isInitialized && reviewPanel.visibility == View.VISIBLE
+
+    /** Set while the panel in the bar is Timing's, so its link can close it again. */
+    private var timingInBar = false
+
+    private fun timingPanelOpen() = timingInBar && inBarPanelOpen()
 
     /**
      * Paint one thumbnail for what it currently is.
@@ -9914,7 +9943,7 @@ class CaptureActivity : Activity() {
      * rate and then a hold meant opening it twice, and judging the beat and adjusting
      * it meant opening it a third time. Timing is not set once, it is worked -- rate,
      * hold, play, hold again -- so the panel holds still, lights what is in force,
-     * and closes when the animator says so.
+     * and closes when the animator says so: a second tap on Timing, or Back.
      */
     private fun openTimingPanel() {
         playing = false
@@ -9991,7 +10020,9 @@ class CaptureActivity : Activity() {
         // In the bar rather than over the film. The panel's whole purpose is choosing
         // a hold and a rate for the frame on screen, and a dialog hid both that frame
         // and its neighbours in the strip while the choice was made.
-        openInBar(timingTitle(), body)
+        openInBar(timingTitle(), body, closeButton = false)
+        // Only once it is really up: openInBar refuses outside Review.
+        if (inBarPanelOpen()) { timingInBar = true; reviewUi.showTimingOpen(true) }
     }
 
     private fun timingTitle() =
@@ -10836,6 +10867,9 @@ class CaptureActivity : Activity() {
         if (filmsPage?.close() == true) return
         if (settingsPage?.close() == true) return
         if (toolsPage?.close() == true) return
+        // Then a panel standing in Review's bar (Timing, More, Move): Back puts the
+        // buttons back and leaves Review open.
+        if (inBarPanelOpen()) { closeInBar(); return }
         super.onBackPressed()
     }
 

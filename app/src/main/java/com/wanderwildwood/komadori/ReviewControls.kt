@@ -1,12 +1,46 @@
 package com.wanderwildwood.komadori
 
 import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.TextUtils
+import android.text.style.ReplacementSpan
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
+
+/**
+ * The chevron of a link that is open: the same "›" the closed link ends in, turned a quarter
+ * to point down. Drawn from the glyph itself, since the app's typeface has no downward one
+ * and a borrowed one would not match its weight.
+ */
+internal class TurnedChevron : ReplacementSpan() {
+    private val box = Rect()
+
+    override fun getSize(paint: Paint, text: CharSequence?, start: Int, end: Int, fm: Paint.FontMetricsInt?): Int =
+        paint.measureText(GLYPH.toString()).toInt() + 1
+
+    override fun draw(
+        canvas: Canvas, text: CharSequence?, start: Int, end: Int,
+        x: Float, top: Int, y: Int, bottom: Int, paint: Paint,
+    ) {
+        val g = GLYPH.toString()
+        paint.getTextBounds(g, 0, 1, box)
+        val save = canvas.save()
+        canvas.rotate(90f, x + box.exactCenterX(), y + box.exactCenterY())
+        canvas.drawText(g, x, y.toFloat(), paint)
+        canvas.restoreToCount(save)
+    }
+
+    companion object {
+        const val GLYPH = '\u203A'
+    }
+}
 
 /**
  * Review's own controls: the close mark and the film's length over the picture, the
@@ -109,7 +143,10 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
         visibility = View.GONE
     }
 
-    /** "Timing ›", at the end of the label line: always there, whatever the line says. */
+    /**
+     * "Timing ›", at the end of the label line: always there, whatever the line says. One
+     * tap opens the panel and the next closes it, so the chevron points down while it is open.
+     */
     val timing: TextView = TextView(ctx).apply {
         text = ctx.getString(R.string.review_timing)
         textSize = 13f
@@ -120,6 +157,22 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
         minHeight = dp(ReviewLayout.LABEL_LINE_DP)
         isClickable = true
         setOnClickListener { host.timing() }
+    }
+
+    /** Whether the link says the Timing panel is open. */
+    var timingOpen = false
+        private set
+
+    /** Point the link's chevron down while the panel is open, and along the line again when it closes. */
+    fun showTimingOpen(open: Boolean) {
+        if (open == timingOpen) return
+        timingOpen = open
+        val words = ctx.getString(R.string.review_timing)
+        val mark = words.lastIndexOf(TurnedChevron.GLYPH)
+        timing.text = if (!open || mark < 0) words else SpannableString(words).apply {
+            setSpan(TurnedChevron(), mark, mark + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        timing.contentDescription = if (open) ctx.getString(R.string.review_timing_close) else null
     }
 
     private val undoText = TextView(ctx).apply {
