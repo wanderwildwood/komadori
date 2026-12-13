@@ -63,12 +63,12 @@ internal class TimingPanel(private val ctx: Context, private val host: Host) {
     }
 
     /** Timing, lit: the button that opened the panel, and closes it. */
-    val back: TextView = ReviewButtons.make(ctx, ctx.getString(R.string.review_timing), icon = null,
+    val back: TextView = ReviewButtons.make(ctx, ctx.getString(R.string.review_timing), icon = Icons.TIMING,
         look = ReviewButtons.Look.ON, says = ctx.getString(R.string.review_timing_close)) { host.close() }
         .apply { textSize = 13f; typeface = EarthViews.face(ctx, 700) }
 
     /** Play, and Stop while the film runs: the same control as Review's, here so a rate can be judged in place. */
-    val play: TextView = ReviewButtons.make(ctx, ctx.getString(R.string.review_play), icon = null) { host.playPause() }
+    val play: TextView = ReviewButtons.make(ctx, ctx.getString(R.string.review_play), icon = Icons.PLAY) { host.playPause() }
         .apply { textSize = 13f }
 
     /** The panel's top line, which does not scroll. */
@@ -302,7 +302,8 @@ internal class TimingPanel(private val ctx: Context, private val host: Host) {
         val playing = host.playing()
         if (playing != shownPlaying) {
             shownPlaying = playing
-            play.text = ctx.getString(if (playing) R.string.review_stop else R.string.review_play)
+            ReviewButtons.icon(play, if (playing) Icons.STOP else Icons.PLAY)
+            ReviewButtons.label(play, ctx.getString(if (playing) R.string.review_stop else R.string.review_play))
             ReviewButtons.look(play, if (playing) ReviewButtons.Look.ON else ReviewButtons.Look.PLAIN)
         }
     }

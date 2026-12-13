@@ -2809,23 +2809,26 @@ class CaptureActivity : Activity() {
                 else "$failures CHECK(S) FAILED (of $made)")
         })
 
-        fun pump() {
-            if (selfTestCancelled) return
-            val next = steps.removeFirstOrNull() ?: return
-            // Wait for any background write to finish before the next step, the same
-            // way the UI refuses while busy -- except for the contention step, whose
-            // whole point is to arrive while the write is still running.
-            val racing = next.first.startsWith("start a match")
-            if (!racing && (busy || controller.isCapturing || landing.get() > 0)) {
-                ui.postDelayed({ steps.addFirst(next); pump() }, 400); return
-            }
-            android.util.Log.i(tag, "-- ${next.first}")
-            runCatching { next.second() }
-                .onFailure { failures++; android.util.Log.e(tag, "FAIL  ${next.first} threw ${it}") }
-            ui.postDelayed({ pump() }, 2500)
-        }
-        pump()
+        // Each step waits for any background write to finish first, the same way the UI
+        // refuses while busy -- except the contention step, whose whole point is to
+        // arrive while the write is still running. No wait is without end (HarnessPump).
+        HarnessPump(tag, steps, gapMs = 2500, pollMs = 400,
+            cancelled = { selfTestCancelled },
+            blockers = ::harnessBlockers,
+            races = { it.startsWith("start a match") },
+            failed = { failures++ },
+            tally = { made to failures },
+        ).start()
     }
+
+    /** What holds a harness step up now, by name: a write, a frame being taken, frames landing. */
+    private fun harnessBlockers(): List<String> = listOfNotNull(
+        // Named for what it is: an auto-shoot run holds busy from its start until its frames have joined.
+        (if (autoRun?.saving == true) "an auto-shoot run saving its frames" else "an auto-shoot run").takeIf { autoRun != null },
+        "a background write (busy)".takeIf { busy && autoRun == null },
+        "a frame being taken (isCapturing)".takeIf { controller.isCapturing },
+        landing.get().takeIf { it > 0 }?.let { "$it frame(s) landing" },
+    )
 
     /** Carried between the interrupted-renumber harness steps. */
     private var renumberHashes: List<String> = emptyList()
@@ -2911,7 +2914,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 402
+        val EXPECTED_CHECKS = 404
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -3347,14 +3350,20 @@ class CaptureActivity : Activity() {
             // of the film every time, so this read 0 however far in the animator was.
             check("play: starting resumes from where it was paused",
                 reviewIndex == wanted, "$reviewIndex, wanted $wanted")
-            check("play: the button says Pause while it runs",
-                playButton.text.toString() == "Pause", playButton.text.toString())
+            // Stop, not Pause: the camera's Play chip says Stop while it runs, and Review
+            // matches it (ReviewControls.showPlaying, and the Timing panel's Play).
+            check("play: the button says Stop while it runs",
+                playButton.text.toString() == getString(R.string.review_stop), playButton.text.toString())
             check("play: everything else in the bar fades back",
                 dimWhilePlaying.isNotEmpty() && dimWhilePlaying.all { it.alpha < 1f },
                 dimWhilePlaying.joinToString(",") { "%.2f".format(it.alpha) })
+            val iconWhile = ReviewButtons.iconOf(playButton)
             togglePlay()
+            check("play: its icon is Stop's while it runs and Play's again after",
+                iconWhile == Icons.STOP && ReviewButtons.iconOf(playButton) == Icons.PLAY,
+                "$iconWhile then ${ReviewButtons.iconOf(playButton)}")
             check("play: the button says Play again once stopped",
-                playButton.text.toString() == "Play", playButton.text.toString())
+                playButton.text.toString() == getString(R.string.review_play), playButton.text.toString())
             // ⚠ isNotEmpty like its twin above. `all` on an empty list is true, so
             // without it this passes loudest exactly when there is nothing to check --
             // and the pair would then disagree for no reason, one failing honestly and
@@ -3458,7 +3467,24 @@ class CaptureActivity : Activity() {
             // On a screen too short for them the lines scroll, and the arrangement says so.
             check("row: no button is clipped or off the screen",
                 clipped.isEmpty() || reviewUi.arrangement?.scrolls == true,
-                clipped.joinToString(",") { it.text })
+                clipped.joinToString(",") { it.text.toString().replace('\n', ' ') })
+            // Each wears the icon that goes with its word, over the word or (Timing, two
+            // lines) beside it, and the two together stay inside the button.
+            val bare = reviewUi.lines().flatten().filter { b ->
+                val d = b.compoundDrawablesRelative.firstOrNull { it != null }
+                val l = b.layout
+                val at = ReviewButtons.iconAt(b)
+                ReviewButtons.iconOf(b) == null || d == null || l == null || when (at) {
+                    ReviewLayout.IconAt.OVER ->
+                        b.paddingTop + d.bounds.height() + b.compoundDrawablePadding + l.height > b.height
+                    ReviewLayout.IconAt.BESIDE -> b.paddingStart + d.bounds.width() + b.compoundDrawablePadding +
+                        (0 until l.lineCount).maxOf { l.getLineWidth(it) } > b.width + 1
+                    ReviewLayout.IconAt.NONE -> true
+                }
+            }
+            check("icons: every Review button wears its icon, whole inside the button",
+                bare.isEmpty() && reviewUi.lines().flatten().size == 11,
+                bare.joinToString(",") { "${it.text.toString().substringBefore('\n')}:${ReviewButtons.iconAt(it)}" })
             // Where the bar is: under the picture upright, beside it on a screen on
             // its side, where a bar along the bottom hid most of the frame.
             val screen = reviewDock.parent as View
@@ -5229,16 +5255,12 @@ class CaptureActivity : Activity() {
                 else "$failures CHECK(S) FAILED (of $made)")
         })
 
-        fun pump() {
-            if (selfTestCancelled) return
-            val next = steps.removeFirstOrNull() ?: return
-            if (busy || controller.isCapturing || landing.get() > 0) { ui.postDelayed({ steps.addFirst(next); pump() }, 300); return }
-            android.util.Log.i(tag, "-- ${next.first}")
-            runCatching { next.second() }
-                .onFailure { failures++; android.util.Log.e(tag, "FAIL  ${next.first} threw $it") }
-            ui.postDelayed({ pump() }, 1600)
-        }
-        pump()
+        HarnessPump(tag, steps, gapMs = 1600, pollMs = 300,
+            cancelled = { selfTestCancelled },
+            blockers = ::harnessBlockers,
+            failed = { failures++ },
+            tally = { made to failures },
+        ).start()
     }
 
     /** A short tick, for confirmations the animator will feel rather than watch. */
@@ -9714,7 +9736,7 @@ class CaptureActivity : Activity() {
      *
      * The buttons are dimmed while a film plays, not disabled, so any of them can be
      * the thing that stops it. Setting `playing = false` alone left Play reading
-     * "Pause" over a film that had stopped, and the strip in its timeline form.
+     * "Stop" over a film that had stopped, and the strip in its timeline form.
      */
     private fun haltPlayback() {
         if (!playing) return

@@ -1,4 +1,6 @@
-# 駒撮り komadori — Stop Motion
+# komadori
+
+駒撮り · stop motion
 
 A stop-motion capture app for Android phones, built because Stop Motion Studio
 reaches only some of a phone's lenses and this one reaches all of them.
@@ -13,7 +15,7 @@ Pixel 4a, Mudita Kompakt.
 
 Many phones list only some of their rear lenses. `getCameraIdList()` advertises a
 logical camera, or a couple of ids, and an app that trusts that list finds one rear lens
-and concludes the rest are unreachable. Komadori also probes ids the list leaves out and
+and concludes the rest are unreachable. komadori also probes ids the list leaves out and
 the physical lenses behind each logical camera. A lens that will not open on its own is
 reached through its logical camera, as a stream of that camera, so every lens the phone
 exposes appears in the picker.
@@ -141,7 +143,9 @@ then two labeled groups of four, one tap each: **Frame 12** (Reshoot, Insert, Mo
 for the frame on screen, and **Film** (Timing, Frames, Export, More). Everything else that
 can be done to a frame is under More: Hold, Copy, Cut, Paste, Adjust picture, the title
 card, the flicker report, the dope sheet, Range and the exposure and movement checks. No
-button on these lines is less than 48dp high. On a phone on its side everything but the picture is a
+button on these lines is less than 48dp high. Each keeps its word, with its line-drawn
+icon over it; Timing, whose name has the film's rate under it, has its icon beside the two
+lines, and where a button has room for only one of the two, the word stays. On a phone on its side everything but the picture is a
 column down the right (about 46% of the width, wider if large text needs it, never more than
 half): the header line, the strip with smaller thumbnails, and the groups. Upright, the
 header is along the top, the bar along the bottom and the picture fitted between them,

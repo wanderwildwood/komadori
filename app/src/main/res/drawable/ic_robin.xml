@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!--
+      The Japanese robin (komadori), facing left, drawn inside the 66dp safe
+      circle about the centre: beak tip 32 units out, tail tip 33.
+    -->
+    <path android:fillColor="#E8E6E1" android:pathData="M31,40 L24,43 L31,45 C31,52 36,58 38,62 C40,70 48,72 56,71 C64,70 70,64 72,60 L85,46 L82,40 L66,50 C62,44 54,40 50,38 C49,32 44,30 40,30 C34,30 31,35 31,40 Z" />
+    <group>
+        <clip-path android:pathData="M31,40 L24,43 L31,45 C31,52 36,58 38,62 C40,70 48,72 56,71 C64,70 70,64 72,60 L85,46 L82,40 L66,50 C62,44 54,40 50,38 C49,32 44,30 40,30 C34,30 31,35 31,40 Z" />
+        <!-- the orange breast and face, in the app's clay -->
+        <path android:fillColor="#D08A62" android:pathData="M25,50 a12,17 0 1,0 24,0 a12,17 0 1,0 -24,0 Z" />
+    </group>
+    <path android:strokeColor="#1B1B1B" android:strokeWidth="2" android:strokeLineCap="round" android:pathData="M50,52 C57,49 64,53 68,58" />
+    <path android:fillColor="#1B1B1B" android:pathData="M35.1,38 a1.9,1.9 0 1,0 3.8,0 a1.9,1.9 0 1,0 -3.8,0 Z" />
+    <path android:strokeColor="#E8E6E1" android:strokeWidth="2.4" android:strokeLineCap="round" android:pathData="M50,71 L48,80 M58,71 L58,80 M44,80 H52 M55,80 H62" />
+</vector>

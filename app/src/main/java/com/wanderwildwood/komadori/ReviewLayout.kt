@@ -94,6 +94,56 @@ object ReviewLayout {
             }.toFloat() + labelled * GROUP_LABEL_DP
     }
 
+    // ------------------------------------------------------- an icon on a button
+
+    /** Where a button's icon goes: over its words, before them, or nowhere. */
+    enum class IconAt { OVER, BESIDE, NONE }
+
+    /** Where a button's icon goes, and how large it is drawn there. */
+    data class IconFit(val at: IconAt, val sizeDp: Float)
+
+    /** An icon over its words, where the button has the height for it. */
+    const val ICON_DP = 22f
+
+    /** An icon before its words, where the button is wide but not tall enough to stack them. */
+    const val ICON_BESIDE_DP = 18f
+
+    /** No icon is drawn smaller than this: past it the words go alone. */
+    const val ICON_MIN_DP = 16f
+
+    const val ICON_GAP_OVER_DP = 2f
+    const val ICON_GAP_BESIDE_DP = 4f
+
+    /** The least room between what a button holds and its edge, all round. */
+    const val ICON_EDGE_DP = 2f
+
+    /**
+     * One line of the app's face, as a share of its size: Zen Kaku Gothic New's ascent
+     * and descent come to 1.448 of the em, and the buttons draw with the font padding off.
+     */
+    const val LINE_EM = 1.45f
+
+    /**
+     * Where the icon of a button [widthDp] by [heightDp] goes, beside words that take
+     * [textWidthDp] on their widest line and [textHeightDp] from top to bottom
+     * ([widthDp] is what is left inside the button's own side padding).
+     *
+     * Over the words where the height allows, the icon shrinking to [ICON_MIN_DP] before
+     * it gives up the place; then before them, where the width allows (Timing's name
+     * over its rate is two lines, which with an icon over them would need 59dp of a
+     * 48dp button); otherwise none. The words are never what gives way: an icon
+     * accompanies a word and does not replace it.
+     */
+    fun iconFit(widthDp: Float, heightDp: Float, textWidthDp: Float, textHeightDp: Float): IconFit {
+        val roomW = widthDp - 2 * ICON_EDGE_DP
+        val roomH = heightDp - 2 * ICON_EDGE_DP
+        val over = minOf(ICON_DP, roomH - ICON_GAP_OVER_DP - textHeightDp)
+        if (over >= ICON_MIN_DP && textWidthDp <= roomW) return IconFit(IconAt.OVER, over)
+        val beside = minOf(ICON_BESIDE_DP, roomW - ICON_GAP_BESIDE_DP - textWidthDp, roomH)
+        if (beside >= ICON_MIN_DP && textHeightDp <= roomH) return IconFit(IconAt.BESIDE, beside)
+        return IconFit(IconAt.NONE, 0f)
+    }
+
     /** The width a button needs at [sp], padding included. */
     fun need(b: Button, sp: Float, fontScale: Float): Float =
         b.label.length * EM * sp * fontScale + 2 * PAD_DP + b.extraDp
