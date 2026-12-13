@@ -8,11 +8,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /**
- * Nothing Review could do before the action row may be lost by it.
+ * Nothing Review could do before its buttons were grouped may be lost by the grouping.
  *
  * [former] is the Edit list as it stood, entry by entry, each against the action that
  * carries it now. The screen is built from ReviewActions, so an entry that is in
- * neither the row nor a menu the row opens is an entry nobody can reach.
+ * neither a group nor a menu a group's button opens is an entry nobody can reach.
  *
  * One entry is not an action any more: "Undo delete" became the film's Undo, a button
  * of its own at the top of Review that takes back any edit, a delete among them. It is
@@ -52,16 +52,18 @@ class ReviewActionsTest {
 
     @Test fun `every entry of the old Edit list can still be reached`() {
         for ((label, action) in former)
-            assertNotNull("'$label' is on neither the row nor a menu", ReviewActions.taps(action))
+            assertNotNull("'$label' is in neither a group nor a menu", ReviewActions.taps(action))
     }
 
-    @Test fun `the five promoted actions are one tap, on the row, in the picked order`() {
+    @Test fun `the frame's group and the film's group are one tap, in the picked order`() {
         assertEquals(
-            listOf(ReviewAction.DELETE, ReviewAction.MOVE, ReviewAction.RESHOOT,
-                ReviewAction.INSERT, ReviewAction.MORE),
-            ReviewActions.row)
-        for (a in listOf(ReviewAction.DELETE, ReviewAction.RESHOOT, ReviewAction.INSERT))
-            assertEquals("$a", 1, ReviewActions.taps(a))
+            listOf(ReviewAction.RESHOOT, ReviewAction.INSERT, ReviewAction.MOVE, ReviewAction.DELETE),
+            ReviewActions.frame)
+        assertEquals(
+            listOf(ReviewAction.TIMING, ReviewAction.FRAMES, ReviewAction.EXPORT, ReviewAction.MORE),
+            ReviewActions.film)
+        assertEquals(ReviewActions.frame + ReviewActions.film, ReviewActions.buttons)
+        for (a in ReviewActions.buttons) assertEquals("$a", 1, ReviewActions.taps(a))
     }
 
     @Test fun `moving one place is behind Move, and everything else behind More`() {
@@ -75,8 +77,19 @@ class ReviewActionsTest {
         }
     }
 
+    @Test fun `More keeps what the brief names, the ones used most first`() {
+        // Hold, Copy, Cut, Paste, Adjust picture, Title card, Flicker report, Dope
+        // sheet, Range: the head of the list, in that order.
+        assertEquals(
+            listOf(ReviewAction.HOLD, ReviewAction.COPY, ReviewAction.CUT, ReviewAction.PASTE,
+                ReviewAction.ADJUST, ReviewAction.CARD, ReviewAction.FLICKER, ReviewAction.DOPE_SHEET,
+                ReviewAction.RANGE),
+            ReviewActions.more.take(9))
+        for (a in ReviewActions.more) assertEquals("$a", 2, ReviewActions.taps(a))
+    }
+
     @Test fun `no action lives in two places and none is left out`() {
-        val placed = ReviewActions.row + ReviewActions.moveMenu + ReviewActions.more + ReviewActions.transport
+        val placed = ReviewActions.frame + ReviewActions.film + ReviewActions.moveMenu + ReviewActions.more
         assertEquals("an action is listed twice", placed.size, placed.toSet().size)
         assertEquals(ReviewAction.entries.toSet(), placed.toSet())
     }
@@ -84,9 +97,14 @@ class ReviewActionsTest {
     @Test fun `every action the app defines was either in the old list or is new on purpose`() {
         val old = former.map { it.second }.toSet()
         val added = ReviewAction.entries.toSet() - old
-        // Move and More are the two buttons that open a menu, and Move to… is the one
-        // thing Review could not do before; nothing else is new here.
-        assertEquals(setOf(ReviewAction.MOVE, ReviewAction.MORE, ReviewAction.MOVE_TO), added)
+        // Move and More are the two buttons that open a menu, and Move to… was the one
+        // thing Review could not do before them. The groups added Timing (a link on
+        // the label line until then) and Frames (the new view) as buttons, and four
+        // entries at the head of More that were a walk through Range or Timing before:
+        // Hold, Copy, Cut and Paste, each on the frame on screen or the marked run.
+        assertEquals(setOf(ReviewAction.MOVE, ReviewAction.MORE, ReviewAction.MOVE_TO,
+            ReviewAction.TIMING, ReviewAction.FRAMES,
+            ReviewAction.HOLD, ReviewAction.COPY, ReviewAction.CUT, ReviewAction.PASTE), added)
         assertEquals(2, ReviewActions.taps(ReviewAction.MOVE_TO))
         assertEquals("the old list had eighteen entries, one of them now the Undo button", 17, former.size)
         // Only the two exports share an action, and they share it on purpose.
@@ -95,26 +113,34 @@ class ReviewActionsTest {
         assertEquals(former.size - 1, old.size)
     }
 
-    @Test fun `Export is one tap, on the transport line, and nowhere else`() {
-        assertEquals(listOf(ReviewAction.EXPORT), ReviewActions.transport)
+    @Test fun `Export is one tap, in the film's group, and nowhere else`() {
+        assertTrue(ReviewAction.EXPORT in ReviewActions.film)
         assertEquals(1, ReviewActions.taps(ReviewAction.EXPORT))
         assertFalse(ReviewAction.EXPORT in ReviewActions.more)
-        assertFalse(ReviewAction.EXPORT in ReviewActions.row)
+        assertFalse(ReviewAction.EXPORT in ReviewActions.frame)
         // It does not hang off More: taking More away leaves it where it is.
         assertEquals(1, tapsWithout(ReviewAction.MORE, ReviewAction.EXPORT))
     }
 
+    @Test fun `Timing and Frames are one tap, and the range menu is still there`() {
+        assertEquals(1, ReviewActions.taps(ReviewAction.TIMING))
+        assertEquals(1, ReviewActions.taps(ReviewAction.FRAMES))
+        // The marked-run menu the Frames view grew out of is not taken away by it.
+        assertEquals(2, ReviewActions.taps(ReviewAction.RANGE))
+    }
+
     @Test fun `the reachability check can fail`() {
         // A menu nothing opens is unreachable: the answer for More's entries rests on
-        // the More button being on the row, and this is what it would say without it.
+        // the More button being in the film's group, and this is what it would say without it.
         assertEquals(2, ReviewActions.taps(ReviewAction.RANGE))
-        assertTrue(ReviewAction.MORE in ReviewActions.row)
+        assertTrue(ReviewAction.MORE in ReviewActions.film)
         assertNull(tapsWithout(ReviewAction.MORE, ReviewAction.RANGE))
+        assertNull(tapsWithout(ReviewAction.MORE, ReviewAction.HOLD))
         assertNull(tapsWithout(ReviewAction.MOVE, ReviewAction.MOVE_EARLIER))
         assertEquals(1, tapsWithout(ReviewAction.MORE, ReviewAction.DELETE))
     }
 
-    /** ReviewActions.taps, as it would answer with [gone] taken off the row. */
+    /** ReviewActions.taps, as it would answer with [gone] taken out of the groups. */
     private fun tapsWithout(gone: ReviewAction, a: ReviewAction): Int? =
-        ReviewActions.taps(a, ReviewActions.row - gone)
+        ReviewActions.taps(a, ReviewActions.buttons - gone)
 }

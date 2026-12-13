@@ -54,6 +54,10 @@ object History {
         SHOT(true), RESHOOT(true), INSERT(true), ADDED, IMPORT,
         DELETE, CUT, PASTE, MOVE_RANGE, MOVE_FRAME,
         HOLD, ADJUST, CARD_ADD, CARD_EDIT, LABEL, FLICKER, FLICKER_UNDO,
+        // Edits to a pick that is not one run (the Frames view): counted, not spanned.
+        // Added at the end; a build that predates them refuses the step rather than
+        // misread it, as it does any kind it does not know.
+        CUT_SET, DELETE_SET, MOVE_SET, HOLD_SET,
     }
 
     /**

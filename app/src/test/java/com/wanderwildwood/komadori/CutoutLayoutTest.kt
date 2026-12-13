@@ -12,8 +12,8 @@ import org.junit.Test
  * The phones are the two measured: a Pixel 4a (1080x2340 at 2.75, hole top-left in
  * portrait, a 136px band) and a Xiaomi (1200x2608 at 3.0, hole top-centre, a 144px
  * band). And the Kompakt, which has no hole: with a zero inset every rule must give
- * exactly what it gave before it took one, which is checked against copies of the
- * rules as they were.
+ * exactly what it gives a phone without one, which is checked against copies of the
+ * rules written without an inset in them.
  */
 class CutoutLayoutTest {
 
@@ -112,31 +112,33 @@ class CutoutLayoutTest {
 
     private val transport = listOf(
         ReviewLayout.Button("Prev"),
-        ReviewLayout.Button("Pause", ReviewControls.PLAY_EXTRA_DP, ReviewControls.PLAY_STRETCH),
-        ReviewLayout.Button("Next"),
-        ReviewLayout.Button("Export"))
-    private val actions = listOf("Delete", "Move", "Reshoot", "Insert", "More").map { ReviewLayout.Button(it) }
-    private val bottom = listOf(transport, actions)
-    private val side = listOf(transport.take(3), actions + transport.drop(3))
+        ReviewLayout.Button("Play", ReviewControls.PLAY_EXTRA_DP, ReviewControls.PLAY_STRETCH),
+        ReviewLayout.Button("Next"))
+    private val reviewGroups = listOf(transport,
+        listOf("Reshoot", "Insert", "Move", "Delete").map { ReviewLayout.Button(it) },
+        listOf("Timing", "Frames", "Export", "More").map { ReviewLayout.Button(it) })
 
-    @Test fun `with no hole Review is arranged exactly as it was`() {
-        val sizes = listOf(360f to 600f, 533f to 320f, 600f to 360f, 891f to 411f, 411f to 891f,
+    @Test fun `with no hole Review is arranged exactly as the rule without one says`() {
+        val sizes = listOf(360f to 600f, 320f to 533f, 533f to 320f, 600f to 360f, 891f to 411f, 411f to 891f,
             480f to 752f, 752f to 480f, 300f to 300f, 0f to 0f, pixel.h to pixel.w, xiaomi.h to xiaomi.w)
         for ((w, h) in sizes) for (fs in listOf(1f, 1.3f, 2f)) {
-            val now = ReviewLayout.arrange(w, h, bottom, side, fs, SafeInset.ZERO)
-            assertEquals("$w x $h at $fs", legacyArrange(w, h, bottom, side, fs), now)
-            assertEquals(ReviewLayout.arrange(w, h, bottom, side, fs), now)
+            val now = ReviewLayout.arrange(w, h, reviewGroups, fs, SafeInset.ZERO)
+            assertEquals("$w x $h at $fs", plainArrange(w, h, reviewGroups, fs), now)
+            assertEquals(ReviewLayout.arrange(w, h, reviewGroups, fs), now)
         }
     }
 
-    @Test fun `upright the lines fit between the side insets and the picture keeps the whole screen`() {
+    @Test fun `upright the lines fit between the side insets, and the picture has the room between the header and the bar`() {
         for ((what, size, inset) in everyHold) {
             val (w, h) = size
             if (w > h) continue
-            val a = ReviewLayout.arrange(w, h, bottom, side, 1f, inset)
+            val a = ReviewLayout.arrange(w, h, reviewGroups, 1f, inset)
             assertFalse(what, a.side)
+            // The picture is not held in from a hole at the side: its room is the whole width.
             assertEquals(what, w, a.pictureWidthDp)
-            assertEquals(what, h, a.pictureHeightDp)
+            // Top to bottom: the hole's band, the header, the picture, the bar, the band below.
+            assertEquals(what, h, inset.t + a.headerDp + a.pictureHeightDp + a.barHeightDp + inset.b, 0.01f)
+            assertTrue("$what: the picture has ${a.pictureHeightDp}dp", a.pictureHeightDp >= ReviewLayout.PICTURE_MIN_DP)
             val clear = w - inset.l - inset.r - 2 * ReviewLayout.BAR_SIDE_PAD_DP
             for (row in a.fit.rows) {
                 val used = row.sumOf { it.widthDp.toDouble() }.toFloat() + (row.size - 1) * ReviewLayout.GAP_DP
@@ -144,8 +146,8 @@ class CutoutLayoutTest {
             }
         }
         // A hole at a side edge narrows the lines (no phone measured has one upright).
-        val a = ReviewLayout.arrange(360f, 600f, bottom, side, 1f, SafeInset(l = 40f, r = 40f))
-        assertEquals(ReviewLayout.arrange(280f, 600f, bottom, side).fit, a.fit)
+        val a = ReviewLayout.arrange(360f, 600f, reviewGroups, 1f, SafeInset(l = 40f, r = 40f))
+        assertEquals(ReviewLayout.arrange(280f, 600f, reviewGroups).fit, a.fit)
         assertEquals((360f - 20f - 80f) / 2f, a.menuCellWidthDp, 0.01f)
     }
 
@@ -153,27 +155,28 @@ class CutoutLayoutTest {
         for ((what, size, inset) in everyHold) {
             val (w, h) = size
             if (w <= h) continue
-            val a = ReviewLayout.arrange(w, h, bottom, side, 1f, inset)
+            val a = ReviewLayout.arrange(w, h, reviewGroups, 1f, inset)
             assertTrue(what, a.side)
             val clearW = w - inset.l - inset.r
             assertTrue("$what: column ${a.barWidthDp} in $clearW", a.barWidthDp <= clearW / 2f + 0.01f)
             // Column, plus the band on its side, plus the picture: the whole width.
             assertEquals(what, w, a.pictureWidthDp + a.barWidthDp + inset.r, 0.01f)
+            assertFalse("$what: the buttons do not fit their window", a.scrolls)
             assertTrue("$what: the stack is ${a.barHeightDp}dp in ${h - inset.t - inset.b}",
                 a.barHeightDp <= h - inset.t - inset.b + 0.01f)
             assertEquals(inset, a.inset)
         }
         val (w, h) = pixel.h to pixel.w
-        val left = ReviewLayout.arrange(w, h, bottom, side, 1f, SafeInset(l = pixel.band))
-        val right = ReviewLayout.arrange(w, h, bottom, side, 1f, SafeInset(r = pixel.band))
+        val left = ReviewLayout.arrange(w, h, reviewGroups, 1f, SafeInset(l = pixel.band))
+        val right = ReviewLayout.arrange(w, h, reviewGroups, 1f, SafeInset(r = pixel.band))
         // The same column either way round; only where the picture's room ends differs.
         assertEquals(left.barWidthDp, right.barWidthDp, 0.01f)
         assertEquals(left.pictureWidthDp - pixel.band, right.pictureWidthDp, 0.01f)
     }
 
     @Test fun `a hole above or below the column shortens the panel's list, not the screen`() {
-        val plain = ReviewLayout.arrange(pixel.h, pixel.w, bottom, side)
-        val holed = ReviewLayout.arrange(pixel.h, pixel.w, bottom, side, 1f, SafeInset(t = 30f, b = 20f))
+        val plain = ReviewLayout.arrange(pixel.h, pixel.w, reviewGroups)
+        val holed = ReviewLayout.arrange(pixel.h, pixel.w, reviewGroups, 1f, SafeInset(t = 30f, b = 20f))
         assertEquals(plain.panelScrollDp - 50f, holed.panelScrollDp, 0.01f)
         assertEquals(plain.pictureHeightDp, holed.pictureHeightDp, 0.01f)
     }
@@ -229,28 +232,48 @@ class CutoutLayoutTest {
         return ViewfinderLayout.Result(land, f, bar, headroom, lensRow, button, column, len, status, d1, d2)
     }
 
-    /** ReviewLayout.arrange before it took an inset, verbatim. */
-    private fun legacyArrange(
-        widthDp: Float, heightDp: Float,
-        bottom: List<List<ReviewLayout.Button>>, side: List<List<ReviewLayout.Button>>, fontScale: Float = 1f,
+    /**
+     * ReviewLayout.arrange with no inset anywhere in it: the same rule, written out
+     * without the hole. The arrangement itself was redrawn when Review's buttons were
+     * grouped (the header, the picture fitted above the bar), so this is not the rule
+     * as it was before insets, as the viewfinder's copy above is; it is what holds the
+     * zero-inset case to exactly the arithmetic a phone with no hole should get.
+     */
+    private fun plainArrange(
+        widthDp: Float, heightDp: Float, groups: List<List<ReviewLayout.Button>>, fontScale: Float = 1f,
     ): ReviewLayout.Arrangement {
         val L = ReviewLayout
         if (widthDp <= heightDp || widthDp <= 0f) {
-            val f = L.fit(widthDp - 2 * L.BAR_SIDE_PAD_DP, bottom, fontScale)
-            return ReviewLayout.Arrangement(false, widthDp, L.barHeightDp(f), widthDp, heightDp, f,
-                L.ROW_H_DP, L.THUMB_W_DP, L.THUMB_H_DP)
+            val f = L.groups(widthDp - 2 * L.BAR_SIDE_PAD_DP, groups, fontScale)
+            val lines = f.rows.size.coerceAtLeast(1)
+            fun least(thumbDp: Float) =
+                L.HEADER_DP + L.BAR_PAD_DP + L.stripDp(thumbDp) + f.heightDp(L.ROW_H_DP + L.TRANSPORT_EXTRA_DP, L.ROW_H_DP)
+            val want = widthDp * 3f / 4f
+            val big = heightDp - least(L.THUMB_H_DP) >= want
+            val thumbH = if (big) L.THUMB_H_DP else L.SIDE_THUMB_H_DP
+            val rowH = (L.ROW_H_DP + (heightDp - least(thumbH) - want) / lines).coerceIn(L.ROW_H_DP, L.ROW_MAX_H_DP)
+            val transportH = rowH + L.TRANSPORT_EXTRA_DP
+            val window = minOf(f.heightDp(transportH, rowH),
+                (heightDp - L.HEADER_DP - L.BAR_PAD_DP - L.stripDp(thumbH) - L.PICTURE_MIN_DP).coerceAtLeast(L.ROW_H_DP))
+            val bar = L.BAR_PAD_DP + L.stripDp(thumbH) + window
+            return ReviewLayout.Arrangement(false, widthDp, bar, widthDp, (heightDp - L.HEADER_DP - bar).coerceAtLeast(0f),
+                f, rowH, transportH, if (big) L.THUMB_W_DP else L.SIDE_THUMB_W_DP, thumbH, L.HEADER_DP, window)
         }
         val half = widthDp / 2f
+        val wanted = groups.count { it.isNotEmpty() }
         var column = (widthDp * L.SIDE_SHARE).coerceIn(L.SIDE_MIN_DP, L.SIDE_MAX_DP).coerceAtMost(half)
-        val fixed = L.BAR_PAD_DP + L.SIDE_THUMB_H_DP + L.PROUD_DP + L.LABEL_LINE_DP
-        var f = L.stack(column - 2 * L.BAR_SIDE_PAD_DP, side, fontScale)
-        while (column < half && fixed + f.rows.size * (L.ROW_MIN_H_DP + L.GAP_DP) > heightDp) {
+        var f = L.groups(column - 2 * L.BAR_SIDE_PAD_DP, groups, fontScale)
+        while (column < half && (f.rows.size > wanted || f.textSp < L.SIDE_TEXT_SP)) {
             column = (column + 8f).coerceAtMost(half)
-            f = L.stack(column - 2 * L.BAR_SIDE_PAD_DP, side, fontScale)
+            f = L.groups(column - 2 * L.BAR_SIDE_PAD_DP, groups, fontScale)
         }
-        val rows = f.rows.size.coerceAtLeast(1)
-        val rowH = ((heightDp - fixed) / rows - L.GAP_DP).coerceIn(L.ROW_MIN_H_DP, L.ROW_H_DP)
-        return ReviewLayout.Arrangement(true, column, fixed + rows * (rowH + L.GAP_DP), widthDp - column, heightDp, f,
-            rowH, L.SIDE_THUMB_W_DP, L.SIDE_THUMB_H_DP)
+        val lines = f.rows.size.coerceAtLeast(1)
+        val fixed = L.BAR_PAD_DP + L.HEADER_DP + L.GAP_DP + L.stripDp(L.SIDE_THUMB_H_DP)
+        val window = (heightDp - fixed).coerceAtLeast(L.ROW_H_DP)
+        val rowH = (L.ROW_H_DP + (window - f.heightDp(L.ROW_H_DP + L.TRANSPORT_EXTRA_DP, L.ROW_H_DP)) / lines)
+            .coerceIn(L.ROW_H_DP, L.ROW_MAX_H_DP)
+        val transportH = rowH + L.TRANSPORT_EXTRA_DP
+        return ReviewLayout.Arrangement(true, column, fixed + f.heightDp(transportH, rowH), widthDp - column, heightDp,
+            f, rowH, transportH, L.SIDE_THUMB_W_DP, L.SIDE_THUMB_H_DP, 0f, window)
     }
 }
