@@ -1215,7 +1215,7 @@ class CaptureActivity : Activity() {
     private fun runFileMutationTest() {
         val tag = "komadori.filetest"
         /** Measured, then pinned. Update deliberately when checks are added. */
-        val EXPECTED_CHECKS = 635
+        val EXPECTED_CHECKS = 636
         fun md5(f: File): String = runCatching {
             val d = java.security.MessageDigest.getInstance("MD5")
             f.inputStream().use { ins ->
@@ -2710,7 +2710,7 @@ class CaptureActivity : Activity() {
                 "${historyState.redo}")
         })
 
-        // 13 checks.
+        // 14 checks.
         steps.add("auto: killed part way through joining, the next open finishes it" to {
             val dir = projectDir!!
             val s0 = frames().map { md5(it) }
@@ -2921,7 +2921,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 405
+        val EXPECTED_CHECKS = 406
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
