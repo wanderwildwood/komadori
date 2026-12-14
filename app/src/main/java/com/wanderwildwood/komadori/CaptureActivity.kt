@@ -13664,12 +13664,23 @@ class CaptureActivity : Activity() {
         }
     }
 
-    /** A brief white pulse over the frame. Short enough not to spoil dark adaptation. */
+    /**
+     * A frame taken: the shutter itself darkens for a moment, as a pressed button does,
+     * and the picture is left alone. It used to pulse white over the whole picture,
+     * which was a lot to look at and a full redraw on E Ink; since 0.29.0 the shutter
+     * darkens instead and the picture does not flash.
+     * A refusal still washes the picture in clay: that one is meant to be noticed.
+     */
     private fun flashShutter(ok: Boolean) {
-        if (ok && soundOn) runCatching { shutterSound.play(MediaActionSound.SHUTTER_CLICK) }
-        flash.setBackgroundColor(if (ok) Color.WHITE else Earth.CLAY)
+        if (ok) {
+            if (soundOn) runCatching { shutterSound.play(MediaActionSound.SHUTTER_CLICK) }
+            (shutter.background as? android.graphics.drawable.GradientDrawable)?.setColor(Earth.CLAY_PRESSED)
+            shutter.postDelayed({ paintShutter() }, 160)
+            return
+        }
+        flash.setBackgroundColor(Earth.CLAY)
         flash.alpha = 0f
-        flash.animate().alpha(if (ok) 0.55f else 0.7f).setDuration(60).withEndAction {
+        flash.animate().alpha(0.7f).setDuration(60).withEndAction {
             flash.animate().alpha(0f).setDuration(180).start()
         }.start()
     }

@@ -38,6 +38,8 @@ object Earth {
      * Clay, a step lighter, so caution stays in the one warm family rather than adding a red.
      */
     const val CLAY_EDGE = 0xFFD08A62.toInt()
+    /** The shutter for the moment a frame is taken: clay, darker, as a pressed button. */
+    const val CLAY_PRESSED = 0xFF855135.toInt()
 
     /**
      * Anything switched on: a toggle that is on, the chosen segment.
