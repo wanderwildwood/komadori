@@ -87,6 +87,21 @@ class ExportFactsTest {
         assertEquals("98 x 4096x3072, 6 x 4080x3072", s.summary)
     }
 
+    @Test fun `an auto-shoot run among stills is not mixed, the film keeps the stills' size and says how many are scaled`() {
+        val run = Export.Size(1920, 1440)
+        val s = ExportFacts.sizes(List(40) { main } + List(48) { run })
+        assertEquals(main, s.common)
+        assertFalse(s.mixed)
+        assertEquals(48, s.scaled)
+        assertEquals("48 x 1920x1440, 40 x 4096x3072", s.summary)
+        // Two lenses and a run: still warned about, and the run still counted.
+        val both = ExportFacts.sizes(List(98) { main } + List(6) { tele } + List(24) { run })
+        assertTrue(both.mixed)
+        assertEquals(tele, both.common)
+        assertEquals(24, both.scaled)
+        assertEquals(0, ExportFacts.sizes(List(10) { main }).scaled)
+    }
+
     @Test fun `a frame that could not be read is counted, not passed over`() {
         val s = ExportFacts.sizes(listOf(main, null, main, null))
         assertEquals(2, s.unreadable)

@@ -766,4 +766,84 @@
     <string name="away_canceled">Canceled while the app was away: %1$s</string>
     <string name="away_canceled_interval">Canceled while the app was away: %1$s — set the interval again</string>
     <string name="export_mixed_preamble"># WARNING: this film mixes frame sizes: %1$s.\n# That means more than one lens was used -- the tele sensor on this phone\n# is sixteen pixels narrower than the other two.\n#\n# ffmpeg\'s concat demuxer takes its geometry from the FIRST frame and\n# rescales every frame after it WITHOUT SAYING SO, so the command below on\n# its own would squash most of the film horizontally.\n#\n# Run this first. It crops every frame to the size they all share, which is\n# exact -- it only discards pixels, where rescaling invents them.\nmkdir -p normalized\nfor f in frame_*.jpg; do ffmpeg -noautorotate -loglevel error -i \"$f\" -vf \"crop=%2$d:%3$d\" -q:v 1 -y \"normalized/$f\"; done\ncp export.txt normalized/ &amp;&amp; cd normalized\n\n</string>
+
+    <!-- Auto shoot: the film's own rate, in real time, by itself -->
+    <string name="set_auto_shoot">Auto shoot</string>
+    <string name="auto_rate">%1$d a second</string>
+    <string name="auto_title_off">Auto shoot  ·  off</string>
+    <string name="auto_title_on">Auto shoot  ·  %1$d a second</string>
+    <string name="auto_on">On</string>
+    <string name="auto_rate_title">Frames a second</string>
+    <string name="auto_length_title">For how long</string>
+    <string name="auto_until_stop">Until Stop</string>
+    <string name="auto_until_stop_phrase">until Stop</string>
+    <string name="auto_length_phrase">%1$d s of film</string>
+    <string name="auto_how">Shoots by itself in real time, at the film\'s own pace: for a puppet holding a pose while the world around it moves. The shutter starts it. Stop, the shutter again, or the length ends it. Focus, exposure and color are held for the run, and a self-timer counts down first.</string>
+    <string name="auto_size">Frames come from the camera\'s video stream, about %1$d×%2$d here: the film\'s shape, a little softer than a full still.</string>
+    <string name="auto_film_rate">This film plays at %1$d a second.</string>
+    <string name="auto_camera_top">This camera delivers up to %1$d a second at this shape.</string>
+    <string name="auto_none">This camera has no stream that auto shoot can use.</string>
+    <string name="auto_armed">Auto shoot set: %1$d a second, %2$s. Press the shutter to start.</string>
+    <string name="auto_off">Auto shoot off</string>
+    <string name="auto_started">Auto shoot started: %1$d a second. Stop, or the shutter, ends it.</string>
+    <string name="auto_running">Auto shoot · %1$d a second</string>
+    <plurals name="auto_frames">
+        <item quantity="one">%d frame</item>
+        <item quantity="other">%d frames</item>
+    </plurals>
+    <string name="auto_starting">Starting…</string>
+    <string name="auto_finishing">Finishing…</string>
+    <string name="auto_saving">Saving %1$d of %2$d</string>
+    <string name="auto_saving_wait">Saving the run\'s frames — a moment</string>
+    <string name="auto_busy">Auto shoot is running — %1$s when it has finished</string>
+    <string name="auto_too_hot">⚠ Phone too hot — auto shoot stopped. Its frames are being saved; let the phone cool.</string>
+    <string name="auto_no_test">Auto shoot adds to the film — turn Test shots off first</string>
+    <string name="auto_no_aim">Auto shoot adds to the end of the film — finish or cancel the reshoot first</string>
+    <string name="auto_no_camera">The camera is not ready for auto shoot yet</string>
+    <string name="auto_no_stream">This camera cannot shoot %1$d a second at the film\'s shape</string>
+    <string name="auto_no_room">Not enough room to start auto shoot — free some storage first</string>
+    <string name="auto_no_room_for">Not enough room for %1$d s at %2$d a second — there is room for about %3$d s</string>
+    <string name="auto_low_battery">Battery at %1$d%% — too low to start auto shoot. Plug the phone in.</string>
+    <string name="auto_busy_camera">The camera was busy — press the shutter again</string>
+    <string name="auto_failed_start">Auto shoot could not start on this camera</string>
+    <plurals name="auto_added">
+        <item quantity="one">Auto shoot added %1$d frame · %2$s</item>
+        <item quantity="other">Auto shoot added %1$d frames · %2$s</item>
+    </plurals>
+    <string name="auto_none_taken">Auto shoot stopped before a frame was taken</string>
+    <string name="auto_end_ceiling">it stopped by itself at %1$d seconds, the longest a run goes</string>
+    <string name="auto_end_room">it stopped because storage was running low</string>
+    <string name="auto_end_camera">the camera closed, so the run ended there</string>
+    <string name="auto_end_failed">the recording stopped early</string>
+    <string name="auto_partial">only %1$d of %2$d frames could be saved</string>
+    <string name="auto_partial_room">only %1$d of %2$d frames could be saved: the storage is full</string>
+    <string name="auto_shortened">the locked shutter was longer than one frame, so it was shortened and the ISO raised to keep the brightness</string>
+    <string name="auto_darker">the locked shutter was longer than one frame and was shortened; the ISO could not make up all of it, so this run is a little darker</string>
+    <plurals name="auto_filled">
+        <item quantity="one">the camera skipped a moment, so %d frame repeats the one before</item>
+        <item quantity="other">the camera skipped some moments, so %d frames repeat the one before</item>
+    </plurals>
+    <string name="auto_short_title">The phone could not keep up</string>
+    <string name="auto_short_body">It delivered about %1$d a second, not %2$d. %3$d of the %4$d frames repeat the one before, so the film still runs in real time.</string>
+    <string name="auto_short_lower">Use %1$d next time</string>
+    <string name="auto_lower_set">Auto shoot will use %1$d a second next time</string>
+    <string name="auto_other_film">The run\'s frames are saved. They join their film when it is next opened.</string>
+    <string name="away_auto">auto shoot (the frames it took are kept)</string>
+    <plurals name="auto_recovered">
+        <item quantity="one">Finished an auto-shoot run that was interrupted — %d frame joined the film</item>
+        <item quantity="other">Finished an auto-shoot run that was interrupted — %d frames joined the film</item>
+    </plurals>
+    <plurals name="history_auto">
+        <item quantity="one">added %d frame (auto shoot)</item>
+        <item quantity="other">added %d frames (auto shoot)</item>
+    </plurals>
+    <plurals name="export_size_scaled">
+        <item quantity="one">Frame size %1$s. %2$d smaller frame of the same shape is scaled up to it.</item>
+        <item quantity="other">Frame size %1$s. %2$d smaller frames of the same shape are scaled up to it.</item>
+    </plurals>
+    <plurals name="export_scaled_note">
+        <item quantity="one">%1$d smaller frame is scaled up to %2$s by the first step in export-command.txt</item>
+        <item quantity="other">%1$d smaller frames are scaled up to %2$s by the first step in export-command.txt</item>
+    </plurals>
+    <string name="export_fit_preamble"># This film holds frames of more than one size: %1$s.\n# Frames from an auto-shoot run come from the camera\'s video stream and are\n# smaller than full stills of the same shape; frames from another lens can\n# differ by a few pixels.\n#\n# ffmpeg\'s concat demuxer takes its geometry from the FIRST frame and\n# rescales every frame after it WITHOUT SAYING SO, so the command below on\n# its own could squash or shrink most of the film.\n#\n# Run this first. It brings every frame to %2$dx%3$d, the film\'s size:\n# smaller frames are scaled up until they cover it, and anything outside it\n# is cropped from the middle. Nothing is stretched.\nmkdir -p normalized\nfor f in frame_*.jpg; do ffmpeg -noautorotate -loglevel error -i \"$f\" -vf \"scale=%2$d:%3$d:force_original_aspect_ratio=increase:flags=lanczos,crop=%2$d:%3$d\" -q:v 1 -y \"normalized/$f\"; done\ncp export.txt normalized/ &amp;&amp; cd normalized\n\n</string>
 </resources>

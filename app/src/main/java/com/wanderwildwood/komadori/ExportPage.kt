@@ -449,6 +449,8 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
                 sizeView.text = act.getString(R.string.export_size_mixed, s.summary, common.toString())
                 sizeView.setTextColor(warning)
             }
+            common != null && s.scaled > 0 -> sizeView.text = act.resources.getQuantityString(
+                R.plurals.export_size_scaled, s.scaled, common.toString(), s.scaled)
             common != null -> sizeView.text = act.getString(R.string.export_size, common.toString())
             else -> sizeView.text = act.getString(R.string.mp4_no_size)
         }

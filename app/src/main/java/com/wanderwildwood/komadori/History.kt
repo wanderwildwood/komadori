@@ -52,6 +52,8 @@ object History {
     /** What an edit was, for the line that says what Undo or Redo just did. */
     enum class Kind(val shot: Boolean = false) {
         SHOT(true), RESHOOT(true), INSERT(true), ADDED, IMPORT,
+        /** An auto-shoot run: many frames, one step. The camera's Undo shot takes the run back. */
+        AUTO(true),
         DELETE, CUT, PASTE, MOVE_RANGE, MOVE_FRAME,
         HOLD, ADJUST, CARD_ADD, CARD_EDIT, LABEL, FLICKER, FLICKER_UNDO,
         // Edits to a pick that is not one run (the Frames view): counted, not spanned.
