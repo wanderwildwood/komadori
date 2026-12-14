@@ -642,6 +642,28 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
     /** The button reading [label], if the page shows one now. */
     fun buttonNamed(label: String): TextView? = buttons().firstOrNull { it.text.toString() == label }
 
+    /**
+     * For the self-test: where the header's words reach past the start of a header
+     * button, in pixels, or past their own box with no ellipsis; null when they don't.
+     */
+    fun headerClash(): String? {
+        val loc = IntArray(2)
+        fun left(v: View): Int { v.getLocationInWindow(loc); return loc[0] }
+        val buttons = (0 until header.childCount).map { header.getChildAt(it) }.filterIsInstance<TextView>()
+            .filter { it !== title && it !== subtitle && it.visibility == View.VISIBLE }
+        for (w in listOf(title, subtitle)) {
+            if (w.visibility != View.VISIBLE || w.parent == null || w.text.isEmpty()) continue
+            val l = w.layout ?: return "${w.text}: not laid out"
+            val drawn = l.getLineWidth(0).toInt() + w.totalPaddingLeft
+            if (w.width <= 0) return "'${w.text}' has no width"
+            if (drawn > w.width + 1 && l.getEllipsisCount(0) == 0) return "'${w.text}' draws $drawn px in a ${w.width} px box"
+            val right = left(w) + w.width
+            buttons.firstOrNull { b -> left(b) < right && left(b) + b.width > left(w) }
+                ?.let { return "'${w.text}' ends at $right, '${it.text}' starts at ${left(it)}" }
+        }
+        return null
+    }
+
     /** The cell showing frame [index], if it is on screen. */
     fun cell(index: Int): FrameCell? =
         (0 until grid.childCount).mapNotNull { grid.getChildAt(it) as? FrameCell }.firstOrNull { it.index == index }
@@ -668,12 +690,17 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
                 val at = p?.gap
                 when {
                     p == null || at == null -> act.getString(R.string.frames_hint_place)
+                    // "The rest move along." only when some frames do come after them
+                    // (12-14: it was said for a paste at the end, with nothing after).
                     p.moving != null -> {
                         val first = PickOrders.landing(frames.size, p.moving, at) + 1
-                        act.resources.getQuantityString(R.plurals.frames_hint_move, p.count,
+                        val last = first + p.count - 1 >= frames.size
+                        act.resources.getQuantityString(
+                            if (last) R.plurals.frames_hint_move_end else R.plurals.frames_hint_move, p.count,
                             list(p.moving.map { it + 1 }), list((first until first + p.count).toList()))
                     }
-                    else -> act.resources.getQuantityString(R.plurals.frames_hint_paste, p.count,
+                    else -> act.resources.getQuantityString(
+                        if (at >= frames.size) R.plurals.frames_hint_paste_end else R.plurals.frames_hint_paste, p.count,
                         list((at + 1..at + p.count).toList()))
                 }
             }
@@ -727,10 +754,14 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
                     else -> act.getString(R.string.frames_place_paste, Films.short(host.filmName(), 18))
                 }
                 subtitle.visibility = if (films) View.GONE else View.VISIBLE
+                // ⚠ Their own layout params, given here. A bare addView(title) keeps the
+                // params the last mode gave it (0 wide, weight 1, for the row), and the
+                // words ran on under Cancel on the Xiaomi (12-14). Full width of the
+                // column, which is what ellipsizes them.
                 header.addView(LinearLayout(act).apply {
                     orientation = LinearLayout.VERTICAL
-                    addView(title)
-                    addView(subtitle)
+                    addView(title, LinearLayout.LayoutParams(-1, -2))
+                    addView(subtitle, LinearLayout.LayoutParams(-1, -2))
                 }, LinearLayout.LayoutParams(0, -2, 1f).apply { leftMargin = dp(if (films) 12f else 4f) })
                 if (!films) header.addView(button(act.getString(R.string.cancel)) { back() }, LinearLayout.LayoutParams(-2, h))
             }

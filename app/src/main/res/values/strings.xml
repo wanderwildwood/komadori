@@ -591,6 +591,15 @@
         <item quantity="one">It goes in as frame %1$s. The rest move along.</item>
         <item quantity="other">They go in as frames %1$s. The rest move along.</item>
     </plurals>
+    <!-- The same, when nothing comes after them: no "rest" to move along. -->
+    <plurals name="frames_hint_move_end">
+        <item quantity="one">Frame %1$s goes in as %2$s, at the end.</item>
+        <item quantity="other">Frames %1$s go in as %2$s, at the end.</item>
+    </plurals>
+    <plurals name="frames_hint_paste_end">
+        <item quantity="one">It goes in as frame %1$s, at the end.</item>
+        <item quantity="other">They go in as frames %1$s, at the end.</item>
+    </plurals>
     <string name="frames_play_from">Play from %1$d</string>
     <string name="frames_selected">%1$d selected</string>
     <string name="frames_all">All</string>

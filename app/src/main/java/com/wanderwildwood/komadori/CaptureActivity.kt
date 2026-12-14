@@ -2716,13 +2716,18 @@ class CaptureActivity : Activity() {
             val s0 = frames().map { md5(it) }
             val h0 = holds.toList()
             val want = stageRun(dir, 5)
+            // A rate that does not divide the film's (10 in 24): its frames alternate beats.
+            val kRate = (baseFps * 5 / 12).coerceAtLeast(1)
+            File(dir, AutoLanding.RATE).writeText("$kRate")
             // The process dies as the third frame is about to move.
             runCatching { AutoLanding.land(Dying(sequenceFs(dir), 2)) }
             check("auto kill: two frames are in the film and three still wait",
                 frames().size == s0.size + 2 && AutoLanding.waitingCount(sequenceFs(dir)) == 3,
                 "${frames().size - s0.size} in, ${AutoLanding.waitingCount(sequenceFs(dir))} waiting")
             switchTo(dir)
-            filmWithRun("auto kill: after the next open", s0 + want, h0 + List(5) { 1 })
+            filmWithRun("auto kill: after the next open", s0 + want, h0 + AutoShoot.beats(5, kRate, baseFps))
+            check("auto kill: held for the run's real time, not one beat each",
+                baseFps <= kRate || holds.takeLast(5).sum() > 5, "${holds.takeLast(5)} at $kRate in $baseFps")
             check("auto kill: nothing waits any more", !File(dir, AutoLanding.DIR).exists())
             check("auto kill: the frames are written down as one step, a run",
                 historyState.undo?.kind == History.Kind.AUTO &&
@@ -2739,8 +2744,10 @@ class CaptureActivity : Activity() {
             val h0 = holds.toList()
             // Four frames were out, a fifth was half written, and nothing had joined.
             val want = stageRun(dir, 4)
+            val sRate = (baseFps / 2).coerceAtLeast(1)
+            File(dir, AutoLanding.RATE).writeText("$sRate")
             switchTo(dir)
-            filmWithRun("auto saved: after the next open", s0 + want, h0 + List(4) { 1 })
+            filmWithRun("auto saved: after the next open", s0 + want, h0 + AutoShoot.beats(4, sRate, baseFps))
             check("auto saved: the recording and the part frame are gone", !File(dir, AutoLanding.DIR).exists())
             check("auto saved: the frames are written down as one step, a run",
                 historyState.undo?.kind == History.Kind.AUTO &&
@@ -3822,6 +3829,8 @@ class CaptureActivity : Activity() {
         })
         steps.add("check the marker, paste there, and take it back" to {
             val p = framesPage
+            check("place: the header's words stop before Cancel, and are cut short there",
+                p?.headerClash() == null, p?.headerClash() ?: "")
             check("place: the marker stands in the gap, on both frames it is between",
                 p?.cell(1)?.gapAfter == true && p.cell(2)?.gapBefore == true && p.cell(0)?.gapAfter == false,
                 "1 after ${p?.cell(1)?.gapAfter}, 2 before ${p?.cell(2)?.gapBefore}")
@@ -4879,8 +4888,8 @@ class CaptureActivity : Activity() {
                 autoCheck(able, "auto $rate: the run is one step of the history",
                     { historyState.undo?.kind == History.Kind.AUTO &&
                         historyState.undo?.args == listOf(before.size + 1, before.size + added) }, { "${historyState.undo}" })
-                autoCheck(able, "auto $rate: each frame is held one beat, with nothing else set",
-                    { holds.toList() == holdsBefore + List(added) { 1 } &&
+                autoCheck(able, "auto $rate: each frame is held for its real time in the film, with nothing else set",
+                    { holds.toList() == holdsBefore + AutoShoot.beats(added, rate, baseFps) &&
                         frameMeta.takeLast(added).all { it == FrameMeta.NONE } }, { "${holds.takeLast(added + 1)}" })
                 autoCheck(able, "auto $rate: the bar has gone and auto shoot is off again",
                     { !intervalBar.isShown && autoRate == 0 && autoRun == null }, { "rate=$autoRate" })
@@ -7341,11 +7350,19 @@ class CaptureActivity : Activity() {
         while (holds.size > n) holds.removeAt(holds.lastIndex)
         FrameData.fit(frameMeta, n)
         // Frames of an interrupted auto-shoot run that joined the film as it was opened
-        // are not a timing file gone wrong: they are held one beat each, which is what
+        // are not a timing file gone wrong: they are held as a run is (AutoShoot.beats), which is what
         // they would have been given, and the file is brought up to them here.
         val landed = autoJustLanded
         autoJustLanded = 0
         val afterRun = landed > 0 && stated < n
+        // Padded with one beat above; held at the run's own speed here when it said its
+        // rate. Every padded frame is the run's when timing.txt was there (a kill part way
+        // through joining moved some before this open), only the ones just landed if not.
+        if (afterRun) {
+            val k = (if (had) n - stated else landed).coerceIn(0, n)
+            AutoShoot.beats(k, autoJustLandedRate, baseFps).forEachIndexed { i, b -> holds[n - k + i] = b }
+        }
+        autoJustLandedRate = 0
         if (had && afterRun) saveTimings()
         // And they are written down as the run they were, one step for Undo, before
         // the history is brought into line with the film.
@@ -8331,9 +8348,9 @@ class CaptureActivity : Activity() {
      * Frames remaining, estimated from what a frame has actually been costing here
      * rather than from a guess. Falls back to a nominal size before any exist.
      */
-    /** Bytes the next frame will take, measured from the last five of this sequence. */
+    /** Bytes the next frame will take, measured from the largest recent frames (Headroom.costliest). */
     private fun measuredPerFrame(): Long {
-        val sample = (if (projectDir != null) frames() else emptyList()).takeLast(5)
+        val sample = Headroom.costliest(if (projectDir != null) frames() else emptyList()) { it.length() }
         val raws = sample.map { File(it.parentFile, it.name.replace(".jpg", ".dng")) }.filter { it.exists() }
         val anyRaw = if (raws.isEmpty() && controller.dngEnabled)
             projectDir?.listFiles { f: File -> f.name.endsWith(".dng") }?.firstOrNull()?.length() else null
@@ -10185,7 +10202,15 @@ class CaptureActivity : Activity() {
         // being judged and the running time all vanished at exactly the moment they
         // were being judged, and came back when playback stopped. Backwards: this is
         // the one screen state where that information is the whole point.
-        val what = if (playing) "playing" else scope.name.lowercase()
+        // The scope word names what the edits act on, so it carries its frame: a bare
+        // "frame" read as a number gone missing (seen on the Xiaomi, 12-14). The big
+        // "12 / 48" stays on the strip's tile; this says "frame 12" in words.
+        val what = when {
+            playing -> "playing"
+            scope == Scope.FRAME -> "frame ${reviewIndex + 1}"
+            scope == Scope.ALL -> "whole film"
+            else -> scope.name.lowercase()
+        }
         // The count is on the frame now, not here. SMS puts "14/48" inside the selected
         // tile and nowhere else, and it is right: the number belongs to the picture it
         // counts, not to a line of settings at the other end of the screen. Moved
@@ -12751,6 +12776,8 @@ class CaptureActivity : Activity() {
 
     /** Frames [landAutoRun] has just joined to the film being opened, for the timing load that follows. */
     private var autoJustLanded = 0
+    /** The rate those frames were shot at, 0 when unknown: their beats (AutoShoot.beats). */
+    private var autoJustLandedRate = 0
 
     private var autoOptionsKey = ""
     private var autoOptionsCached: AutoRun.Options? = null
@@ -12950,10 +12977,12 @@ class CaptureActivity : Activity() {
      */
     private fun joinAutoFrames(dir: File): Int {
         val fs = sequenceFs(dir)
+        val rate = autoRateOf(dir)
         val added = AutoLanding.land(fs)
         if (added <= 0) return 0
         FrameData.fit(frameMeta, holds.size)
-        repeat(added) { frameCount++; holds.add(1); frameMeta.add(FrameMeta.NONE) }
+        val beats = AutoShoot.beats(added, rate ?: 0, baseFps)
+        repeat(added) { frameCount++; holds.add(beats[it]); frameMeta.add(FrameMeta.NONE) }
         saveTimings()
         History.recordGrowth(fs, History.Kind.AUTO, holds.toList(), frameMeta.toList(), added = added)
         refreshHistory("")
@@ -13066,8 +13095,10 @@ class CaptureActivity : Activity() {
     private fun landAutoRun(dir: File): Int {
         if (AutoRun.inFlight(dir)) return 0
         val fs = sequenceFs(dir)
+        val rate = autoRateOf(dir)
         val n = runCatching { AutoLanding.land(fs) }.getOrDefault(0)
         if (n <= 0) return 0
+        autoJustLandedRate = rate ?: 0
         android.util.Log.i(AutoRun.TAG, "an interrupted run: $n finished frames joined ${dir.name}")
         // Whole frames with no raw owed, so the mark moves past them.
         val count = Reorder.frames(fs).size
@@ -13078,11 +13109,16 @@ class CaptureActivity : Activity() {
         return n
     }
 
+    /** The rate a run in [dir] was shot at, as it wrote it at its start; null when it left none. */
+    private fun autoRateOf(dir: File): Int? =
+        runCatching { File(dir, AutoLanding.RATE).readText().trim().toInt() }.getOrNull()?.takeIf { it > 0 }
+
     /** A run that outlived the screen that started it has finished saving into [dir]. */
     private val autoOrphan: (File) -> Unit = { dir ->
         if (!isDestroyed && projectDir == dir && autoRun == null && !busy && landing.get() == 0) {
             val n = runCatching { joinAutoFrames(dir) }.getOrDefault(0)
-            if (n > 0) say(resources.getQuantityString(R.plurals.auto_added, n, n, Length.of(n, baseFps)))
+            // Its length on screen: the beats its frames are held for, at the film's rate.
+            if (n > 0) say(resources.getQuantityString(R.plurals.auto_added, n, n, Length.of(holds.takeLast(n).sum(), baseFps)))
         }
     }
 

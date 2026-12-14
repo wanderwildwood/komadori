@@ -59,4 +59,23 @@ class HeadroomTest {
     @Test fun `a new empty film keeps the count too`() {
         assertEquals(7, 0 - Headroom.rebase(93, oldCount = 100, newCount = 0))
     }
+
+    @Test fun `an Auto shoot run at the end does not shrink the cost of the next shutter frame`() {
+        // 20 shutter frames of 3 MB, then 12 video-sized frames of 1 MB from a run.
+        val film = List(20) { 3_000_000L } + List(12) { 1_000_000L }
+        val sample = Headroom.costliest(film) { it }
+        assertEquals(List(5) { 3_000_000L }, sample)
+        assertEquals(3_000_000L, Headroom.perFrameBytes(sample, emptyList(), dngOn = false))
+    }
+
+    @Test fun `only the last thirty frames are looked at`() {
+        // Big frames long ago, then 30 smaller ones: the old size is not held against it.
+        val film = List(10) { 9_000_000L } + List(30) { 2_000_000L }
+        assertEquals(List(5) { 2_000_000L }, Headroom.costliest(film) { it })
+    }
+
+    @Test fun `a short film is measured from what it has`() {
+        assertEquals(listOf(4L, 3L), Headroom.costliest(listOf(3L, 4L)) { it })
+        assertTrue(Headroom.costliest(emptyList<Long>()) { it }.isEmpty())
+    }
 }

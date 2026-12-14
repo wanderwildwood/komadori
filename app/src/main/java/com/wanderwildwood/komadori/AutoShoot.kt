@@ -21,6 +21,20 @@ import kotlin.math.roundToLong
  */
 object AutoShoot {
 
+    /**
+     * The beats each of [count] run frames is held for, so the run plays at its true
+     * speed in a film of [filmFps] (12-14: real time was the pick). A 12/s run in a
+     * 24 fps film is held on twos; a rate that does not divide the film's alternates,
+     * 10/s in 24 as 2, 3, 2, 3, 2, each frame ending on the beat nearest its moment.
+     * A rate at or above the film's is one beat each, as before.
+     */
+    fun beats(count: Int, rate: Int, filmFps: Int): List<Int> {
+        if (count <= 0) return emptyList()
+        if (rate <= 0 || filmFps <= rate) return List(count) { 1 }
+        fun end(i: Int) = Math.round(i.toDouble() * filmFps / rate).toInt()
+        return (1..count).map { i -> (end(i) - end(i - 1)).coerceAtLeast(1) }
+    }
+
     /** Frames a second on offer; the film's own rate is added when it is not among them. */
     val RATES = listOf(8, 10, 12, 15, 24, 30)
 
@@ -324,6 +338,8 @@ object AutoShoot {
 object AutoLanding {
     const val DIR = ".auto"
     const val STREAM = "$DIR/run.stream"
+    /** The run's rate, written at its start, so frames that join after a kill keep its speed. */
+    const val RATE = "$DIR/rate"
     /** A frame being written; never a frame. */
     const val PART = "$DIR/part.jpg"
 

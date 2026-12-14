@@ -95,6 +95,7 @@ class AutoRun(
         state = State.STARTING
         synchronized(flying) { flying.add(film.absolutePath) }
         File(film, AutoLanding.DIR).mkdirs()
+        runCatching { File(film, AutoLanding.RATE).writeText(plan.rate.toString()) }
         tryNext()
     }
 

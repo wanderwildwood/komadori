@@ -449,4 +449,20 @@ class AutoShootTest {
         assertEquals(0.2f, c, 1e-6f)
         assertEquals(0.9f, d, 1e-6f)
     }
+
+    @Test fun `a run slower than the film is held for its real time`() {
+        assertEquals(List(6) { 2 }, AutoShoot.beats(6, 12, 24))
+        assertEquals(List(4) { 3 }, AutoShoot.beats(4, 8, 24))
+        assertEquals(listOf(2, 3, 2, 3, 2), AutoShoot.beats(5, 10, 24))
+        // 15 in 24: 1.6 beats each, and every second of run is 24 beats of film.
+        assertEquals(24, AutoShoot.beats(15, 15, 24).sum())
+        assertEquals(48, AutoShoot.beats(24, 12, 24).sum())
+    }
+
+    @Test fun `a run at or above the film's rate is one beat each`() {
+        assertEquals(List(5) { 1 }, AutoShoot.beats(5, 24, 24))
+        assertEquals(List(5) { 1 }, AutoShoot.beats(5, 30, 24))
+        assertEquals(List(3) { 1 }, AutoShoot.beats(3, 0, 24))
+        assertEquals(emptyList<Int>(), AutoShoot.beats(0, 12, 24))
+    }
 }

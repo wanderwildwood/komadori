@@ -72,4 +72,19 @@ object Headroom {
     }
 
     fun storageFrames(freeBytes: Long, perFrame: Long): Long = freeBytes / perFrame.coerceAtLeast(1L)
+
+    /** How far back [costliest] looks, and how many frames it keeps. */
+    const val LOOK_BACK = 30
+    const val SAMPLE = 5
+
+    /**
+     * The frames to measure a frame's cost from: the [SAMPLE] largest of the last
+     * [LOOK_BACK]. Not simply the last five: after an Auto shoot run those are
+     * video-sized frames a third the size of a shutter frame, and the frames-left
+     * figure jumped up as if the card had grown (seen 12-14). The largest recent ones
+     * are what the next press of the shutter will cost, or a little more: the figure
+     * errs low, never high.
+     */
+    fun <T> costliest(frames: List<T>, size: (T) -> Long): List<T> =
+        frames.takeLast(LOOK_BACK).sortedByDescending(size).take(SAMPLE)
 }
