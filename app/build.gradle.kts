@@ -26,8 +26,8 @@ android {
         applicationId = "com.wanderwildwood.komadori"
         minSdk = 31
         targetSdk = 36
-        versionCode = 81
-        versionName = "0.28.0"
+        versionCode = 82
+        versionName = "0.29.0"
 
         ndk {
             // Stop Motion is for phones in general, not only the Kompakt, so a release carries
