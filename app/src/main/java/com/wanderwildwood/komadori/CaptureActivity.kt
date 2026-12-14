@@ -2914,7 +2914,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 404
+        val EXPECTED_CHECKS = 405
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -5156,10 +5156,18 @@ class CaptureActivity : Activity() {
             closeReview()
         })
 
-        /** How far the keyboard reaches up the screen now; 0 when none is up. */
+        /**
+         * Where the keyboard starts on the screen, as far as [v]'s window can tell: the
+         * bottom of that window when no keyboard covers it. In screen pixels, like
+         * bottomOnScreen: a dialog's window does not start at the top of the screen, and
+         * measuring it in its own pixels failed a button that was in plain view on the
+         * Xiaomi (12-14: "button to 634, keyboard from 550", no keyboard up at all).
+         */
         fun keyboardTop(v: View): Int {
-            val ime = v.rootWindowInsets?.getInsets(WindowInsets.Type.ime())?.bottom ?: 0
-            return v.rootView.height - ime
+            val root = v.rootView
+            val ime = root.rootWindowInsets?.getInsets(WindowInsets.Type.ime())?.bottom ?: 0
+            val p = IntArray(2); root.getLocationOnScreen(p)
+            return p[1] + root.height - ime
         }
         fun bottomOnScreen(v: View): Int { val p = IntArray(2); v.getLocationOnScreen(p); return p[1] + v.height }
         var typedName = ""
@@ -5195,6 +5203,11 @@ class CaptureActivity : Activity() {
         steps.add("check the name dialog's button is above the keyboard" to {
             val d = renameDialog
             val b = d?.getButton(android.content.DialogInterface.BUTTON_POSITIVE)
+            // Without the keyboard up the next check proves nothing, and on the Xiaomi
+            // it did not come up by itself until Typing asked for it.
+            check("rename: the keyboard comes up with the name dialog",
+                b?.rootView?.rootWindowInsets?.isVisible(WindowInsets.Type.ime()) == true,
+                "ime visible: ${b?.rootView?.rootWindowInsets?.isVisible(WindowInsets.Type.ime())}")
             check("rename: the dialog's Rename is above the keyboard",
                 b != null && b.isShown && bottomOnScreen(b) <= keyboardTop(b),
                 "button to ${b?.let { bottomOnScreen(it) }}, keyboard from ${b?.let { keyboardTop(it) }}")

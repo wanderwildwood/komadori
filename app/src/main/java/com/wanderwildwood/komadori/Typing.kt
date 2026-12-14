@@ -4,6 +4,8 @@ import android.app.AlertDialog
 import android.content.DialogInterface
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.ViewTreeObserver
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.widget.EditText
@@ -43,6 +45,25 @@ internal object Typing {
         input.setSelection(input.text?.length ?: 0)
         resizeForKeyboard(dialog)
         input.requestFocus()
+        showKeyboard(input)
+    }
+
+    /**
+     * Brings the keyboard up for [input] once its window has the focus. The window's
+     * SOFT_INPUT_STATE_VISIBLE alone left it down on the Xiaomi (Android 16, Gboard,
+     * 12-14): the field had the focus and the cursor, and no keyboard came up.
+     */
+    private fun showKeyboard(input: EditText) {
+        val show = { input.windowInsetsController?.show(WindowInsets.Type.ime()) }
+        if (input.hasWindowFocus()) { input.post { show() }; return }
+        input.viewTreeObserver.addOnWindowFocusChangeListener(
+            object : ViewTreeObserver.OnWindowFocusChangeListener {
+                override fun onWindowFocusChanged(hasFocus: Boolean) {
+                    if (!hasFocus) return
+                    input.viewTreeObserver.removeOnWindowFocusChangeListener(this)
+                    input.post { show() }
+                }
+            })
     }
 
     /** The dialog's window takes the room above the keyboard, so nothing in it is left under it. */
