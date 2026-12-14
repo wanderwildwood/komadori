@@ -2,6 +2,7 @@ package com.wanderwildwood.komadori
 
 import android.app.AlertDialog
 import android.content.DialogInterface
+import android.view.Gravity
 import android.view.KeyEvent
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
@@ -46,8 +47,18 @@ internal object Typing {
 
     /** The dialog's window takes the room above the keyboard, so nothing in it is left under it. */
     fun resizeForKeyboard(dialog: AlertDialog) {
-        dialog.window?.setSoftInputMode(
+        val w = dialog.window ?: return
+        w.setSoftInputMode(
             WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
                 WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+        // The app's window is full-screen, and a dialog over a full-screen window is not
+        // resized for the keyboard: on a phone on its side the dialog stayed centred and
+        // its buttons under the keyboard (seen on the Pixel 4a, 12-14; following the
+        // keyboard's insets did not move it either). A dialog for typing opens with the
+        // keyboard up, so it simply sits at the top of the screen, above the keyboard.
+        val lp = w.attributes
+        lp.gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        lp.y = 0
+        w.attributes = lp
     }
 }
