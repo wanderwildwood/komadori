@@ -255,6 +255,11 @@ class CaptureActivity : Activity() {
     /** Play chip, punch-in zoom and the reference still (ViewfinderAids.kt). */
     private lateinit var aids: ViewfinderAids
     private lateinit var refVideo: ReferenceVideoViews
+    /** A monitor plugged in (MonitorScreen) and the phone's way back to its clean picture. */
+    private lateinit var monitor: MonitorScreen
+    private lateinit var monitorChip: TextView
+    /** Between onResume and onPause: the only time the camera may be (re)opened. */
+    private var inFront = false
 
     /**
      * Where focus was locked, in frame coordinates, or null while focus is free.
@@ -754,6 +759,59 @@ class CaptureActivity : Activity() {
         frameRect.set(left, top, left + dw, top + dh)
         // Marks are stored against the frame, so they follow it through a rotation.
         if (::marks.isInitialized) marks.setFrame(frameRect)
+        if (::monitor.isInitialized) monitor.refit()
+    }
+
+    /**
+     * The live stream on the monitor: turned upright exactly as on the phone (the
+     * same rotation, so it is the photograph's shape), but the whole frame,
+     * letterboxed, where the phone fills its screen and crops. What the monitor is
+     * for is judging the frame that will be taken.
+     */
+    private fun monitorMatrix(vw: Float, vh: Float): Matrix? {
+        val size = bufferSize ?: return null
+        if (vw <= 0f || vh <= 0f) return null
+        val rotate = bufferRotationDegrees()
+        val upright = ((current?.sensorOrientation ?: 90) - displayRotationDegrees() +
+            rotationNudge + 360) % 360
+        val swapped = upright == 90 || upright == 270
+        val bw = if (swapped) size.height.toFloat() else size.width.toFloat()
+        val bh = if (swapped) size.width.toFloat() else size.height.toFloat()
+        // Centred: PictureFit's fit keeps a landscape picture to the left, for the
+        // phone's controls on the right, and the monitor has none.
+        val scale = minOf(vw / bw, vh / bh)
+        val w = bw * scale
+        val h = bh * scale
+        val m = Matrix()
+        m.setRectToRect(RectF(0f, 0f, vw, vh), RectF(-0.5f, -0.5f, 0.5f, 0.5f), Matrix.ScaleToFit.FILL)
+        m.postRotate(rotate.toFloat())
+        m.postScale(w, h)
+        m.postTranslate(vw / 2f, vh / 2f)
+        return m
+    }
+
+    /**
+     * The monitor's live picture came or went, and the camera's session is built
+     * around its surfaces: reopened as a size change does, lock and all. Not while a
+     * frame is being taken or a run is going (tried again shortly), and not while the
+     * app is not in front (onResume opens it with the monitor as it then is).
+     */
+    private fun reopenForMonitor() {
+        if (!inFront || !::preview.isInitialized || !preview.isAvailable) return
+        if (controller.isCapturing || autoRun != null) {
+            ui.postDelayed({ reopenForMonitor() }, 1000)
+            return
+        }
+        relockAfterOpen = controller.locked
+        relockAfterLens = current?.id
+        current?.let { select(it) }
+    }
+
+    /** Review's frame on the monitor while Review is up, or the live picture again. */
+    private fun monitorReviewFrame() {
+        if (!::monitor.isInitialized) return
+        monitor.showReview(if (!reviewOpen()) null
+            else (reviewImage.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap)
     }
 
     /**
@@ -2975,7 +3033,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 471
+        val EXPECTED_CHECKS = 480
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -4439,6 +4497,99 @@ class CaptureActivity : Activity() {
                 "${ReferenceVideo.has(refVideoDir)} ${refVideo.box.visibility}")
             movieFile?.delete()
             if (refVideoFromReview) openReview()
+        })
+        // ---- Monitor (12-15): a private presentation display, made here, stands in for
+        // a USB-C monitor. Nine checks, all unconditional; the display is gone at the end
+        // and Review is put back as it was found.
+        var monReader: android.media.ImageReader? = null
+        var monDisplay: android.hardware.display.VirtualDisplay? = null
+        var monFromReview = false
+        fun waitMonitor(done: () -> Boolean) {
+            busy = true
+            val until = SystemClock.uptimeMillis() + 8000
+            fun poll() {
+                if (done() || SystemClock.uptimeMillis() > until) busy = false
+                else ui.postDelayed({ poll() }, 200)
+            }
+            ui.postDelayed({ poll() }, 300)
+        }
+        fun monitorSettled() = controller.monitorFed && monitor.liveFrames > 2 || controller.monitorRefused
+        steps.add("monitor: a test screen plugged in" to {
+            monFromReview = reviewOpen()
+            if (monFromReview) closeReview()
+            keyToLive()
+            val r = android.media.ImageReader.newInstance(1280, 720, android.graphics.PixelFormat.RGBA_8888, 2)
+            r.setOnImageAvailableListener({ it.acquireLatestImage()?.close() }, ui)
+            monReader = r
+            monDisplay = getSystemService(android.hardware.display.DisplayManager::class.java)
+                .createVirtualDisplay("komadori-test-monitor", 1280, 720, 160, r.surface,
+                    android.hardware.display.DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION)
+            waitMonitor { monitor.mode == MonitorScreen.Mode.CLEAN && monitor.liveSurface != null && monitorSettled() }
+        })
+        steps.add("monitor: the clean picture, then a tap on the monitor" to {
+            val sc = monitor.screen
+            check("monitor: plugged in, it shows the clean picture, and the phone's chip stays away",
+                monitor.mode == MonitorScreen.Mode.CLEAN && sc?.isShowing == true && monitorChip.visibility == View.GONE,
+                "${monitor.mode} ${sc?.isShowing} ${monitorChip.visibility}")
+            check("monitor: the camera's own stream reaches it, or it says this camera will not share",
+                controller.monitorFed && monitor.liveFrames > 0 && sc?.note?.visibility == View.GONE ||
+                    controller.monitorRefused && sc?.note?.visibility == View.VISIBLE,
+                "fed=${controller.monitorFed} refused=${controller.monitorRefused} frames=${monitor.liveFrames} note=${sc?.note?.visibility}")
+            // A touch reaching the monitor's own window, as a tap on its glass does.
+            val root = sc?.window?.decorView
+            val t = SystemClock.uptimeMillis()
+            for (a in listOf(android.view.MotionEvent.ACTION_DOWN, android.view.MotionEvent.ACTION_UP)) {
+                val ev = android.view.MotionEvent.obtain(t, t, a, 200f, 200f, 0)
+                root?.dispatchTouchEvent(ev)
+                ev.recycle()
+            }
+            waitMonitor { monitor.mode == MonitorScreen.Mode.MIRROR && !controller.monitorFed && controller.monitorSurface == null }
+        })
+        steps.add("monitor: mirroring, then Clean monitor" to {
+            check("monitor: a tap on it gives it back to mirroring, and the phone's chip appears",
+                monitor.mode == MonitorScreen.Mode.MIRROR && monitor.screen == null && monitorChip.visibility == View.VISIBLE,
+                "${monitor.mode} ${monitor.screen} ${monitorChip.visibility}")
+            check("monitor: the camera reopened without it",
+                controller.monitorSurface == null && !controller.monitorFed,
+                "${controller.monitorSurface} ${controller.monitorFed}")
+            monitorChip.performClick()
+            waitMonitor { monitor.mode == MonitorScreen.Mode.CLEAN && monitor.liveSurface != null && monitorSettled() }
+        })
+        steps.add("monitor: clean again, and Review on it" to {
+            check("monitor: Clean monitor puts the clean picture back, and the chip goes",
+                monitor.mode == MonitorScreen.Mode.CLEAN && monitor.screen?.isShowing == true &&
+                    monitorChip.visibility == View.GONE && monitorSettled(),
+                "${monitor.mode} ${monitor.screen?.isShowing} ${monitorChip.visibility} fed=${controller.monitorFed}")
+            val t = SystemClock.uptimeMillis()
+            val own = android.view.MotionEvent.obtain(t, t, android.view.MotionEvent.ACTION_DOWN, 10f, 10f, 0)
+            check("monitor: a touch on the phone's own glass is never taken for the monitor's",
+                !monitor.swallow(own) && monitor.mode == MonitorScreen.Mode.CLEAN)
+            own.recycle()
+            openReview()
+            pixelPeek = false
+            reviewIndex = 0
+            showReviewFrame()
+        })
+        steps.add("monitor: Review shown, closed, then unplugged" to {
+            val sc = monitor.screen
+            val shown = (reviewImage.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+            val onMon = (sc?.still?.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+            check("monitor: Review's frame shows on it",
+                sc?.showingReview == true && shown != null && onMon === shown, "${sc?.showingReview} ${shown != null} ${onMon === shown}")
+            closeReview()
+            check("monitor: Review closed, it is back to the live picture", sc?.showingReview == false)
+            monDisplay?.release()
+            monDisplay = null
+            waitMonitor { monitor.mode == MonitorScreen.Mode.NONE && !controller.monitorFed && controller.monitorSurface == null }
+        })
+        steps.add("monitor: nothing left behind" to {
+            check("monitor: unplugged, nothing is left: no window, no chip, a camera without it",
+                monitor.mode == MonitorScreen.Mode.NONE && monitor.screen == null && monitorChip.visibility == View.GONE &&
+                    !controller.monitorFed && controller.monitorSurface == null,
+                "${monitor.mode} ${monitor.screen} ${monitorChip.visibility} ${controller.monitorFed}")
+            monReader?.close()
+            monReader = null
+            if (monFromReview) openReview()
         })
         steps.add("check the Export page describes the film and writes the recipe" to {
             val page = exportPage
@@ -6102,6 +6253,38 @@ class CaptureActivity : Activity() {
         root.addView(headroom, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
             leftMargin = dp(14); topMargin = dp(10)
         })
+
+        // Shown only while a plugged-in monitor mirrors the phone; tapped on the phone
+        // or on the mirrored monitor, it puts the clean picture back there.
+        monitorChip = TextView(this).apply {
+            setTextColor(Earth.TEXT)
+            textSize = 13f
+            background = EarthViews.surface(this@CaptureActivity, radiusDp = 6f)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            maxLines = 1
+            text = getString(R.string.mon_chip)
+            contentDescription = getString(R.string.mon_chip_desc)
+            visibility = View.GONE
+            setOnClickListener { monitor.toClean() }
+        }
+        root.addView(monitorChip, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            bottomMargin = dp(12)
+        })
+        monitor = MonitorScreen(this, object : MonitorScreen.Host {
+            override fun bufferSize() = bufferSize
+            override fun liveMatrix(vw: Float, vh: Float) = monitorMatrix(vw, vh)
+            override fun reopenCamera() = reopenForMonitor()
+            override fun modeChanged(mode: MonitorScreen.Mode) {
+                monitorChip.visibility = if (mode == MonitorScreen.Mode.MIRROR) View.VISIBLE else View.GONE
+                when (mode) {
+                    MonitorScreen.Mode.CLEAN -> say(getString(R.string.mon_clean))
+                    MonitorScreen.Mode.MIRROR -> say(getString(R.string.mon_mirror))
+                    MonitorScreen.Mode.NONE -> {}
+                }
+                monitorReviewFrame()
+            }
+        })
+        root.post { monitor.start() }
 
         countdown = TextView(this).apply {
             setTextColor(Earth.TEXT)
@@ -9206,6 +9389,9 @@ class CaptureActivity : Activity() {
     private val REST_AFTER_MS = 180_000L
 
     override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean {
+        // A touch on a monitor showing the clean picture is the monitor's, never the
+        // phone's: Android lays it on the phone's screen, over whatever button is there.
+        if (::monitor.isInitialized && monitor.swallow(ev)) return true
         // A touch that only wakes the screen must not also press what it landed on:
         // reaching for a dark phone would otherwise fire the shutter or, worse, an
         // aimed reshoot -- which overwrites a frame that cannot be taken again.
@@ -9859,6 +10045,7 @@ class CaptureActivity : Activity() {
         // Back on the capture screen, so the clock starts again.
         touchRest()
         refVideo.update()
+        monitorReviewFrame()
     }
 
     /**
@@ -10700,6 +10887,7 @@ class CaptureActivity : Activity() {
             reviewImage.setImageBitmap(
                 if (pixelPeek) pixelCrop(fs[reviewIndex]) ?: medium(fs[reviewIndex])
                 else medium(fs[reviewIndex]))
+            monitorReviewFrame()
         }
         // The run the animator is marking out by dragging only appears on the strip
         // when the strip is repainted, and the scrub path deliberately does not repaint
@@ -10712,8 +10900,9 @@ class CaptureActivity : Activity() {
     /** The label alone, without rebuilding the strip underneath the finger. */
     private fun updateReviewLabel(fs: List<File>) {
         // Every way Review changes its frame (a step, a scrub, playback, a jump) ends
-        // here, so the reference video follows from here too.
+        // here, so the reference video and the monitor follow from here too.
         if (::refVideo.isInitialized) refVideo.update()
+        monitorReviewFrame()
         val mark = if (markIn != null || markOut != null)
             "  ·  in ${markIn?.plus(1) ?: "-"} out ${markOut?.plus(1) ?: "-"}" else ""
         val hold = holdAt(reviewIndex)
@@ -14097,8 +14286,13 @@ class CaptureActivity : Activity() {
         // fixing the other two changed nothing on this path. The reopen is silent
         // while a warning is owed; the callback repaints once it expires.
         if (SystemClock.uptimeMillis() >= warningUntil) status.text = "${lens.label} — opening"
+        if (::monitor.isInitialized) {
+            monitor.setBufferSize(size)
+            controller.monitorSurface = monitor.liveSurface
+        }
         controller.open(lens, Surface(st)) { ok, msg ->
             runOnUiThread {
+                if (::monitor.isInitialized) monitor.cameraUp(ok && controller.monitorFed, controller.monitorRefused)
                 // A warning still owed the animator survives a SUCCESSFUL open --
                 // the thermal warning said moments earlier in onResume was being wiped
                 // by exactly this line, which is the bug warningUntil was added for and
@@ -15239,6 +15433,7 @@ class CaptureActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        inFront = false
         // The camera, and its light, are let go below; no timer is left behind.
         bash.stop()
         keyToLive()
@@ -15670,6 +15865,7 @@ class CaptureActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        inFront = true
         lastDisplayRotation = display?.rotation ?: -1
         getSystemService(android.hardware.display.DisplayManager::class.java)
             ?.registerDisplayListener(displayTurns, ui)
@@ -15726,6 +15922,7 @@ class CaptureActivity : Activity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        if (::monitor.isInitialized) monitor.stop()
         // Closed for good -- Back out of the app, not a turn of the phone -- so the
         // clipboard can no longer be pasted from: emptied (ClipboardLife).
         if (isFinishing && !isChangingConfigurations) {

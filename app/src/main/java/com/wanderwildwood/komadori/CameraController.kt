@@ -92,6 +92,41 @@ class CameraController(private val cm: CameraManager) {
     private var stillReader: ImageReader? = null
     private var rawReader: ImageReader? = null
     private var previewSurface: Surface? = null
+
+    /**
+     * A second screen's live picture (MonitorScreen), or null. It is fed from the
+     * preview's own stream by surface sharing, so it costs no extra stream; read when
+     * a session is made, so set it and reopen. A camera that will not share is not
+     * argued with: the session is made again as it always was, without it, and
+     * [monitorRefused] says so.
+     */
+    @Volatile var monitorSurface: Surface? = null
+
+    /** The monitor surface the running session feeds, or null. */
+    @Volatile private var sessionMonitor: Surface? = null
+
+    /** Whether the running session feeds the monitor. */
+    val monitorFed get() = sessionMonitor != null
+
+    /** This camera, opened last, would not share its preview with the monitor. */
+    @Volatile var monitorRefused = false
+        private set
+
+    private fun wantMonitor() = monitorSurface != null && !monitorRefused
+
+    /** The preview's output, shared with the monitor when [withMonitor]. */
+    private fun previewOut(preview: Surface, withMonitor: Boolean): OutputConfiguration =
+        OutputConfiguration(preview).apply {
+            openRoute?.physical?.let { setPhysicalCameraId(it) }
+            val m = monitorSurface
+            if (withMonitor && m != null) { enableSurfaceSharing(); addSurface(m) }
+        }
+
+    /** Every request that feeds the preview feeds the monitor with it. */
+    private fun targetPreview(b: CaptureRequest.Builder, preview: Surface) {
+        b.addTarget(preview)
+        sessionMonitor?.let { b.addTarget(it) }
+    }
     private var rawImage: android.media.Image? = null
     private var openLens: Lens? = null
     private var captureWatchdog: Runnable = Runnable {}
@@ -503,7 +538,7 @@ class CameraController(private val cm: CameraManager) {
         // this; these three were missed.
         val r = runCatching {
             val b = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
-            b.addTarget(preview)
+            targetPreview(b, preview)
             b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_AUTO)
             if (maxAfRegions > 0) b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(box))
@@ -638,7 +673,7 @@ class CameraController(private val cm: CameraManager) {
         val s = session ?: return@runCatching
         val preview = previewSurface ?: return@runCatching
         val r = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
-        r.addTarget(preview)
+        targetPreview(r, preview)
         r.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
         r.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
         r.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
@@ -815,6 +850,8 @@ class CameraController(private val cm: CameraManager) {
         handler.postDelayed(timeout, 10_000)
 
         previewSurface = preview
+        monitorRefused = false
+        sessionMonitor = null
         val chars = runCatching { cm.getCameraCharacteristics(route.charsId) }.getOrElse {
             onReady(false, "cannot read ${lens.label}: ${it.javaClass.simpleName}")
             return
@@ -929,18 +966,25 @@ class CameraController(private val cm: CameraManager) {
     private fun configure(
         seq: Int, d: CameraDevice, preview: Surface, reader: ImageReader,
         onReady: (Boolean, String) -> Unit,
+        withMonitor: Boolean = wantMonitor(),
     ) {
+        // Without the monitor, exactly as before it existed.
+        fun withoutMonitor(why: String) {
+            Log.i("komadori", "the monitor is left out: $why")
+            monitorRefused = true
+            configure(seq, d, preview, reader, onReady, withMonitor = false)
+        }
         try {
             // Through a logical camera, every stream is pinned to the one sensor,
             // so the lens never hands off to another mid-film.
             val physical = openRoute?.physical
             fun out(s: Surface) = OutputConfiguration(s).apply { physical?.let { setPhysicalCameraId(it) } }
             val outputs = buildList {
-                add(out(preview))
+                add(previewOut(preview, withMonitor))
                 add(out(reader.surface))
                 rawReader?.let { add(out(it.surface)) }
             }
-            d.createCaptureSession(SessionConfiguration(
+            val config = SessionConfiguration(
                 SessionConfiguration.SESSION_REGULAR, outputs, executor,
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(s: CameraCaptureSession) {
@@ -952,19 +996,27 @@ class CameraController(private val cm: CameraManager) {
                             return
                         }
                         session = s
+                        sessionMonitor = if (withMonitor) monitorSurface else null
                         startAutoPreview(d, s, preview)
                         onReady(true, "ready")
                     }
                     override fun onConfigureFailed(s: CameraCaptureSession) {
                         runCatching { s.close() }
+                        if (withMonitor && seq == openSeq) { withoutMonitor("the session failed"); return }
                         onReady(false, "session config failed")
                         // The device and both readers are still open and nothing else
                         // will close them: the failure path answered the caller and
                         // then leaked the camera, so a later open found it in use.
                         if (seq == openSeq) closeNow()
                     }
-                }))
+                })
+            if (withMonitor && runCatching { d.isSessionConfigurationSupported(config) }.getOrNull() == false) {
+                withoutMonitor("the camera says it cannot share its preview")
+                return
+            }
+            d.createCaptureSession(config)
         } catch (e: Exception) {
+            if (withMonitor && seq == openSeq) { withoutMonitor(e.javaClass.simpleName); return }
             onReady(false, "${e.javaClass.simpleName}: ${e.message}")
             // The device is open and installed, and the readers with it. A session
             // refused outright (setPhysicalCameraId naming a sensor the logical camera
@@ -990,7 +1042,7 @@ class CameraController(private val cm: CameraManager) {
         // onDisconnected, which says so properly.
         runCatching {
         val r = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
-        r.addTarget(preview)
+        targetPreview(r, preview)
         r.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
         r.set(CaptureRequest.CONTROL_AE_LOCK, false)
         r.set(CaptureRequest.CONTROL_AWB_LOCK, false)
@@ -1063,7 +1115,7 @@ class CameraController(private val cm: CameraManager) {
         // this; these three were missed.
         val r = runCatching {
             val b = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
-            b.addTarget(preview)
+            targetPreview(b, preview)
             b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
             b.set(CaptureRequest.CONTROL_AE_LOCK, true)
             b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
@@ -1131,7 +1183,7 @@ class CameraController(private val cm: CameraManager) {
         val s = session ?: return@runCatching
         val preview = previewSurface ?: return@runCatching
         val r = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
-        r.addTarget(preview)
+        targetPreview(r, preview)
         applyLock(r, l)
         runCatching { s.setRepeatingRequest(r.build(), cb, handler) }
     } }
@@ -1731,13 +1783,16 @@ class CameraController(private val cm: CameraManager) {
         val seq = openSeq
         val physical = openRoute?.physical
         fun out(s: Surface) = OutputConfiguration(s).apply { physical?.let { setPhysicalCameraId(it) } }
-        val config = runCatching {
+        // The monitor rides along when the phone will have it; a run is never refused
+        // for its sake, it just shows nothing new on the monitor while the run is made.
+        fun build(withMonitor: Boolean) = runCatching {
             SessionConfiguration(SessionConfiguration.SESSION_REGULAR,
-                listOf(out(preview), out(req.surface)), executor,
+                listOf(previewOut(preview, withMonitor), out(req.surface)), executor,
                 object : CameraCaptureSession.StateCallback() {
                     override fun onConfigured(s: CameraCaptureSession) {
                         if (seq != openSeq || auto !== st || st.ending) { runCatching { s.close() }; return }
                         session = s
+                        sessionMonitor = if (withMonitor) monitorSurface else null
                         settleAuto(st, d, s, preview)
                     }
                     override fun onConfigureFailed(s: CameraCaptureSession) {
@@ -1754,7 +1809,12 @@ class CameraController(private val cm: CameraManager) {
                         }.build()
                     }
                 }
-        }.getOrElse {
+        }.getOrNull()
+        val withMonitor = sessionMonitor != null
+        var config = (if (withMonitor) build(true) else null)
+        if (config != null && runCatching { d.isSessionConfigurationSupported(config) }.getOrNull() == false) config = null
+        if (config == null) config = build(false)
+        if (config == null) {
             autoActive = false
             req.onReady(false, AUTO_CAMERA, null)
             return
@@ -1824,7 +1884,7 @@ class CameraController(private val cm: CameraManager) {
         if (held != null) { streamAuto(st, d, s, preview, held, heldLock = true, settled = true); return }
         val request = runCatching {
             d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).also {
-                it.addTarget(preview)
+                targetPreview(it, preview)
                 applyAutoModes(it)
                 setAutoRange(it, st.req)
                 applySteady(it)
@@ -1888,7 +1948,7 @@ class CameraController(private val cm: CameraManager) {
         var info = AutoInfo(false, false, 0L, 0, false, false, settled)
         val builder = runCatching {
             val r = d.createCaptureRequest(CameraDevice.TEMPLATE_RECORD)
-            r.addTarget(preview)
+            targetPreview(r, preview)
             if (l != null) {
                 applyLock(r, l)
                 // The animator's own Lock carries the trims made since; values settled
@@ -2012,7 +2072,11 @@ class CameraController(private val cm: CameraManager) {
      * reader and the raw reader, exactly as [configure] makes it. Making it closes
      * the one before it, once that one's frames in flight have been delivered.
      */
-    private fun restoreSession(d: CameraDevice, preview: Surface, then: (Boolean) -> Unit) {
+    private fun restoreSession(
+        d: CameraDevice, preview: Surface,
+        withMonitor: Boolean = wantMonitor(),
+        then: (Boolean) -> Unit,
+    ) {
         val seq = openSeq
         val reader = stillReader
         if (reader == null) { then(false); return }
@@ -2028,7 +2092,7 @@ class CameraController(private val cm: CameraManager) {
             val physical = openRoute?.physical
             fun out(s: Surface) = OutputConfiguration(s).apply { physical?.let { setPhysicalCameraId(it) } }
             val outputs = buildList {
-                add(out(preview))
+                add(previewOut(preview, withMonitor))
                 add(out(reader.surface))
                 rawReader?.let { add(out(it.surface)) }
             }
@@ -2038,15 +2102,26 @@ class CameraController(private val cm: CameraManager) {
                     override fun onConfigured(s: CameraCaptureSession) {
                         if (seq != openSeq) { runCatching { s.close() }; then(false); return }
                         session = s
+                        sessionMonitor = if (withMonitor) monitorSurface else null
                         restorePreview()
                         then(true)
                     }
                     override fun onConfigureFailed(s: CameraCaptureSession) {
                         runCatching { s.close() }
+                        if (withMonitor && seq == openSeq) {
+                            monitorRefused = true
+                            restoreSession(d, preview, withMonitor = false, then = then)
+                            return
+                        }
                         lostIt("session config failed")
                     }
                 }))
         } catch (e: Exception) {
+            if (withMonitor && seq == openSeq) {
+                monitorRefused = true
+                restoreSession(d, preview, withMonitor = false, then = then)
+                return
+            }
             lostIt(e.javaClass.simpleName)
         }
     }
