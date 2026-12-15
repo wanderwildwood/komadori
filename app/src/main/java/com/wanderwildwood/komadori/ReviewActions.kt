@@ -32,6 +32,9 @@ enum class ReviewAction(val place: Place) {
     TIMING(Place.FILM),
     FRAMES(Place.FILM),
     EXPORT(Place.FILM),
+    // Cuts (12-15): where a cut back is brought back from or dropped. On the screen
+    // only while the film has a kept cut (ReviewControls.showCuts).
+    KEPT_CUTS(Place.FILM),
     MORE(Place.FILM),
 
     // Behind Move.
@@ -51,8 +54,6 @@ enum class ReviewAction(val place: Place) {
     FLICKER(Place.MORE),
     DOPE_SHEET(Place.MORE),
     RANGE(Place.MORE),
-    // Where a cut back is brought back from or dropped (12-14); after the brief's nine.
-    KEPT_CUTS(Place.MORE),
     MATCH_EXPOSURE(Place.MORE),
     RESTORE_EXPOSURE(Place.MORE),
     CHECK_DRIFT(Place.MORE),

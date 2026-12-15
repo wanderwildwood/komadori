@@ -289,6 +289,11 @@
     <string name="set_interval">Interval</string>
     <string name="set_test_shots">Test shots</string>
     <string name="set_new_hold">New frames hold</string>
+    <string name="set_bash_light">Bash light</string>
+    <string name="bash_no_light">This lens has no light beside it</string>
+    <string name="bash_on">Bash light on: the torch lights the set, and goes dark for each shot</string>
+    <string name="bash_off">Bash light off</string>
+    <string name="bash_slept">Bash light out after 2 quiet minutes. Touch the screen or take a frame to light it.</string>
     <string name="new_hold_ones">On ones</string>
     <string name="new_hold_n">On %1$ds</string>
     <string name="new_hold_msg_ones">New frames hold one beat: shooting on ones</string>
@@ -411,6 +416,7 @@
     <string name="review_next">Next</string>
     <string name="review_delete">Delete</string>
     <string name="review_move">Move</string>
+    <string name="review_cuts">Cuts</string>
     <string name="review_cut_back">Cut back</string>
     <string name="cut_back_title">Cut back to frame %1$d?</string>
     <plurals name="cut_back_message">
@@ -422,11 +428,6 @@
         <item quantity="one">1 frame set aside. Carry on from frame %2$d.</item>
         <item quantity="other">%1$d frames set aside. Carry on from frame %2$d.</item>
     </plurals>
-    <plurals name="kept_cuts">
-        <item quantity="one">Kept cuts (%1$d)</item>
-        <item quantity="other">Kept cuts (%1$d)</item>
-    </plurals>
-    <string name="kept_cuts_none">Kept cuts</string>
     <string name="kept_cuts_empty">No kept cuts. Cut back sets frames aside here.</string>
     <string name="kept_cuts_title">Kept cuts</string>
     <plurals name="kept_cut_row">

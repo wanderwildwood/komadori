@@ -74,10 +74,27 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
     /** The film's group, in ReviewActions.film order. */
     private val filmGroup: List<Pair<ReviewAction, TextView>> = ReviewActions.film.map(::actionButton)
 
+    /** Buttons left off the screen while they have nothing to do: Cuts, until a cut is kept. */
+    private val hidden = mutableSetOf(ReviewAction.KEPT_CUTS)
+
+    /** The film's group as it is on the screen. */
+    private val shownFilm get() = filmGroup.filter { it.first !in hidden }
+
     private val transport = listOf(prev, play, next)
 
     /** Transport, the frame's group, the film's: the order ReviewLayout's indices count in. */
-    private val buttons: List<TextView> = transport + frameGroup.map { it.second } + filmGroup.map { it.second }
+    private val buttons: List<TextView> get() = transport + frameGroup.map { it.second } + shownFilm.map { it.second }
+
+    /**
+     * Cuts is on the screen only while the film has a kept cut, so the bar is as it
+     * always was until there is something to bring back. True when that changed, and
+     * the buttons need laying out again ([arrange] does it on its next call).
+     */
+    fun showCuts(shown: Boolean): Boolean {
+        val changed = if (shown) hidden.remove(ReviewAction.KEPT_CUTS) else hidden.add(ReviewAction.KEPT_CUTS)
+        if (changed) arranged = null
+        return changed
+    }
 
     private fun groupLabel() = TextView(ctx).apply {
         textSize = 12f
@@ -323,7 +340,7 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
         fun b(v: TextView) =
             if (v === play) ReviewLayout.Button(playWord, PLAY_EXTRA_DP, PLAY_STRETCH)
             else ReviewLayout.Button(v.text.toString().substringBefore('\n'))
-        return listOf(transport.map(::b), frameGroup.map { b(it.second) }, filmGroup.map { b(it.second) })
+        return listOf(transport.map(::b), frameGroup.map { b(it.second) }, shownFilm.map { b(it.second) })
     }
 
     /** The arrangement for a screen. */
@@ -342,6 +359,7 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
             ReviewAction.TIMING -> Icons.TIMING
             ReviewAction.FRAMES -> Icons.FRAMES
             ReviewAction.EXPORT -> Icons.EXPORT
+            ReviewAction.KEPT_CUTS -> Icons.CUTS
             ReviewAction.MORE -> Icons.MORE
             else -> null
         }

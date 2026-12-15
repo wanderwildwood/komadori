@@ -538,6 +538,17 @@ class CaptureActivity : Activity() {
     private var rotationNudge = 0
     private val ui = Handler(Looper.getMainLooper())
 
+    /**
+     * Bash light, from Tools: the torch on the set between shots, dark for each shot.
+     * Not remembered between visits, so the app never opens with a light burning that
+     * nobody asked for that time.
+     */
+    private val bash by lazy {
+        BashLight({ r, ms -> ui.postDelayed(r, ms) }, { ui.removeCallbacks(it) },
+            { if (::controller.isInitialized) controller.setTorch(it) },
+            { say(getString(R.string.bash_slept)); toolsSheet?.refresh() })
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         cm = getSystemService(CameraManager::class.java)
@@ -2961,7 +2972,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 431
+        val EXPECTED_CHECKS = 440
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -3530,15 +3541,21 @@ class CaptureActivity : Activity() {
         })
         steps.add("check the action row, More and Move hold every action" to {
             val row = ReviewActions.buttons.map { reviewUi.button(it) }
-            check("row: every row action has a button", row.size == 9 && row.all { it != null },
+            check("row: every row action has a button", row.size == 10 && row.all { it != null },
                 "${row.count { it != null }} of ${row.size}")
             val shown = reviewUi.labels()
-            val wanted = listOf("Prev", "Play", "Next") + ReviewActions.buttons.map { reviewAct(it).first }
+            // Cuts only while the film has a kept cut.
+            val cutsUp = keptCuts().isNotEmpty()
+            val wanted = listOf("Prev", "Play", "Next") + ReviewActions.buttons
+                .filter { cutsUp || it != ReviewAction.KEPT_CUTS }.map { reviewAct(it).first }
             check("row: the transport and the actions are all labelled", shown == wanted,
                 "$shown vs $wanted")
             // Whole and on the screen: a button the bar's edge cuts is a button that
             // cannot be read, and on a narrow screen that is the failure to expect.
-            val clipped = (row.filterNotNull() + playButton).filter { b ->
+            // Cuts is left off the screen while no cut is kept; it is not clipped then.
+            val onScreen = ReviewActions.buttons.filter { cutsUp || it != ReviewAction.KEPT_CUTS }
+                .mapNotNull { reviewUi.button(it) }
+            val clipped = (onScreen + playButton).filter { b ->
                 val r = android.graphics.Rect()
                 val visible = b.getGlobalVisibleRect(r)
                 !b.isShown || !visible || b.width <= 0 || r.width() < b.width || r.height() < b.height
@@ -3562,7 +3579,7 @@ class CaptureActivity : Activity() {
                 }
             }
             check("icons: every Review button wears its icon, whole inside the button",
-                bare.isEmpty() && reviewUi.lines().flatten().size == 12,
+                bare.isEmpty() && reviewUi.lines().flatten().size == 12 + (if (keptCuts().isNotEmpty()) 1 else 0),
                 bare.joinToString(",") { "${it.text.toString().substringBefore('\n')}:${ReviewButtons.iconAt(it)}" })
             // Where the bar is: under the picture upright, beside it on a screen on
             // its side, where a bar along the bottom hid most of the frame.
@@ -3718,7 +3735,7 @@ class CaptureActivity : Activity() {
         })
 
         // ---- Cut back (12-14): set aside, listed, brought back, undone and redone, as the
-        // confirm's button does it. Nine checks, all made unconditionally; the film ends as it began.
+        // confirm's button does it. Ten checks, all made unconditionally; the film ends as it began.
         steps.add("open Review on the first frame, for Cut back" to {
             openReview()
             reviewIndex = 0
@@ -3736,15 +3753,18 @@ class CaptureActivity : Activity() {
             check("cut back: the rest is a kept cut, after frame 1",
                 keptCuts().size == had + 1 && cut?.count == before.size - 1 && cut.after == 1, "$cut")
             openReview()
-            openFrameMenu()
-            val listed = resources.getQuantityString(R.plurals.kept_cuts, had + 1, had + 1)
-            check("cut back: More lists Kept cuts, counted", texts(reviewPanel).any { it == listed }, "${texts(reviewPanel)}")
-            closeInBar()
+            val cuts = reviewUi.button(ReviewAction.KEPT_CUTS)
+            check("cut back: Cuts joins the film's group, before More",
+                cuts?.isShown == true && reviewUi.lines().flatten().let { f ->
+                    f.indexOf(cuts) >= 0 && f.indexOf(cuts) == f.indexOf(reviewUi.button(ReviewAction.MORE)) - 1 },
+                "${reviewUi.lines().flatten().map { it.text.toString().substringBefore('\n') }}")
             cut?.let { bringBack(it) }
             check("cut back: Bring back puts every frame back in its place", frames().map { it.length() } == before,
                 "${frames().size} of ${before.size}")
             check("cut back: with nothing shot since, no cut is set aside in its place", keptCuts().size == had,
                 "${keptCuts()}")
+            check("cut back: and Cuts leaves the film's group once no cut is kept",
+                cuts?.isShown == (had > 0), "${cuts?.isShown} with $had kept before")
             reviewUi.undo.performClick()
             check("cut back: Undo sets them aside again",
                 frames().map { it.length() } == before.take(1) && keptCuts().size == had + 1, "${frames().size}")
@@ -3775,10 +3795,12 @@ class CaptureActivity : Activity() {
                     first.all { it === playButton || it.width < playButton.width },
                 "${first.map { "${it.text}:${it.width}" }}")
             val frameSet = ReviewActions.frame.mapNotNull { reviewUi.button(it) }
-            val filmSet = ReviewActions.film.mapNotNull { reviewUi.button(it) }
+            // Cuts is in the film's group only while a cut is kept.
+            val filmSet = ReviewActions.film.mapNotNull { reviewUi.button(it) }.filter { it.isShown }
+            val filmWant = 4 + (if (keptCuts().isNotEmpty()) 1 else 0)
             val under = lines.drop(1)
             check("groups: the frame's five and the film's four follow in order, no line mixing the two",
-                under.flatten() == frameSet + filmSet && frameSet.size == 5 && filmSet.size == 4 &&
+                under.flatten() == frameSet + filmSet && frameSet.size == 5 && filmSet.size == filmWant &&
                     under.all { line -> line.all { it in frameSet } || line.all { it in filmSet } },
                 "${under.map { line -> line.map { it.text.toString().substringBefore('\n') } }}")
             check("groups: each has its label, the frame's saying which frame",
@@ -4027,6 +4049,53 @@ class CaptureActivity : Activity() {
             closeInBar()
             markIn = null; markOut = null; scope = Scope.FRAME
             closeReview()
+        })
+
+        // ---- Bash light (12-15): the torch between shots, dark for each shot, out after
+        // two quiet minutes. Eight checks, all made unconditionally: on a lens with no
+        // light they check that it says so and stays off. The film ends as it began.
+        var bashFrames = 0
+        var bashTorch = false
+        steps.add("switch Bash light on, as its Tools chip does" to {
+            closeReview()
+            clearAim()
+            bashTorch = controller.hasTorch
+            bashFrames = frames().size
+            val row = settingRow(SettingId.BASH_LIGHT)
+            if (SettingsLayout.blocked(row) == null) settingAction(SettingId.BASH_LIGHT)
+        })
+        steps.add("Bash light is lit; take a frame under it" to {
+            val row = settingRow(SettingId.BASH_LIGHT)
+            check("bash: on, the torch is lit (a lens without one says why and stays off)",
+                if (bashTorch) bash.lit && controller.torchLit
+                else !bash.on && !controller.torchLit && SettingsLayout.blocked(row) == getString(R.string.bash_no_light),
+                "torch=$bashTorch on=${bash.on} lit=${controller.torchLit}")
+            shoot()
+        })
+        steps.add("the frame landed, and the light is back" to {
+            check("bash: the frame landed", frames().size == bashFrames + 1, "${frames().size} vs $bashFrames")
+            check("bash: the shot waited until the camera's own frames showed the light out",
+                if (bashTorch) controller.lastDark == "frames" else controller.lastDark.isEmpty() || !bash.on,
+                controller.lastDark)
+            check("bash: lit again once the frame is in", controller.torchLit == bashTorch,
+                "${controller.torchLit}")
+            bash.sleepNow()
+        })
+        steps.add("two quiet minutes put it out; a touch brings it back" to {
+            check("bash: two quiet minutes put it out, and it stays on in Tools",
+                !controller.torchLit && (bash.on == bashTorch) && (bash.asleep == bashTorch),
+                "lit=${controller.torchLit} on=${bash.on} asleep=${bash.asleep}")
+            touchRest()
+        })
+        steps.add("switch Bash light off, and take back the frame" to {
+            check("bash: a touch lights it again", controller.torchLit == bashTorch, "${controller.torchLit}")
+            if (bash.on) settingAction(SettingId.BASH_LIGHT)
+            undoLastShot()
+        })
+        steps.add("Bash light is off and the film as it was" to {
+            check("bash: switched off, the torch is out", !bash.on && !controller.torchLit,
+                "on=${bash.on} lit=${controller.torchLit}")
+            check("bash: the film is as it was", frames().size == bashFrames, "${frames().size} vs $bashFrames")
         })
 
         // ---- Export, as its own page ----
@@ -6624,6 +6693,10 @@ class CaptureActivity : Activity() {
             SettingId.AUTO_SHOOT -> SettingRow(id, value =
                 if (autoRate == 0) getString(R.string.set_off) else getString(R.string.auto_rate, autoRate))
             SettingId.TEST_SHOTS -> SettingRow(id, on = testMode)
+            // Kept usable while on, so a lens without a light can still switch it off.
+            SettingId.BASH_LIGHT -> SettingRow(id, on = bash.on,
+                enabled = bash.on || (::controller.isInitialized && controller.hasTorch),
+                reason = getString(R.string.bash_no_light))
             SettingId.NEW_HOLD -> SettingRow(id, value =
                 if (newHold == 1) getString(R.string.new_hold_ones) else getString(R.string.new_hold_n, newHold))
             SettingId.MANUAL_CONTROLS -> SettingRow(id, on = manualPanel.visibility == View.VISIBLE)
@@ -6716,6 +6789,10 @@ class CaptureActivity : Activity() {
             SettingId.INTERVAL -> openIntervalPanel()
             SettingId.AUTO_SHOOT -> openAutoPanel()
             SettingId.NEW_HOLD -> setNewHold(if (newHold >= NEW_HOLD_MAX) 1 else newHold + 1)
+            SettingId.BASH_LIGHT -> {
+                bash.set(!bash.on)
+                say(getString(if (bash.on) R.string.bash_on else R.string.bash_off))
+            }
             SettingId.TEST_SHOTS -> {
                 testMode = !testMode
                 status.text = getString(if (testMode) R.string.set_test_msg_on else R.string.set_test_msg_off)
@@ -8833,6 +8910,9 @@ class CaptureActivity : Activity() {
 
     /** Something happened, so the screen is wanted. Restart the clock. */
     private fun touchRest() {
+        // Any touch, key or shot is someone at the rig: the bash light's two minutes
+        // start again, and a light that went out comes back.
+        bash.stirred()
         setScreenRest(false)
         ui.removeCallbacks(restNow)
         if (restEnabled && ::reviewBar.isInitialized &&
@@ -11424,9 +11504,7 @@ class CaptureActivity : Activity() {
         ReviewAction.DELETE -> named(R.string.review_delete) { deleteWithUndo() }
         ReviewAction.MOVE -> named(R.string.review_move) { openMoveMenu() }
         ReviewAction.CUT_BACK -> named(R.string.review_cut_back) { confirmCutBack() }
-        ReviewAction.KEPT_CUTS -> keptCuts().size.let { k ->
-            if (k == 0) getString(R.string.kept_cuts_none) else resources.getQuantityString(R.plurals.kept_cuts, k, k)
-        } to { openKeptCuts() }
+        ReviewAction.KEPT_CUTS -> named(R.string.review_cuts) { openKeptCuts() }
         ReviewAction.RESHOOT -> named(R.string.review_reshoot) { haltPlayback(); armAim(Aim.REPLACE) }
         ReviewAction.INSERT -> named(R.string.review_insert) { haltPlayback(); armAim(Aim.INSERT_AFTER) }
         ReviewAction.MORE -> named(R.string.review_more) { openFrameMenu() }
@@ -11831,6 +11909,8 @@ class CaptureActivity : Activity() {
         // would take back now is something else.
         if (line != null) reviewUi.hideUndo()
         reviewUi.showHistory(historyState.undo != null, historyState.redo != null, historyLine)
+        // Cuts joins the film's group while a cut is kept, and leaves once none is.
+        if (reviewUi.showCuts(keptCuts().isNotEmpty())) arrangeReview()
     }
 
     /** Take back the last edit to the film, whatever it was. */
@@ -14235,6 +14315,8 @@ class CaptureActivity : Activity() {
         // advanced a running focus pull and burned an increment step.
         val tookAim = aim
         val tookIndex = aimIndex
+        // A shot from the interval or the self-timer counts as someone at work too.
+        bash.stirred()
         controller.capture { shot, dng ->
             // Counted from here until it is filed; see blockedByWork.
             landing.incrementAndGet()
@@ -14583,6 +14665,8 @@ class CaptureActivity : Activity() {
 
     override fun onPause() {
         super.onPause()
+        // The camera, and its light, are let go below; no timer is left behind.
+        bash.stop()
         getSystemService(android.hardware.display.DisplayManager::class.java)
             ?.unregisterDisplayListener(displayTurns)
         // Nothing may keep running once the app is not in front: an unattended timer
@@ -15016,6 +15100,8 @@ class CaptureActivity : Activity() {
             ?.registerDisplayListener(displayTurns, ui)
         // Reopen whatever lens was in use; the camera was released on pause.
         if (::preview.isInitialized && preview.isAvailable) current?.let { select(it) }
+        // The light comes back with the camera; its two minutes start again with it.
+        bash.stirred()
         if (histogramOn) ui.post(histogramTick)
         // The lock survives a pause, so the watch on it should too.
         if (focusLockedAt != null && trackTemplate != null) {

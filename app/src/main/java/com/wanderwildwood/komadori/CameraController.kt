@@ -182,6 +182,7 @@ class CameraController(private val cm: CameraManager) {
             ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) == true
         canPinRawBoost =
             chars.get(CameraCharacteristics.CONTROL_POST_RAW_SENSITIVITY_BOOST_RANGE) != null
+        hasTorch = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
 
         Log.i("komadori.hold", "holds: " + pinnedStageNames().joinToString(" "))
     }
@@ -192,6 +193,33 @@ class CameraController(private val cm: CameraManager) {
     private var canDisableEffect = false
     private var canLockBlackLevel = false
     private var canPinRawBoost = false
+
+    /** Whether this lens has a light beside it for the bash light (a front lens has none). */
+    @Volatile var hasTorch = false
+        private set
+
+    /**
+     * Whether the bash light is lit in the preview now: what was asked for, except
+     * while a shot is being taken in the dark. Read by every request through
+     * [applySteady], so a sweep or a lock that replaces the preview keeps it.
+     */
+    @Volatile var torchLit = false
+        private set
+
+    /** What the bash light was last asked to be; a shot puts this back when it lands. */
+    @Volatile private var torchWanted = false
+
+    /**
+     * How the last shot under the bash light knew the light was out: "frames" when the
+     * camera's own frames showed it, "ceiling" when it waited out [DARK_CEILING_MS].
+     * For the harness and the log; a phone that always says "ceiling" reports too little.
+     */
+    @Volatile var lastDark = ""
+        private set
+
+    /** Between a press and the shot itself, while the light goes dark. */
+    @Volatile private var darkening = false
+    private var darkSeq = 0
 
     /**
      * Stop the picture itself from moving or being re-processed between frames.
@@ -221,6 +249,68 @@ class CameraController(private val cm: CameraManager) {
             CameraMetadata.CONTROL_SCENE_MODE_DISABLED)
         if (canDisableEffect) r.set(CaptureRequest.CONTROL_EFFECT_MODE,
             CameraMetadata.CONTROL_EFFECT_MODE_OFF)
+        // Set on every request, the still's included, so that nothing a vendor
+        // template carries can light it for a shot or leave it burning after one.
+        if (hasTorch) r.set(CaptureRequest.FLASH_MODE,
+            if (torchLit) CameraMetadata.FLASH_MODE_TORCH else CameraMetadata.FLASH_MODE_OFF)
+    }
+
+    /** Light or put out the bash light. A press in flight puts it back itself when its frame lands. */
+    fun setTorch(on: Boolean) {
+        handler.post {
+            torchWanted = on
+            if (!darkening && !capturing) relight(on)
+        }
+    }
+
+    private fun relight(on: Boolean, cb: CameraCaptureSession.CaptureCallback? = null) {
+        if (torchLit == on && cb == null) return
+        torchLit = on
+        // A focus sweep, a lock being read and an auto-shoot run each own the
+        // repeating request for a moment, and each puts the preview back through
+        // restorePreview when it is done, which reads torchLit then.
+        if (focusTimeout != null || abortLock != null || auto != null) return
+        restorePreview(cb)
+    }
+
+    /**
+     * Put the light out and wait until the camera's own frames say it is out, then
+     * [go]. The torch is a request like any other: it goes dark only when a request
+     * without it reaches the sensor, several frames after it is sent, so a still sent
+     * at once would catch the light. Counted on frames, with a ceiling for a camera
+     * that reports too little: with exposure on auto it also waits for exposure to
+     * settle on the darker set, since the frame is taken in the dark.
+     */
+    private fun darkThen(go: () -> Unit) {
+        val dseq = ++darkSeq
+        darkening = true
+        var dark = 0
+        var done = false
+        val finish = Runnable {
+            if (done || dseq != darkSeq) return@Runnable
+            done = true
+            darkening = false
+            lastDark = if (dark >= DARK_FRAMES) "frames" else "ceiling"
+            Log.i("komadori", "bash light: dark for the shot after $dark frame(s), by $lastDark")
+            go()
+        }
+        val cb = object : CameraCaptureSession.CaptureCallback() {
+            override fun onCaptureCompleted(cs: CameraCaptureSession, rq: CaptureRequest, t: TotalCaptureResult) {
+                if (done || dseq != darkSeq) return
+                if (rq.get(CaptureRequest.FLASH_MODE) == CameraMetadata.FLASH_MODE_TORCH) return
+                dark++
+                val settled = locked != null || t.get(CaptureResult.CONTROL_AE_STATE).let {
+                    it == null || it == CaptureResult.CONTROL_AE_STATE_CONVERGED ||
+                        it == CaptureResult.CONTROL_AE_STATE_LOCKED
+                }
+                if (dark >= DARK_FRAMES && settled) {
+                    handler.removeCallbacks(finish)
+                    finish.run()
+                }
+            }
+        }
+        handler.postDelayed(finish, DARK_CEILING_MS)
+        relight(false, cb)
     }
 
     /** A human-readable list of what is actually being held fixed. */
@@ -366,9 +456,9 @@ class CameraController(private val cm: CameraManager) {
      * a failure or a timeout it was not, so the shoot carried on with the status line
      * claiming an exposure lock the camera was no longer holding.
      */
-    private fun restorePreview() {
+    private fun restorePreview(cb: CameraCaptureSession.CaptureCallback? = null) {
         val l = locked
-        if (l != null) pin(l) else resumeAuto()
+        if (l != null) pin(l, cb) else resumeAuto(cb)
     }
 
     /**
@@ -541,7 +631,7 @@ class CameraController(private val cm: CameraManager) {
         onDone?.invoke()
     } }
 
-    private fun resumeAuto() { runCatching {
+    private fun resumeAuto(cb: CameraCaptureSession.CaptureCallback? = null) { runCatching {
         // An auto-shoot run owns the repeating request; what changed is applied when it ends.
         if (auto != null) return@runCatching
         val d = device ?: return@runCatching
@@ -561,7 +651,7 @@ class CameraController(private val cm: CameraManager) {
             r.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_AUTO)
         }
         applySteady(r)
-        runCatching { s.setRepeatingRequest(r.build(), null, handler) }
+        runCatching { s.setRepeatingRequest(r.build(), cb, handler) }
     } }
 
     /** Largest preview size that fits under [cap], matching the still aspect ratio. */
@@ -1031,7 +1121,7 @@ class CameraController(private val cm: CameraManager) {
     }
 
     /** Every frame from here is driven by literal values, with auto switched off. */
-    private fun pin(l: Locked) { runCatching {
+    private fun pin(l: Locked, cb: CameraCaptureSession.CaptureCallback? = null) { runCatching {
         // Wrapped whole. Only setRepeatingRequest was guarded, and it is
         // createCaptureRequest that throws on a device closed since the null check
         // two lines above it.
@@ -1043,7 +1133,7 @@ class CameraController(private val cm: CameraManager) {
         val r = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
         r.addTarget(preview)
         applyLock(r, l)
-        runCatching { s.setRepeatingRequest(r.build(), null, handler) }
+        runCatching { s.setRepeatingRequest(r.build(), cb, handler) }
     } }
 
     private fun applyLock(r: CaptureRequest.Builder, l: Locked) {
@@ -1205,7 +1295,19 @@ class CameraController(private val cm: CameraManager) {
 
     fun capture(onFrame: (jpeg: ByteArray?, dng: ByteArray?) -> Unit) {
         captureRequested = true
-        handler.post { captureNow(onFrame) }
+        handler.post {
+            // A second press while the light goes dark is a double press, dropped as
+            // captureNow drops one during a capture.
+            if (darkening) return@post onFrame(null, null)
+            if (!torchLit || capturing || auto != null) return@post captureNow(onFrame)
+            darkThen {
+                captureNow { jpeg, dng ->
+                    // Lit again once the frame is in hand, whatever became of it.
+                    relight(torchWanted)
+                    onFrame(jpeg, dng)
+                }
+            }
+        }
     }
 
     private fun captureNow(onFrame: (jpeg: ByteArray?, dng: ByteArray?) -> Unit) {
@@ -1954,6 +2056,12 @@ class CameraController(private val cm: CameraManager) {
         const val AUTO_BUSY = "busy"
         const val AUTO_CONFIG = "config"
         const val AUTO_CAMERA = "camera"
+
+        /** Frames seen without the light before a shot is taken in the dark. */
+        const val DARK_FRAMES = 2
+
+        /** The longest a press waits for the light to go out; then it shoots anyway. */
+        const val DARK_CEILING_MS = 1500L
     }
 
     /** JPEG_ORIENTATION degrees to the EXIF constant DngCreator expects. */
