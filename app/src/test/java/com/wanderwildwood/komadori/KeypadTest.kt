@@ -38,6 +38,44 @@ class KeypadTest {
         assertEquals(Keypad.Key.STEP_BACK, Keypad.keyFor(KeyEvent.KEYCODE_1))
     }
 
+    @Test fun `in its arrow mode the keypad's digits still do their jobs`() {
+        val arrows = mapOf(
+            KeyEvent.KEYCODE_MOVE_END to Keypad.Key.STEP_BACK,
+            KeyEvent.KEYCODE_DPAD_DOWN to Keypad.Key.STEP_FORWARD,
+            KeyEvent.KEYCODE_PAGE_DOWN to Keypad.Key.LIVE,
+            KeyEvent.KEYCODE_INSERT to Keypad.Key.PLAY,
+            KeyEvent.KEYCODE_DPAD_LEFT to Keypad.Key.AUTO_TOGGLE,
+            KeyEvent.KEYCODE_DPAD_RIGHT to Keypad.Key.SHORT_PLAY,
+            KeyEvent.KEYCODE_MOVE_HOME to Keypad.Key.BLACK,
+            KeyEvent.KEYCODE_DPAD_UP to Keypad.Key.LOOP,
+            KeyEvent.KEYCODE_PAGE_UP to Keypad.Key.CUT_BACK,
+            KeyEvent.KEYCODE_FORWARD_DEL to Keypad.Key.HIGH_RES,
+        )
+        for ((code, key) in arrows) {
+            assertEquals("$code from the keypad", key, Keypad.keyFor(code, arrows = true))
+        }
+        // From anything else the arrows keep their own meaning, and forward-delete deletes.
+        for (code in arrows.keys - KeyEvent.KEYCODE_FORWARD_DEL) assertNull("$code", Keypad.keyFor(code))
+        assertEquals(Keypad.Key.DELETE, Keypad.keyFor(KeyEvent.KEYCODE_FORWARD_DEL))
+        // The digits themselves are unchanged in either mode, and bs stays Delete.
+        assertEquals(Keypad.Key.LOOP, Keypad.keyFor(KeyEvent.KEYCODE_NUMPAD_8, arrows = true))
+        assertEquals(Keypad.Key.DELETE, Keypad.keyFor(KeyEvent.KEYCODE_DEL, arrows = true))
+    }
+
+    @Test fun `the Dragonframe keypad is known over Bluetooth by name and over USB by its ids`() {
+        assertTrue(Keypad.isDragonframe("DFB-02 Keyboard", 0x0A5C, 0x8502))
+        assertTrue(Keypad.isDragonframe("SONiX", 0x05A4, 0xFB02))
+        assertFalse(Keypad.isDragonframe("SONiX", 0x0C45, 0x7603))
+        assertFalse(Keypad.isDragonframe("Keychron K3", 0x05AC, 0x024F))
+        assertFalse(Keypad.isDragonframe(null, 0, 0))
+    }
+
+    @Test fun `Num Lock is ignored without a word, other strangers are not`() {
+        assertTrue(Keypad.ignored(KeyEvent.KEYCODE_NUM_LOCK))
+        assertFalse(Keypad.ignored(KeyEvent.KEYCODE_NUMPAD_MULTIPLY))
+        assertFalse(Keypad.ignored(KeyEvent.KEYCODE_TAB))
+    }
+
     @Test fun `stepping back from live starts on the last frame and stops at the first`() {
         val s = Keypad.Stepper()
         assertTrue(s.live)

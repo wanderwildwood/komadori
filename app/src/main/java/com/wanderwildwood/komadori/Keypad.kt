@@ -24,7 +24,8 @@ object Keypad {
      * keyboard's top row count as the keypad's, since a keypad with Num Lock in an odd
      * state, or a phone keyboard, may send those instead.
      */
-    fun keyFor(code: Int): Key? = when (code) {
+    fun keyFor(code: Int, arrows: Boolean = false): Key? =
+        (if (arrows) arrowKeyFor(code) else null) ?: when (code) {
         KeyEvent.KEYCODE_NUMPAD_1, KeyEvent.KEYCODE_1 -> Key.STEP_BACK
         KeyEvent.KEYCODE_NUMPAD_2, KeyEvent.KEYCODE_2 -> Key.STEP_FORWARD
         KeyEvent.KEYCODE_NUMPAD_3, KeyEvent.KEYCODE_3 -> Key.LIVE
@@ -42,6 +43,44 @@ object Keypad {
         KeyEvent.KEYCODE_NUMPAD_DIVIDE, KeyEvent.KEYCODE_SLASH -> Key.MUTE
         else -> null
     }
+
+    /**
+     * The keypad's own Num Lock button flips it into a second mode, where each digit
+     * sends the navigation key printed under it on a computer keypad (7 Home, 8 Up, 9
+     * Page Up, 4 Left, 6 Right, 1 End, 2 Down, 3 Page Down, 0 Insert, . Delete). A
+     * bumped Num Lock must not leave the keys dead in the middle of a shoot, so these
+     * count as the digits too, but only from the Dragonframe keypad: a real keyboard's
+     * arrows keep their own meaning.
+     */
+    private fun arrowKeyFor(code: Int): Key? = when (code) {
+        KeyEvent.KEYCODE_MOVE_END -> Key.STEP_BACK
+        KeyEvent.KEYCODE_DPAD_DOWN -> Key.STEP_FORWARD
+        KeyEvent.KEYCODE_PAGE_DOWN -> Key.LIVE
+        KeyEvent.KEYCODE_INSERT -> Key.PLAY
+        KeyEvent.KEYCODE_DPAD_LEFT -> Key.AUTO_TOGGLE
+        KeyEvent.KEYCODE_DPAD_RIGHT -> Key.SHORT_PLAY
+        KeyEvent.KEYCODE_MOVE_HOME -> Key.BLACK
+        KeyEvent.KEYCODE_DPAD_UP -> Key.LOOP
+        KeyEvent.KEYCODE_PAGE_UP -> Key.CUT_BACK
+        // The dot's Delete in this mode; the keypad's own bs key sends DEL in both.
+        KeyEvent.KEYCODE_FORWARD_DEL -> Key.HIGH_RES
+        else -> null
+    }
+
+    /**
+     * The Dragonframe keypad (DFB-02): "DFB-02 Keyboard" over Bluetooth; over its USB
+     * cord it names only its chip, so it is known there by its USB ids.
+     */
+    fun isDragonframe(name: String?, vendorId: Int, productId: Int): Boolean =
+        name?.startsWith("DFB") == true || (vendorId == 0x05A4 && productId == 0xFB02)
+
+    /**
+     * Keys the keypad sends that mean nothing here and must say nothing either. The
+     * DFB-02 wraps every digit in a Num Lock press either side, to make sure the
+     * computer's Num Lock is on; left to the "unhandled key" note, each digit's own
+     * note was covered a second later.
+     */
+    fun ignored(code: Int): Boolean = code == KeyEvent.KEYCODE_NUM_LOCK
 
     /**
      * Where the step keys have taken the camera screen: a frame of the film shown over

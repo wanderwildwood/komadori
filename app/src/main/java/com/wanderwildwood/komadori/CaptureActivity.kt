@@ -2972,7 +2972,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 455
+        val EXPECTED_CHECKS = 458
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -4195,6 +4195,36 @@ class CaptureActivity : Activity() {
             kp(KeyEvent.KEYCODE_NUMPAD_3)
             check("keypad: in Review, 2 steps to the next frame and 3 closes Review onto live",
                 stepped && !reviewOpen() && keyStep.live, "$stepped ${reviewOpen()}")
+        })
+        // The DFB-02 as it really sends (found on the phone): Num Lock around each digit,
+        // Enter wanted before any focused button, and an arrow mode. Through the
+        // window's own dispatch, as a keyboard's keys arrive. Three checks.
+        fun dk(code: Int) {
+            dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+            dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+        }
+        steps.add("keypad: Num Lock says nothing, Enter reaches the shutter, arrow mode" to {
+            status.text = "keypad-numlock-probe"
+            dk(KeyEvent.KEYCODE_NUM_LOCK)
+            check("keypad: Num Lock is ignored without a note", statusText() == "keypad-numlock-probe", statusText())
+            val n = frames().size
+            openReview()
+            dk(KeyEvent.KEYCODE_ENTER)
+            check("keypad: Enter reaches the shutter's own handling (Review says close it first)",
+                reviewLabel.text.startsWith("Close Review before shooting") && frames().size == n,
+                "${reviewLabel.text} ${frames().size}")
+            closeReview()
+            harnessFromDragonframe = true
+            dk(KeyEvent.KEYCODE_DPAD_LEFT)
+            val autoOn = autoToggling
+            dk(KeyEvent.KEYCODE_DPAD_LEFT)
+            val autoOff = !autoToggling
+            dk(KeyEvent.KEYCODE_MOVE_END)
+            val back = keyStep.at == n - 1
+            dk(KeyEvent.KEYCODE_PAGE_DOWN)
+            harnessFromDragonframe = false
+            check("keypad: arrow mode works the same (Left is 4, End is 1, Page Down is 3)",
+                autoOn && autoOff && back && keyStep.live && !over(), "$autoOn $autoOff $back ${keyStep.at}")
         })
 
         // ---- Export, as its own page ----
@@ -14980,7 +15010,8 @@ class CaptureActivity : Activity() {
             return true
         }
         // Dragonframe's keypad, while the camera screen or Review is in front.
-        Keypad.keyFor(code)?.let { k -> if (!keypadElsewhere()) return keypadDown(k, e) }
+        Keypad.keyFor(code, fromDragonframe(e))?.let { k -> if (!keypadElsewhere()) return keypadDown(k, e) }
+        if (Keypad.ignored(code)) return true
         // Surface anything unrecognised, so a remote that sends an unusual code can
         // be identified and added rather than silently doing nothing. Back is the
         // system's own key (it closes a page or leaves the app), not a remote's.
@@ -14991,8 +15022,36 @@ class CaptureActivity : Activity() {
     /** Swallow the up-event too, or the system still acts on it (volume UI, etc). */
     override fun onKeyUp(code: Int, e: KeyEvent?): Boolean {
         if (code in shutterKeys) return true
-        Keypad.keyFor(code)?.let { k -> if (!keypadElsewhere()) { keypadUp(k); return true } }
+        Keypad.keyFor(code, fromDragonframe(e))?.let { k -> if (!keypadElsewhere()) { keypadUp(k); return true } }
+        if (Keypad.ignored(code)) return true
         return super.onKeyUp(code, e)
+    }
+
+    /** The self-test's stand-in for a press from the keypad itself, which it cannot fake. */
+    private var harnessFromDragonframe = false
+
+    private fun fromDragonframe(e: KeyEvent?): Boolean = harnessFromDragonframe ||
+        e?.device?.let { Keypad.isDragonframe(it.name, it.vendorId, it.productId) } == true
+
+    /**
+     * Keys reach the camera screen's own handling before any button can take them.
+     * With a keyboard connected Android gives one button the focus, and Enter then
+     * pressed that button (the battery line, which rests the screen) instead of taking
+     * the frame; the keypad's arrow mode would have walked the focus about the same
+     * way. A page over the camera keeps the ordinary route, since its rows are meant
+     * to be worked from a keyboard.
+     */
+    override fun dispatchKeyEvent(e: KeyEvent): Boolean {
+        val ours = e.keyCode in shutterKeys || Keypad.ignored(e.keyCode) ||
+            (fromDragonframe(e) && Keypad.keyFor(e.keyCode, true) != null)
+        if (ours && !keypadElsewhere()) {
+            when (e.action) {
+                KeyEvent.ACTION_DOWN -> onKeyDown(e.keyCode, e)
+                KeyEvent.ACTION_UP -> onKeyUp(e.keyCode, e)
+            }
+            return true
+        }
+        return super.dispatchKeyEvent(e)
     }
 
     // fullUser: follow the phone, and honour the rotation lock if it is ever set
