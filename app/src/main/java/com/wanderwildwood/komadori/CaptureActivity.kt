@@ -2921,7 +2921,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 406
+        val EXPECTED_CHECKS = 407
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -5250,8 +5250,15 @@ class CaptureActivity : Activity() {
             check("size: there is a film open", dir != null)
             val onDisk = frames().lastOrNull()?.let { frameSize(it) }
             check("size: its frames have a readable size", onDisk != null, "$onDisk")
-            // Re-open it the way the catalogue does.
+            // Re-open it the way the catalogue does -- with Review open, as it is when
+            // a film is picked from the Film page over it. Its count is made stale
+            // first, so only a Review brought up to date by the switch passes.
+            openReview()
+            stripCount.text = "stale"
             dir?.let { switchTo(it) }
+            check("film change: Review, left open, is brought up to the film just opened",
+                stripCount.text.toString() == "${reviewIndex + 1} / ${frames().size}", "'${stripCount.text}'")
+            closeReview()
             check("size: reopening it remembers the size rather than forgetting",
                 lastFrameSize != null, "${lastFrameSize}")
             check("size: and it is the size the film actually is",
@@ -12567,6 +12574,7 @@ class CaptureActivity : Activity() {
             current?.let { select(it) }
         }
         current?.let { idle(describe(it)) }
+        afterFilmChange()
     }
 
     private fun switchTo(dir: File) {
@@ -12627,6 +12635,19 @@ class CaptureActivity : Activity() {
         // with the previous sequence's numbers until something re-applies them.
         applyPreviewEffect()
         current?.let { idle(describe(it)) }
+        afterFilmChange()
+    }
+
+    /**
+     * What a film opened or started over an open screen has to bring up to date
+     * (12-14, the Xiaomi): the frames-left figure went on showing the last film's,
+     * and Review, open under the Film page, went on naming the last film and its
+     * frame count until it was closed. Review shows the new film, or closes when it
+     * has no frames (showReviewFrame).
+     */
+    private fun afterFilmChange() {
+        updateHeadroom()
+        if (::reviewBar.isInitialized && reviewBar.visibility == View.VISIBLE) showReviewFrame()
     }
 
     /**
