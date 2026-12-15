@@ -74,10 +74,24 @@ object History {
         /** Reverse (12-15): a run turned round in place (args: first, last), or a scattered pick (first, count). */
         REVERSE, REVERSE_SET,
         /** A backwards copy set down after a run (first, last), or after a scattered pick (first, count). */
-        REVERSE_COPY, REVERSE_COPY_SET;
+        REVERSE_COPY, REVERSE_COPY_SET,
+        /**
+         * Retake (12-15): a marked stretch set aside as a kept take, to be shot again
+         * in its place. args: the stretch's first position, its length, the film's length.
+         */
+        TAKE_OUT,
+        /**
+         * A kept take swapped in: the stretch now in the film goes aside as a kept
+         * take, and the take's frames come in where it was, out of its own step's park
+         * ([Step.take]). args: the first position, how many came in, how many went aside.
+         */
+        TAKE_SWAP;
 
         /** Whether what a done step of this kind took out is a kept cut, not only Undo's. */
-        val keepsCut get() = this == CUT_BACK || this == CUT_SWAP
+        val keepsCut get() = this == CUT_BACK || this == CUT_SWAP || isTake
+
+        /** A kept take, as against a cut back: offered by Takes, not Cuts. */
+        val isTake get() = this == TAKE_OUT || this == TAKE_SWAP
     }
 
     /**
@@ -651,8 +665,13 @@ object History {
      * @param after the frame it was cut after (1-based count of frames kept before it)
      * @param holds the cut frames' holds, and [meta] their data, in film order
      */
-    data class Cut(val id: Int, val after: Int, val holds: List<Int>, val meta: List<FrameMeta>, val at: Long) {
+    data class Cut(
+        val id: Int, val after: Int, val holds: List<Int>, val meta: List<FrameMeta>, val at: Long,
+        val kind: Kind = Kind.CUT_BACK,
+    ) {
         val count get() = holds.size
+        /** A kept take (Takes), not a cut back (Cuts). */
+        val isTake get() = kind.isTake
     }
 
     /** The ids of the steps whose park is a kept cut with its frames in it. */
@@ -667,7 +686,7 @@ object History {
         val out = (0 until s.before).filter { it !in named }
         if (out.isEmpty() || !parkHolds(fs, outSide(id), out.size)) return@mapNotNull null
         Cut(id, s.what.args.firstOrNull() ?: (s.order.size), out.map { s.beforeHolds[it] },
-            out.map { s.beforeMeta[it] }, s.at)
+            out.map { s.beforeMeta[it] }, s.at, s.what.kind)
     }
 
     /**

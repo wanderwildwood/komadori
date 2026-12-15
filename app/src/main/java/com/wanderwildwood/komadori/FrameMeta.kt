@@ -32,6 +32,12 @@ data class FrameMeta(
      * the drawing; Soundtrack.marks gives it a time through the holds.
      */
     val label: String = "",
+    /**
+     * Which retaken stretch this frame belongs to, and which take of it (Takes,
+     * 12-15). Carried with the frame through every move, undo and renumber, so the
+     * stretch can be found again wherever it has gone.
+     */
+    val take: TakeTag? = null,
 ) {
     val isDefault get() = this == NONE
 
@@ -39,6 +45,9 @@ data class FrameMeta(
         val NONE = FrameMeta()
     }
 }
+
+/** A frame's place among takes: stretch [group], take [number] (both from 1). */
+data class TakeTag(val group: Int, val number: Int)
 
 /** A title or credit card: text on plain black or white. */
 data class Card(val text: String, val dark: Boolean = true)
@@ -62,6 +71,7 @@ object FrameData {
         val parts = mutableListOf("$KEY$index")
         m.card?.let { parts += "card=" + (if (it.dark) "d:" else "l:") + enc(it.text) }
         if (m.label.isNotEmpty()) parts += "label=" + enc(m.label)
+        m.take?.let { parts += "take=${it.group}.${it.number}" }
         if (!m.adjust.isIdentity) parts += "adj=" + listOf(
             m.adjust.brightness, m.adjust.contrast, m.adjust.saturation,
         ).joinToString(",") { java.lang.String.format(java.util.Locale.US, "%.3f", it) }
@@ -104,6 +114,12 @@ object FrameData {
                     val v = v.split(',').map { it.toFloatOrNull() ?: return null }
                     if (v.size != 3) return null
                     m = m.copy(adjust = Adjust(v[0], v[1], v[2]).clamped())
+                }
+                "take" -> {
+                    val g = v.substringBefore('.').toIntOrNull()
+                    val n = v.substringAfter('.', "").toIntOrNull()
+                    if (g == null || n == null || g < 1 || n < 1) return null
+                    m = m.copy(take = TakeTag(g, n))
                 }
             }
         }

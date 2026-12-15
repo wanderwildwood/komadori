@@ -3030,7 +3030,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 480
+        val EXPECTED_CHECKS = 487
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -4587,6 +4587,71 @@ class CaptureActivity : Activity() {
             monReader?.close()
             monReader = null
             if (monFromReview) openReview()
+        })
+        // ---- Takes (12-15): frames 2-3 retaken with two real shots, Take 1 swapped back,
+        // then all of it undone; and a retake with nothing shot puts the old take back.
+        // Seven checks, all unconditional; the film ends byte for byte as it began.
+        fun tkPrint() = frames().map { it.length() to it.readBytes().contentHashCode() }
+        var tkBefore: List<Pair<Long, Int>> = emptyList()
+        var tkN = 0
+        var tkFromReview = false
+        steps.add("takes: retake frames 2-3" to {
+            tkFromReview = reviewOpen()
+            if (!tkFromReview) openReview()
+            tkBefore = tkPrint()
+            tkN = tkBefore.size
+            FrameData.fit(frameMeta, holds.size)
+            scope = Scope.RANGE; markIn = 1; markOut = 2; reviewIndex = 1
+            startRetake()
+        })
+        steps.add("takes: shoot the first frame of take 2" to {
+            check("takes: Retake sets the stretch aside, and the camera waits to shoot in its place",
+                frames().size == tkN - 2 && retake?.first == 1 && aim == Aim.INSERT_AFTER && aimIndex == 0 &&
+                    !reviewOpen() && keptTakes().any { it.count == 2 && Takes.groupOfKept(it) == retake?.group },
+                "n=${frames().size} of $tkN retake=$retake aim=$aim@$aimIndex kept=${keptTakes().map { it.count }}")
+            shoot()
+        })
+        steps.add("takes: shoot the second" to {
+            check("takes: the first new frame went in where the stretch was, as take 2",
+                frames().size == tkN - 1 && metaAt(1).take?.number == 2 && retake?.shot == 1 && aimIndex == 1,
+                "n=${frames().size} take=${metaAt(1).take} retake=$retake aim@$aimIndex")
+            shoot()
+        })
+        steps.add("takes: Review ends it, and Take 1 is swapped back" to {
+            check("takes: the second followed the first, in the same take",
+                frames().size == tkN && metaAt(2).take != null && metaAt(2).take == metaAt(1).take,
+                "n=${frames().size} ${metaAt(1).take} ${metaAt(2).take}")
+            openReview()
+            check("takes: opening Review ends the retake", retake == null && aim == Aim.APPEND, "$retake $aim")
+            reviewIndex = 1
+            val run = Takes.runAt(frameMeta, 1)
+            val g = run?.let { frameMeta[it.first].take?.group }
+            val one = keptTakes().firstOrNull { Takes.groupOfKept(it) == g && Takes.numberOfKept(it) == 1 }
+            if (run != null && one != null) swapTake(run.first, run.last - run.first + 1, one)
+        })
+        steps.add("takes: Take 2 kept, then everything undone" to {
+            val g = metaAt(1).take?.group
+            check("takes: Take 1 is back in the film byte for byte, and Take 2 is kept in its place",
+                tkPrint() == tkBefore && metaAt(1).take?.number == 1 &&
+                    keptTakes().any { Takes.groupOfKept(it) == g && Takes.numberOfKept(it) == 2 && it.count == 2 },
+                "same=${tkPrint() == tkBefore} take=${metaAt(1).take} kept=${keptTakes().map { Takes.numberOfKept(it) to it.count }}")
+            repeat(4) { undoEdit() }
+            // The frames keep their stretch's tag: it was on them when they were set
+            // aside, so that the kept take carried it. Nothing shows it while no take is kept.
+            check("takes: four Undos take it all back, and no take is left kept",
+                tkPrint() == tkBefore && keptTakes().isEmpty(),
+                "same=${tkPrint() == tkBefore} kept=${keptTakes().size} ${metaAt(1).take}")
+            // A retake of frame 1 alone, left at once.
+            scope = Scope.FRAME; markIn = null; markOut = null; reviewIndex = 0
+            startRetake()
+        })
+        steps.add("takes: nothing shot" to {
+            openReview()
+            check("takes: a retake left with nothing shot puts the old take back, and keeps none",
+                tkPrint() == tkBefore && keptTakes().isEmpty() && retake == null,
+                "same=${tkPrint() == tkBefore} kept=${keptTakes().size} $retake")
+            repeat(2) { undoEdit() }
+            if (!tkFromReview) closeReview()
         })
         steps.add("check the Export page describes the film and writes the recipe" to {
             val page = exportPage
@@ -8272,11 +8337,112 @@ class CaptureActivity : Activity() {
             Aim.INSERT_AFTER -> "Next capture goes in AFTER frame ${aimIndex + 1}"
             Aim.APPEND -> ""
         }
+        refreshOnion()
     }
 
     private fun clearAim() {
         aim = Aim.APPEND
         aimIndex = 0
+        retake = null
+    }
+
+    /**
+     * A retake being shot (Takes): the stretch it is a take of, the take's number,
+     * where it starts and how many frames it has so far. Each frame goes in after the
+     * last, through the insert aim; anything that ends the aim ends the retake.
+     */
+    private data class Retake(val group: Int, val number: Int, val first: Int, val shot: Int)
+    private var retake: Retake? = null
+
+    /**
+     * Retake: the frame, or the marked stretch, set aside as a kept take, and the
+     * camera ready to shoot the new take in its place. The onion shows the frames just
+     * before the stretch. Opening Review ends it; one shot nothing puts the old take back.
+     */
+    private fun startRetake() {
+        if (blockedByWork("retake")) return
+        val dir = projectDir ?: return
+        val n = frames().size
+        val r = scopeRange() ?: return
+        if (r.first < 0 || r.last >= n) return
+        FrameData.fit(frameMeta, holds.size)
+        val kept = keptTakes()
+        val had = Takes.groupOf(frameMeta, r)
+        val group = had?.group ?: Takes.nextGroup(frameMeta, kept)
+        val outNumber = had?.number ?: 1
+        val tagged = frameMeta.toMutableList()
+        for (i in r) tagged[i] = tagged[i].copy(take = TakeTag(group, outNumber))
+        val before = frameMeta.toList()
+        frameMeta.clear(); frameMeta.addAll(tagged)
+        val order = Takes.outOrder(n, r)
+        if (!applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
+                FrameData.after(order, frameMeta, emptyList()), fromClipboard = false,
+                what = History.What(History.Kind.TAKE_OUT, listOf(r.first, r.last - r.first + 1, n)))) {
+            frameMeta.clear(); frameMeta.addAll(before)
+            return
+        }
+        val number = Takes.nextNumber(group, frameMeta, keptTakes())
+        closeReview()
+        retake = Retake(group, number, r.first, 0)
+        aim = Aim.INSERT_AFTER
+        aimIndex = r.first - 1
+        refreshOnion()
+        say(getString(R.string.retake_started, outNumber, number))
+        status.text = getString(R.string.retake_status, number, 0)
+    }
+
+    /** Leaving a retake (opening Review): with nothing shot, the old take comes back. */
+    private fun endRetake() {
+        val rt = retake ?: return
+        clearAim()
+        refreshOnion()
+        if (rt.shot > 0) { say(getString(R.string.retake_done, rt.number, rt.shot)); return }
+        val back = keptTakes().filter { Takes.groupOfKept(it) == rt.group }.maxByOrNull { it.id } ?: return
+        swapTake(rt.first, 0, back)
+        say(getString(R.string.retake_nothing))
+    }
+
+    /** Takes: the takes of the stretch this frame is in; a tap swaps one into the film. */
+    private fun openTakes() {
+        FrameData.fit(frameMeta, holds.size)
+        val run = Takes.runAt(frameMeta, reviewIndex)
+        val group = run?.let { frameMeta[it.first].take?.group }
+        val kept = keptTakes()
+        if (run == null || group == null || kept.none { Takes.groupOfKept(it) == group }) {
+            say(getString(R.string.takes_none)); return
+        }
+        val entries = Takes.entries(group, run, frameMeta, kept)
+        val labels = entries.map { e ->
+            val words = resources.getQuantityString(R.plurals.takes_entry, e.count, e.number, e.count)
+            if (e.kept == null) getString(R.string.takes_in_film, words) else words
+        }
+        show(android.app.AlertDialog.Builder(this)
+            .setTitle(getString(R.string.takes_title, run.first + 1, run.last + 1))
+            .setItems(labels.toTypedArray()) { _, i ->
+                val e = entries[i]
+                val c = e.kept ?: return@setItems
+                if (swapTake(run.first, run.last - run.first + 1, c))
+                    say(getString(R.string.takes_swapped, e.number))
+            }
+            .setNegativeButton(getString(R.string.bar_close), null))
+    }
+
+    /** Kept take [c] in at [at], in place of the [outCount] frames there, which are kept in turn. */
+    private fun swapTake(at: Int, outCount: Int, c: History.Cut): Boolean {
+        if (blockedByWork("swap takes")) return false
+        val dir = projectDir ?: return false
+        val n = frames().size
+        if (at !in 0..n || at + outCount > n) return false
+        FrameData.fit(frameMeta, holds.size)
+        val order = Takes.swapOrder(n, at, outCount, c.count)
+        if (!applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), c.holds),
+                FrameData.after(order, frameMeta, c.meta), fromClipboard = false,
+                what = History.What(History.Kind.TAKE_SWAP, listOf(at, c.count, outCount)), take = c.id)) return false
+        if (reviewOpen()) {
+            reviewIndex = at.coerceAtMost(frames().size - 1).coerceAtLeast(0)
+            showReviewFrame()
+        }
+        return true
     }
 
     /**
@@ -9987,6 +10153,7 @@ class CaptureActivity : Activity() {
         if (controller.isCapturing || landing.get() > 0) {
             say("A frame is still landing — Review again in a moment"); return
         }
+        endRetake()
         val intervalWasRunning = intervalRunning
         stopInterval()
         intervalMs = 0
@@ -11865,7 +12032,12 @@ class CaptureActivity : Activity() {
     }
 
     /** The film's kept cuts, newest first; none when it cannot be read. */
-    private fun keptCuts(): List<History.Cut> =
+    private fun keptCuts(): List<History.Cut> = allKept().filter { !it.isTake }
+
+    /** The kept takes (Takes), apart from the cuts back that Cuts offers. */
+    private fun keptTakes(): List<History.Cut> = allKept().filter { it.isTake }
+
+    private fun allKept(): List<History.Cut> =
         projectDir?.let { d -> runCatching { History.cuts(sequenceFs(d)) }.getOrNull() } ?: emptyList()
 
     private fun cutRow(c: History.Cut) = resources.getQuantityString(R.plurals.kept_cut_row, c.count, c.count, c.after)
@@ -11961,6 +12133,8 @@ class CaptureActivity : Activity() {
         ReviewAction.MOVE -> named(R.string.review_move) { openMoveMenu() }
         ReviewAction.CUT_BACK -> named(R.string.review_cut_back) { confirmCutBack() }
         ReviewAction.KEPT_CUTS -> named(R.string.review_cuts) { openKeptCuts() }
+        ReviewAction.RETAKE -> named(R.string.review_retake) { haltPlayback(); startRetake() }
+        ReviewAction.TAKES -> named(R.string.review_takes) { haltPlayback(); openTakes() }
         ReviewAction.RESHOOT -> named(R.string.review_reshoot) { haltPlayback(); armAim(Aim.REPLACE) }
         ReviewAction.INSERT -> named(R.string.review_insert) { haltPlayback(); armAim(Aim.INSERT_AFTER) }
         ReviewAction.MORE -> named(R.string.review_more) { openFrameMenu() }
@@ -12477,6 +12651,8 @@ class CaptureActivity : Activity() {
             History.Kind.HOLD_SET -> resources.getQuantityString(R.plurals.history_hold_set, n(1), n(1), n(2))
             History.Kind.CUT_BACK -> getString(R.string.history_cut_back, n(0))
             History.Kind.CUT_SWAP -> getString(R.string.history_cut_swap, n(0))
+            History.Kind.TAKE_OUT -> getString(R.string.history_take_out, n(0) + 1, n(0) + n(1))
+            History.Kind.TAKE_SWAP -> getString(R.string.history_take_swap, n(0) + 1)
             History.Kind.REVERSE -> getString(R.string.history_reverse, n(0), n(1))
             History.Kind.REVERSE_SET -> resources.getQuantityString(R.plurals.history_reverse_set, n(1), n(1))
             History.Kind.REVERSE_COPY -> getString(R.string.history_reverse_copy, n(0), n(1))
@@ -12596,7 +12772,16 @@ class CaptureActivity : Activity() {
         if (fs.isEmpty() || onionCount == 0) {
             onion.clear(); onion.visibility = View.GONE; return
         }
-        val want = fs.takeLast(onionCount).reversed()
+        // An aimed shot ghosts the frames before where it goes, not the end of the film:
+        // an insert (or a retake) those up to the frame it follows, a reshoot those
+        // before the frame it replaces.
+        val upTo = when (aim) {
+            Aim.INSERT_AFTER -> aimIndex + 1
+            Aim.REPLACE -> aimIndex
+            Aim.APPEND -> fs.size
+        }.coerceIn(0, fs.size)
+        val want = fs.take(upTo).takeLast(onionCount).reversed()
+        if (want.isEmpty()) { onion.clear(); onion.visibility = View.GONE; return }
         // Made visible BEFORE asking for its width. The view starts GONE, and a GONE
         // view is never measured -- so waiting for a width while it was still hidden
         // waited for ever and the onion never appeared at all. Visibility used to be
@@ -14418,6 +14603,7 @@ class CaptureActivity : Activity() {
         // for an operation that destroys nothing, which is how an alarm stops meaning
         // anything -- and the animator could not tell the two modes apart.
         aim == Aim.REPLACE && !msg.contains("RESHOOTING") -> "  ·  ⚠ RESHOOTING ${aimIndex + 1}"
+        retake != null -> "  ·  " + getString(R.string.retake_status, retake!!.number, retake!!.shot)
         aim == Aim.INSERT_AFTER && !msg.contains("inserting after") -> "  ·  inserting after ${aimIndex + 1}"
         else -> ""
     }
@@ -14586,7 +14772,8 @@ class CaptureActivity : Activity() {
         // and nothing in .trash to recover from.
         val aimed = when (aim) {
             Aim.REPLACE -> " · ⚠ RESHOOTING ${aimIndex + 1}"
-            Aim.INSERT_AFTER -> " · inserting after ${aimIndex + 1}"
+            Aim.INSERT_AFTER -> retake?.let { " · " + getString(R.string.retake_status, it.number, it.shot) }
+                ?: " · inserting after ${aimIndex + 1}"
             Aim.APPEND -> ""
         }
         val planned = if (aim == Aim.APPEND) projectDir?.let { DopePlan.nextLabel(it, holds, baseFps) }
@@ -14862,7 +15049,9 @@ class CaptureActivity : Activity() {
             // The arm was taken before this shutter press and the sequence may have
             // changed since; refuse a stale target rather than writing over a frame
             // the animator never chose.
-            if (useAim != Aim.APPEND && useIndex !in frames().indices) {
+            // A retake of a stretch at the very start goes in before frame 1.
+            val retakeHere = retake?.takeIf { useAim == Aim.INSERT_AFTER }
+            if (useAim != Aim.APPEND && useIndex !in frames().indices && !(retakeHere != null && useIndex == -1)) {
                 // Only disturb the field if it is still the arm this press took. If a
                 // new one has been armed while the frame was landing, it belongs to
                 // the animator's next press, not to this one.
@@ -14925,7 +15114,9 @@ class CaptureActivity : Activity() {
             // A reshoot goes the same way, so the take it replaces waits in the film's
             // history rather than being renamed over: Undo gives it back.
             val insertedRaw: Boolean? = when (useAim) {
-                Aim.INSERT_AFTER -> insertFrame(dir, staged, dng, useIndex + 1, 1, FrameMeta.NONE,
+                Aim.INSERT_AFTER -> insertFrame(dir, staged, dng, useIndex + 1,
+                    if (retakeHere != null) newHold else 1,
+                    retakeHere?.let { FrameMeta(take = TakeTag(it.group, it.number)) } ?: FrameMeta.NONE,
                     History.What(History.Kind.INSERT, listOf(useIndex + 2)))
                     ?: error("could not insert frame_%04d.jpg".format(index))
                 Aim.REPLACE -> replaceFrame(dir, staged, dng, useIndex,
@@ -15002,7 +15193,14 @@ class CaptureActivity : Activity() {
                 true
             }
             // Same rule: consume only the arm this press took.
-            if (aim == tookAim && aimIndex == tookIndex) clearAim()
+            if (aim == tookAim && aimIndex == tookIndex) {
+                // A retake goes on: the next frame after this one, the aim kept.
+                val rt = retake
+                if (rt != null && useAim == Aim.INSERT_AFTER) {
+                    aimIndex = tookIndex + 1
+                    retake = rt.copy(shot = rt.shot + 1)
+                } else clearAim()
+            }
             // And if this frame really did land as a reshoot, the resume notice must
             // not go on to say the reshoot was cancelled: a capture delivered across
             // onPause DOES overwrite its target now, and telling the animator it did

@@ -455,6 +455,22 @@
     <string name="review_delete">Delete</string>
     <string name="review_move">Move</string>
     <string name="review_cuts">Cuts</string>
+    <string name="review_retake">Retake (keep what\'s there)</string>
+    <string name="review_takes">Takes of this stretch…</string>
+    <string name="history_take_out">Retake frames %1$d–%2$d</string>
+    <string name="history_take_swap">Swap takes at frame %1$d</string>
+    <string name="retake_started">Kept as Take %1$d. Shoot Take %2$d; open Review when it\'s done</string>
+    <string name="retake_status">retake: Take %1$d, %2$d shot</string>
+    <string name="retake_done">Take %1$d: %2$d frames in the film. Takes, under More, swaps them</string>
+    <string name="retake_nothing">Nothing shot, so the old take is back</string>
+    <string name="takes_none">This frame has no other takes</string>
+    <string name="takes_title">Takes of frames %1$d–%2$d</string>
+    <string name="takes_in_film">%1$s · in the film</string>
+    <string name="takes_swapped">Take %1$d is in the film; the other is kept</string>
+    <plurals name="takes_entry">
+        <item quantity="one">Take %1$d · %2$d frame</item>
+        <item quantity="other">Take %1$d · %2$d frames</item>
+    </plurals>
     <string name="review_cut_back">Cut back</string>
     <string name="cut_back_title">Cut back to frame %1$d?</string>
     <plurals name="cut_back_message">

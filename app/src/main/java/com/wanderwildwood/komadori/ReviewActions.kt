@@ -54,6 +54,10 @@ enum class ReviewAction(val place: Place) {
     FLICKER(Place.MORE),
     DOPE_SHEET(Place.MORE),
     RANGE(Place.MORE),
+    // Takes (12-15): shoot the frame or the marked stretch again, keeping what was there;
+    // and swap between the takes of a stretch.
+    RETAKE(Place.MORE),
+    TAKES(Place.MORE),
     MATCH_EXPOSURE(Place.MORE),
     RESTORE_EXPOSURE(Place.MORE),
     CHECK_DRIFT(Place.MORE),
