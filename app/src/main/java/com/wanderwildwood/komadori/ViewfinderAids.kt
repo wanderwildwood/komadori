@@ -26,6 +26,8 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
     interface Host {
         fun frames(): List<File>
         fun holdAt(i: Int): Int
+        /** The beats the next frame taken will be held for. */
+        fun nextHold(): Int
         fun baseFps(): Int
         fun projectDir(): File?
         fun requireProjectDir(): File
@@ -98,6 +100,10 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
     var playPassMillis = 0L
         private set
 
+    /** The pass the chip last started, for the self-test: frames and the live step. */
+    var lastPlan: List<QuickPlay.Step> = emptyList()
+        private set
+
     fun quickLabel(): String =
         if (quickCount == 0) ctx.getString(R.string.quickplay_all)
         else ctx.getString(R.string.quickplay_last, quickCount)
@@ -140,9 +146,10 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
             QuickPlay.Refusal.ONE_FRAME -> { host.say(ctx.getString(R.string.quickplay_one)); return }
             null -> {}
         }
-        val plan = QuickPlay.plan(fs.size, quickCount, quickMode, host.baseFps()) { host.holdAt(it) }
+        val plan = QuickPlay.planToLive(fs.size, quickCount, quickMode, host.baseFps(), host.nextHold()) { host.holdAt(it) }
         val loop = QuickPlay.repeats(quickMode)
         playPassMillis = QuickPlay.totalMillis(plan)
+        lastPlan = plan
         host.say(ctx.getString(if (loop) R.string.quickplay_hint_loop else R.string.quickplay_hint, quickLabel()))
         // The callback is the one way back to "Play": a tap on Stop, the shutter, a
         // frame taken, Review opening and the end of a single pass all come through it.

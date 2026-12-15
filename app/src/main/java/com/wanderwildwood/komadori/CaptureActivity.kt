@@ -2921,7 +2921,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 407
+        val EXPECTED_CHECKS = 409
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -3059,6 +3059,10 @@ class CaptureActivity : Activity() {
             check("play: while it plays the chip reads Stop and is lit",
                 aids.isPlaying && chipReads(R.string.bar_play_stop, true),
                 "playing=${aids.isPlaying} '${aids.playChip.text}' lit=${aids.playChip.isSelected}")
+            check("play: each pass of the loop ends on the live picture, held as a new frame is",
+                aids.lastPlan.size == 3 && aids.lastPlan.last().isLive &&
+                    aids.lastPlan.last().millis == 1000L * 1 / baseFps.coerceAtLeast(1),
+                "${aids.lastPlan}")
         })
         steps.add("check it is still going round, then tap Stop" to {
             // Past the end of a pass and still playing is the loop. A film whose last
@@ -3098,6 +3102,8 @@ class CaptureActivity : Activity() {
         steps.add("play once" to {
             aids.quickMode = QuickPlay.Mode.ONCE
             aids.playChip.performClick()
+            check("play: a single play has no live step; it ends on the live view anyway",
+                aids.lastPlan.isNotEmpty() && aids.lastPlan.none { it.isLive }, "${aids.lastPlan}")
         })
         steps.add("check a single play ended by itself" to {
             check("play: set to once, it ends by itself and the chip reads Play",
@@ -5497,6 +5503,8 @@ class CaptureActivity : Activity() {
         aids = ViewfinderAids(this, object : ViewfinderAids.Host {
             override fun frames() = this@CaptureActivity.frames()
             override fun holdAt(i: Int) = this@CaptureActivity.holdAt(i)
+            // One beat: every new frame starts at one (Shoot on twos will change it).
+            override fun nextHold() = 1
             override fun baseFps() = this@CaptureActivity.baseFps
             override fun projectDir() = this@CaptureActivity.projectDir
             override fun requireProjectDir() = this@CaptureActivity.requireProjectDir()

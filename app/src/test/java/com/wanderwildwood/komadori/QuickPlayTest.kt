@@ -107,4 +107,25 @@ class QuickPlayTest {
         // without a frame shown twice at the join.
         assertEquals(19, QuickPlay.plan(20, 3, QuickPlay.Mode.LOOP, 10, hold).last().index)
     }
+
+    @Test fun `a loop's pass ends on the live picture, held as a new frame`() {
+        val p = QuickPlay.planToLive(10, 3, QuickPlay.Mode.LOOP, 24, liveHold = 2) { 1 }
+        assertEquals(listOf(7, 8, 9, QuickPlay.LIVE), p.map { it.index })
+        assertEquals(2000L / 24, p.last().millis)
+        assertTrue(p.last().isLive)
+    }
+
+    @Test fun `back and forth turns round through the live picture`() {
+        val p = QuickPlay.planToLive(10, 4, QuickPlay.Mode.BACK_FORTH, 12, liveHold = 1) { 1 }
+        assertEquals(listOf(6, 7, 8, 9, QuickPlay.LIVE, 8, 7), p.map { it.index })
+    }
+
+    @Test fun `a single play gets no live step`() {
+        val p = QuickPlay.planToLive(10, 3, QuickPlay.Mode.ONCE, 24, liveHold = 1) { 1 }
+        assertEquals(listOf(7, 8, 9), p.map { it.index })
+    }
+
+    @Test fun `nothing to play stays nothing, live or not`() {
+        assertTrue(QuickPlay.planToLive(1, 3, QuickPlay.Mode.LOOP, 24, liveHold = 1) { 1 }.isEmpty())
+    }
 }

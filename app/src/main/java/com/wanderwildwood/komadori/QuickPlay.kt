@@ -47,7 +47,13 @@ object QuickPlay {
     fun repeats(m: Mode): Boolean = m != Mode.ONCE
 
     /** One frame on screen: its index in the film and how long it stays. */
-    data class Step(val index: Int, val millis: Long)
+    data class Step(val index: Int, val millis: Long) {
+        /** The live picture rather than a frame of the film. */
+        val isLive get() = index == LIVE
+    }
+
+    /** The index a [Step] has when it shows the live picture: the frame about to be shot. */
+    const val LIVE = -1
 
     /** The choices for how many frames; 0 means all of them. */
     val COUNTS = listOf(6, 12, 24, 0)
@@ -104,6 +110,23 @@ object QuickPlay {
     /** One pass of [mode]: a loop and a single play run forward, back and forth turns round. */
     fun plan(count: Int, n: Int, mode: Mode, fps: Int, hold: (Int) -> Int): List<Step> =
         plan(count, n, mode == Mode.BACK_FORTH, fps, hold)
+
+    /**
+     * One pass of [mode] that ends on live (Dragonframe's "play to live"; picked
+     * 12-14): after the last frame comes the live picture, as the frame about to be
+     * shot, held for [liveHold] beats -- what the next frame will be held for, so the
+     * pass plays as the film will. A loop runs into it every time round; back and
+     * forth turns round through it. A single play gets nothing more: it already ends
+     * on the live view.
+     */
+    fun planToLive(count: Int, n: Int, mode: Mode, fps: Int, liveHold: Int, hold: (Int) -> Int): List<Step> {
+        val steps = plan(count, n, mode, fps, hold)
+        if (steps.isEmpty() || mode == Mode.ONCE) return steps
+        val live = Step(LIVE, (1000L * liveHold.coerceAtLeast(1)) / fps.coerceAtLeast(1))
+        // The forward run is the frames up to the last one; back and forth then turns.
+        val turn = steps.indexOfFirst { it.index == count - 1 } + 1
+        return steps.take(turn) + live + steps.drop(turn)
+    }
 
     fun totalMillis(steps: List<Step>): Long = steps.sumOf { it.millis }
 }

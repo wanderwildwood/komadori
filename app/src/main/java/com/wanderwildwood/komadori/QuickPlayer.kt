@@ -22,7 +22,7 @@ import java.util.concurrent.ArrayBlockingQueue
  * film must not be a gigabyte.
  */
 /** A queue cannot hold null, and a frame that failed to decode is a held frame. */
-private class Slot(val bmp: Bitmap?)
+private class Slot(val bmp: Bitmap?, val live: Boolean = false)
 
 class QuickPlayer(private val view: ImageView) {
 
@@ -69,6 +69,8 @@ class QuickPlayer(private val view: ImageView) {
                 do {
                     for (st in plan) {
                         if (mine != gen) return@Thread
+                        // The live picture is under this view: nothing to decode.
+                        if (st.isLive) { q.put(Slot(null, live = true)); continue }
                         val bmp = files.getOrNull(st.index)?.let {
                             BitmapFactory.decodeFile(it.absolutePath,
                                 BitmapFactory.Options().apply { inSampleSize = 4 })
@@ -96,8 +98,12 @@ class QuickPlayer(private val view: ImageView) {
             }
             // Not decoded yet: look again shortly, and the frame on screen simply stays.
             if (q.isEmpty()) { ui.postDelayed(this, 8); return }
-            val bmp = q.poll()?.bmp
+            val slot = q.poll()
+            val bmp = slot?.bmp
             val st = steps[next++]
+            // The live step lets the viewfinder show through for its beats; the next
+            // frame brings the picture back.
+            view.visibility = if (slot?.live == true) android.view.View.INVISIBLE else android.view.View.VISIBLE
             if (bmp != null) {
                 view.setImageBitmap(bmp)
                 shown?.let { if (!it.isRecycled) it.recycle() }
