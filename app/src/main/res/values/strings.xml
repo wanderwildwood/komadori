@@ -288,6 +288,13 @@
     <string name="set_self_timer">Self-timer</string>
     <string name="set_interval">Interval</string>
     <string name="set_test_shots">Test shots</string>
+    <string name="set_new_hold">New frames hold</string>
+    <string name="new_hold_ones">On ones</string>
+    <string name="new_hold_n">On %1$ds</string>
+    <string name="new_hold_msg_ones">New frames hold one beat: shooting on ones</string>
+    <string name="new_hold_msg">New frames hold %1$d beats: shooting on %1$ds</string>
+    <!-- The rate line's mark when new frames are not on ones. -->
+    <string name="bar_rate_on">%1$dfps · on %3$ds · %2$s</string>
     <string name="set_manual_controls">Manual controls</string>
     <string name="set_play_chip">Play chip</string>
     <string name="set_play_chip_mode">Play chip plays</string>

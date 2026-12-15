@@ -51,6 +51,9 @@ private const val DEFAULT_FPS = 24
 class CaptureActivity : Activity() {
 
     private companion object {
+        /** The longest hold Shoot on twos offers: on fours. */
+        const val NEW_HOLD_MAX = 4
+
         const val REQ_IMPORT = 41
         /**
          * The running interval's bar, down from the top: under the countdown, the lens row
@@ -215,6 +218,14 @@ class CaptureActivity : Activity() {
         "1:1" to 1f,
     )
     private var aspectIndex = 0
+
+    /**
+     * The beats a frame taken with the shutter is held for: 1 is on ones, 2 on twos
+     * (Shoot on twos, 12-14). Kept with the film (timing.txt "newhold="); a new film
+     * starts with what the last one had. Auto shoot keeps its real-time holds, and
+     * Insert and Reshoot keep the holds they have always had.
+     */
+    private var newHold = 1
     private var pendingOnionOpacity = 50
     private var pendingGuides = 0
     private var pendingOnionMode = 0
@@ -2921,7 +2932,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 409
+        val EXPECTED_CHECKS = 413
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -3098,6 +3109,32 @@ class CaptureActivity : Activity() {
                 "frames $frameCount, were $playShotFrom")
             // The test's own frame goes again, leaving the film as it was.
             if (frameCount == playShotFrom + 1) undoLastShot()
+        })
+        var twosFrom = -1
+        steps.add("shoot on twos, and press the shutter" to {
+            clearAim()
+            setNewHold(2)
+            twosFrom = frameCount
+            val timerWas = selfTimerSeconds
+            selfTimerSeconds = 0
+            stopInterval(); intervalMs = 0
+            shutterPressed()
+            selfTimerSeconds = timerWas
+            check("twos: the Tools row says so, and the rate line carries the mark",
+                settingRowState(SettingId.NEW_HOLD).value == getString(R.string.new_hold_n, 2) &&
+                    lensRow.info.text.toString().contains("on 2s"), "'${lensRow.info.text}'")
+        })
+        steps.add("check the frame is held two beats, and go back to ones" to {
+            check("twos: the frame the shutter took is held two beats",
+                twosFrom >= 0 && frameCount == twosFrom + 1 && holds.lastOrNull() == 2,
+                "frames $frameCount were $twosFrom, last hold ${holds.lastOrNull()}")
+            check("twos: and Play's live step is held as long as that next frame will be",
+                QuickPlay.planToLive(5, 2, QuickPlay.Mode.LOOP, baseFps, newHold) { 1 }.last().millis ==
+                    2000L / baseFps.coerceAtLeast(1))
+            if (frameCount == twosFrom + 1) undoLastShot()
+            setNewHold(1)
+            check("twos: back on ones, the mark goes", !lensRow.info.text.toString().contains(" on "),
+                "'${lensRow.info.text}'")
         })
         steps.add("play once" to {
             aids.quickMode = QuickPlay.Mode.ONCE
@@ -5503,8 +5540,7 @@ class CaptureActivity : Activity() {
         aids = ViewfinderAids(this, object : ViewfinderAids.Host {
             override fun frames() = this@CaptureActivity.frames()
             override fun holdAt(i: Int) = this@CaptureActivity.holdAt(i)
-            // One beat: every new frame starts at one (Shoot on twos will change it).
-            override fun nextHold() = 1
+            override fun nextHold() = newHold
             override fun baseFps() = this@CaptureActivity.baseFps
             override fun projectDir() = this@CaptureActivity.projectDir
             override fun requireProjectDir() = this@CaptureActivity.requireProjectDir()
@@ -6402,6 +6438,7 @@ class CaptureActivity : Activity() {
         SettingId.SELF_TIMER -> selfTimerSeconds > 0
         SettingId.INTERVAL -> intervalMs != 0L
         SettingId.AUTO_SHOOT -> autoRate > 0 || autoRun != null
+        SettingId.NEW_HOLD -> newHold > 1
         SettingId.FOCUS_LOCK -> focusLockedAt != null
         SettingId.FOCUS_PULL -> pullActive
         SettingId.GUIDES -> guides.mode != GuideView.Mode.NONE
@@ -6473,6 +6510,8 @@ class CaptureActivity : Activity() {
             SettingId.AUTO_SHOOT -> SettingRow(id, value =
                 if (autoRate == 0) getString(R.string.set_off) else getString(R.string.auto_rate, autoRate))
             SettingId.TEST_SHOTS -> SettingRow(id, on = testMode)
+            SettingId.NEW_HOLD -> SettingRow(id, value =
+                if (newHold == 1) getString(R.string.new_hold_ones) else getString(R.string.new_hold_n, newHold))
             SettingId.MANUAL_CONTROLS -> SettingRow(id, on = manualPanel.visibility == View.VISIBLE)
             SettingId.PLAY_CHIP -> SettingRow(id, value = aids.quickLabel())
             SettingId.PLAY_CHIP_MODE -> SettingRow(id, value = aids.styleLabel())
@@ -6562,6 +6601,7 @@ class CaptureActivity : Activity() {
             }
             SettingId.INTERVAL -> openIntervalPanel()
             SettingId.AUTO_SHOOT -> openAutoPanel()
+            SettingId.NEW_HOLD -> setNewHold(if (newHold >= NEW_HOLD_MAX) 1 else newHold + 1)
             SettingId.TEST_SHOTS -> {
                 testMode = !testMode
                 status.text = getString(if (testMode) R.string.set_test_msg_on else R.string.set_test_msg_off)
@@ -7285,6 +7325,7 @@ class CaptureActivity : Activity() {
             keySpill = ChromaKey.DEFAULT_SPILL
             exportOptions = ExportOptions()
             aspectIndex = 0
+            newHold = 1
             for (line in f.readLines()) {
                 val t = line.trim()
                 when {
@@ -7293,6 +7334,8 @@ class CaptureActivity : Activity() {
                     t.startsWith("fps=") -> t.removePrefix("fps=").toIntOrNull()
                         ?.let { baseFps = it.coerceIn(1, 120) }
                     t.startsWith("note=") -> sequenceNote = t.removePrefix("note=")
+                    t.startsWith("newhold=") -> t.removePrefix("newhold=").toIntOrNull()
+                        ?.let { newHold = it.coerceIn(1, NEW_HOLD_MAX) }
                     t.startsWith("dng=") -> controller.dngEnabled = t.removePrefix("dng=") == "1"
                     t.startsWith("size=") -> {
                         sawSize = true
@@ -7481,6 +7524,7 @@ class CaptureActivity : Activity() {
             "size=${encodeSize(controller.captureSize)}\n" +
             "key=${if (chromaKey) 1 else 0}\n" +
             "aspect=${ASPECTS.getOrElse(aspectIndex) { ASPECTS[0] }.first}\n" +
+            (if (newHold > 1) "newhold=$newHold\n" else "") +
             "keysim=$keySimilarity\nkeysmooth=$keySmoothness\nkeyspill=$keySpill\n" +
             exportOptions.encode() +
             lockLine +
@@ -13138,6 +13182,14 @@ class CaptureActivity : Activity() {
         return n
     }
 
+    /** Shoot on ones, twos, threes or fours: the hold the next shutter frames get. Saved with the film. */
+    private fun setNewHold(beats: Int) {
+        newHold = beats.coerceIn(1, NEW_HOLD_MAX)
+        if (projectDir != null) saveTimings()
+        current?.let { idle(describe(it)) }
+        say(if (newHold == 1) getString(R.string.new_hold_msg_ones) else getString(R.string.new_hold_msg, newHold))
+    }
+
     /** The rate a run in [dir] was shot at, as it wrote it at its start; null when it left none. */
     private fun autoRateOf(dir: File): Int? =
         runCatching { File(dir, AutoLanding.RATE).readText().trim().toInt() }.getOrNull()?.takeIf { it > 0 }
@@ -13615,7 +13667,8 @@ class CaptureActivity : Activity() {
         if (::lensRow.isInitialized) lensRow.pill.setCurrent(lens.id)
         syncLensHold()
         if (::lensRow.isInitialized) lensRow.info.text =
-            getString(R.string.bar_rate, baseFps, Length.text(totalSeconds()))
+            if (newHold > 1) getString(R.string.bar_rate_on, baseFps, Length.text(totalSeconds()), newHold)
+            else getString(R.string.bar_rate, baseFps, Length.text(totalSeconds()))
         if (::bar.isInitialized) {
             bar.showFrames(frames().lastOrNull(), frameCount)
             dopePage?.refresh()
@@ -14025,7 +14078,7 @@ class CaptureActivity : Activity() {
             // a placement that failed above has nothing of its own to undo.
             FrameData.fit(frameMeta, holds.size)
             when (useAim) {
-                Aim.APPEND -> { frameCount++; holds.add(1); frameMeta.add(DopePlan.takeFor(dir, holds.dropLast(1), baseFps)) }
+                Aim.APPEND -> { frameCount++; holds.add(newHold); frameMeta.add(DopePlan.takeFor(dir, holds.dropLast(1), baseFps)) }
                 // A reshot card is a photograph now; anything else about the frame
                 // survives, as its hold does. Saved by replaceFrame, as an insert is.
                 Aim.REPLACE -> {}
