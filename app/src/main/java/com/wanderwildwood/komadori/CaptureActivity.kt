@@ -3035,7 +3035,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 492
+        val EXPECTED_CHECKS = 495
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -5262,6 +5262,36 @@ class CaptureActivity : Activity() {
             shortPlay = false; markIn = null; markOut = null
         })
 
+        // Onion says its lens: a ghost from another lens is faint and named. These
+        // phones have one back lens, so the live lens is stood in for by a focal length
+        // three times the frame's. Three checks, all unconditional.
+        var olCount = 1
+        var olMm: Int? = null
+        steps.add("onion lens: a live lens other than the frame's" to {
+            closeReview()
+            olCount = onionCount
+            if (onionCount == 0) onionCount = 1
+            olMm = frames().lastOrNull()?.let { f -> OnionLens.of(f, lenses.map { it.focalMm to it.equivMm }) }
+            onionLiveMmForTest = (olMm ?: 24) * 3
+            // An earlier step's warning may still hold the line, as other steps find.
+            warningUntil = 0L
+            refreshOnion()
+        })
+        steps.add("onion lens: back to the frame's own" to {
+            check("onion lens: the frame says which lens shot it", olMm != null, "$olMm")
+            check("onion lens: a ghost from another lens is faded, and the status line names its lens",
+                onion.faded && onionOtherMm == olMm && status.text.toString().contains("onion from the ${olMm}mm"),
+                "faded=${onion.faded} other=$onionOtherMm status=${status.text}")
+            onionLiveMmForTest = null
+            refreshOnion()
+        })
+        steps.add("onion lens: and the line goes" to {
+            check("onion lens: on the frame's own lens the onion is full again and the line is gone",
+                !onion.faded && onionOtherMm == null && !status.text.toString().contains("onion from"),
+                "faded=${onion.faded} other=$onionOtherMm status=${status.text}")
+            onionCount = olCount
+            refreshOnion()
+        })
         steps.add("Compare flips to the last frame and lets it go again" to {
             closeReview()
             check("compare: it starts out of the way", flipView.visibility == View.GONE)
@@ -12865,10 +12895,23 @@ class CaptureActivity : Activity() {
         synchronized(onionCache) { onionCache.clear() }
     }
 
+    /** The lens the onion's nearest frame was shot on, when it is not the live one (OnionLens); null otherwise. */
+    private var onionOtherMm: Int? = null
+
+    /** For the self-test on one-lens phones: the live lens's focal length as the onion compares it. */
+    private var onionLiveMmForTest: Int? = null
+
+    private fun setOnionLens(mm: Int?) {
+        onion.faded = mm != null
+        if (onionOtherMm == mm) return
+        onionOtherMm = mm
+        if (SystemClock.uptimeMillis() >= warningUntil) current?.let { idle(describe(it)) }
+    }
+
     private fun refreshOnion() {
         val fs = frames()
         if (fs.isEmpty() || onionCount == 0) {
-            onion.clear(); onion.visibility = View.GONE; return
+            onion.clear(); onion.visibility = View.GONE; setOnionLens(null); return
         }
         // An aimed shot ghosts the frames before where it goes, not the end of the film:
         // an insert (or a retake) those up to the frame it follows, a reshoot those
@@ -12879,7 +12922,7 @@ class CaptureActivity : Activity() {
             Aim.APPEND -> fs.size
         }.coerceIn(0, fs.size)
         val want = fs.take(upTo).takeLast(onionCount).reversed()
-        if (want.isEmpty()) { onion.clear(); onion.visibility = View.GONE; return }
+        if (want.isEmpty()) { onion.clear(); onion.visibility = View.GONE; setOnionLens(null); return }
         // Made visible BEFORE asking for its width. The view starts GONE, and a GONE
         // view is never measured -- so waiting for a width while it was still hidden
         // waited for ever and the onion never appeared at all. Visibility used to be
@@ -12900,12 +12943,16 @@ class CaptureActivity : Activity() {
         val gen = ++onionGeneration
         // Off the shutter's thread. A full-size decode of three twelve-megapixel
         // frames is most of a second, and this is called from onFrameCaptured.
+        val liveMm = onionLiveMmForTest ?: current?.equivMm
+        val known = lenses.map { it.focalMm to it.equivMm }
         Thread {
             val ghosts = want.mapNotNull { ghostFor(it, target) }
+            val frameMm = OnionLens.of(want.first(), known)
             runOnUiThread {
                 if (gen != onionGeneration) return@runOnUiThread
                 onion.setGhosts(ghosts)
                 onion.visibility = View.VISIBLE
+                setOnionLens(frameMm?.takeIf { OnionLens.other(it, liveMm) })
             }
         }.start()
     }
@@ -14615,6 +14662,9 @@ class CaptureActivity : Activity() {
             // mean nothing here and stepping through them would rack the lens.
             if (pullActive) endPull("Focus pull ended — the lens changed")
             pullFrom = null; pullTo = null
+            // The onion's frames may be from the lens just left: fade them if so.
+            current = lens
+            refreshOnion()
         }
         current = lens
         lensRow.pill.setCurrent(lens.id)
@@ -14941,7 +14991,8 @@ class CaptureActivity : Activity() {
         }
         val planned = if (aim == Aim.APPEND) projectDir?.let { DopePlan.nextLabel(it, holds, baseFps) }
             ?.let { " · " + getString(R.string.dope_next, frameCount + 1, it) } ?: "" else ""
-        return "${lens.label} · $lockPart$raw$fused$test$focus$pull$aimed$planned$wrongSize$timingLost"
+        val onionLens = onionOtherMm?.let { " · " + getString(R.string.onion_other_lens, it) } ?: ""
+        return "${lens.label} · $lockPart$raw$fused$test$focus$pull$aimed$planned$onionLens$wrongSize$timingLost"
     }
 
     /**

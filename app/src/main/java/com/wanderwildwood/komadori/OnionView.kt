@@ -39,6 +39,10 @@ class OnionView(context: Context) : View(context) {
     var opacity: Float = 0.5f
         set(v) { field = v; invalidate() }
 
+    /** Drawn faint: the ghosts are from another lens than the live one (OnionLens). */
+    var faded: Boolean = false
+        set(v) { if (field != v) { field = v; invalidate() } }
+
     /** Newest first. */
     private var ghosts: List<Bitmap> = emptyList()
 
@@ -63,7 +67,7 @@ class OnionView(context: Context) : View(context) {
             if (bmp.isRecycled) continue
             // Each older ghost at half the weight of the one in front of it, so the
             // most recent frame stays clearly the reference.
-            val weight = opacity * Math.pow(0.5, i.toDouble()).toFloat()
+            val weight = opacity * Math.pow(0.5, i.toDouble()).toFloat() * (if (faded) OnionLens.FADED else 1f)
             paint.alpha = (weight * 255).toInt().coerceIn(0, 255)
             paint.blendMode = if (mode == Mode.DIFFERENCE) BlendMode.DIFFERENCE else BlendMode.SRC_OVER
             canvas.drawBitmap(bmp, null, dst, paint)

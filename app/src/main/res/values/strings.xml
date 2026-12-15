@@ -317,6 +317,7 @@
     <string name="passes_msg_on">Each press also takes a darker and a brighter picture, %1$s</string>
     <string name="passes_msg_unlocked">Passes are taken while the exposure is locked. Lock it to start them.</string>
     <string name="lock_needed">needs Lock</string>
+    <string name="onion_other_lens">onion from the %1$dmm, faded</string>
     <string name="set_bash_light">Bash light</string>
     <string name="key_stepped">Frame %1$d of %2$d · 3 for live</string>
     <string name="key_live">Live</string>
