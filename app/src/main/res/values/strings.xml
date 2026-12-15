@@ -309,6 +309,14 @@
     <string name="set_interval">Interval</string>
     <string name="set_test_shots">Test shots</string>
     <string name="set_new_hold">New frames hold</string>
+    <string name="set_passes">Exposure passes</string>
+    <string name="passes_off">Off</string>
+    <string name="passes_n">±%1$d stop</string>
+    <string name="passes_n2">±%1$d stops</string>
+    <string name="passes_msg_off">Exposure passes off</string>
+    <string name="passes_msg_on">Each press also takes a darker and a brighter picture, %1$s</string>
+    <string name="passes_msg_unlocked">Passes are taken while the exposure is locked. Lock it to start them.</string>
+    <string name="lock_needed">needs Lock</string>
     <string name="set_bash_light">Bash light</string>
     <string name="key_stepped">Frame %1$d of %2$d · 3 for live</string>
     <string name="key_live">Live</string>
@@ -882,6 +890,15 @@
     <string name="export_saved_detail">%1$s · %2$s</string>
     <string name="export_saved_detail_sound">%1$s · %2$s · with sound</string>
     <string name="export_share_video">Share the video</string>
+    <string name="export_passes_head">Exposure passes</string>
+    <plurals name="export_passes_about">
+        <item quantity="one">%1$d of %2$d frames has a darker and a brighter pass. Each pass is its own movie, timed as the film is, to lay over it in an editor. A frame without one shows the film\'s picture.</item>
+        <item quantity="other">%1$d of %2$d frames have a darker and a brighter pass. Each pass is its own movie, timed as the film is, to lay over it in an editor. A frame without one shows the film\'s picture.</item>
+    </plurals>
+    <string name="export_pass_dark">Save the darker pass</string>
+    <string name="export_pass_bright">Save the brighter pass</string>
+    <string name="export_pass_name_dark">%1$s darker</string>
+    <string name="export_pass_name_bright">%1$s brighter</string>
     <string name="export_recipe_head">For a computer: ffmpeg recipe</string>
     <string name="export_recipe_about">Two small text files written beside the frames. Copy the film\'s folder to a computer and run the command there with ffmpeg: full size, with the fades, and the green screen keyed out if it is on.</string>
     <string name="export_recipe_write">Write the recipe files</string>

@@ -16,6 +16,8 @@ object Pickers {
     const val REQ_EXPORT_MP4 = 42
     const val REQ_SOUND = 43
     const val REQ_EXPORT_GIF = 44
+    const val REQ_EXPORT_DARK = 48
+    const val REQ_EXPORT_BRIGHT = 49
 
     /**
      * Every picker's request code, each answered by exactly one handler. The
@@ -23,7 +25,7 @@ object Pickers {
      * taken for the place to write a GIF; a test keeps these apart.
      */
     val ALL: List<Int> get() = listOf(
-        REQ_IMPORT, REQ_EXPORT_MP4, REQ_SOUND, REQ_EXPORT_GIF,
+        REQ_IMPORT, REQ_EXPORT_MP4, REQ_SOUND, REQ_EXPORT_GIF, REQ_EXPORT_DARK, REQ_EXPORT_BRIGHT,
         ReferenceStill.REQUEST, ReferenceVideo.REQUEST,
     )
 

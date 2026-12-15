@@ -383,7 +383,8 @@ object AutoLanding {
         for (n in run(fs)) {
             val to = Reorder.frameName(next)
             // What a frame that once had this number left behind is not this frame's.
-            for (stale in listOf(".thumbs/$to", ".originals/$to", to.removeSuffix(".jpg") + ".dng"))
+            for (stale in listOf(".thumbs/$to", ".originals/$to", to.removeSuffix(".jpg") + ".dng") +
+                Passes.DIRS.map { "$it/$to" })
                 if (fs.exists(stale)) fs.delete(stale)
             // A rename that fails leaves the run where it is, to be tried on the next open.
             if (!fs.rename("$DIR/$n", to)) return added

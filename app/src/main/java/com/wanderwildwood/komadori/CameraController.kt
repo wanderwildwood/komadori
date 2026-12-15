@@ -114,6 +114,63 @@ class CameraController(private val cm: CameraManager) {
 
     private fun wantMonitor() = monitorSurface != null && !monitorRefused
 
+    /**
+     * Exposure passes (Passes): this many stops either side of each frame, taken in
+     * the same press straight after it, or 0 for none. Only with the exposure locked:
+     * a pass is the lock's own exposure, moved.
+     */
+    @Volatile var passStops = 0
+
+    /** The passes taken with the frame just delivered, picked up once by [takePasses]. */
+    class PassShots(val dark: ByteArray?, val bright: ByteArray?)
+    @Volatile private var lastPasses: PassShots? = null
+
+    /** The passes that came with the frame just delivered (on its own callback), once. */
+    fun takePasses(): PassShots? = lastPasses.also { lastPasses = null }
+
+    /** One still for a pass: JPEG only, the lock's settings at [ns] and [iso]. Null if it could not be had. */
+    private fun capturePass(
+        d: CameraDevice, s: CameraCaptureSession, reader: ImageReader, l: Locked,
+        ns: Long, iso: Int, then: (ByteArray?) -> Unit,
+    ) {
+        var done = false
+        var watchdog: Runnable? = null
+        val staleAtOrBefore = lastBufferStamp
+        fun finish(b: ByteArray?) {
+            if (done) return
+            done = true
+            watchdog?.let { handler.removeCallbacks(it) }
+            reader.setOnImageAvailableListener(null, null)
+            then(b)
+        }
+        drain(reader)
+        reader.setOnImageAvailableListener({ rd ->
+            var stamp = -1L
+            val bytes = rd.acquireNextImage()?.use { i ->
+                stamp = i.timestamp
+                val buf = i.planes[0].buffer
+                ByteArray(buf.remaining()).also { buf.get(it) }
+            }
+            if (stamp > 0L && stamp <= staleAtOrBefore) return@setOnImageAvailableListener
+            if (stamp > 0L) lastBufferStamp = maxOf(lastBufferStamp, stamp)
+            finish(bytes)
+        }, handler)
+        watchdog = Runnable { Log.w("komadori", "an exposure pass timed out"); finish(null) }
+        handler.postDelayed(watchdog, 4000)
+        runCatching {
+            val r = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
+            r.addTarget(reader.surface)
+            applyLock(r, l)
+            r.set(CaptureRequest.SENSOR_EXPOSURE_TIME, ns)
+            r.set(CaptureRequest.SENSOR_SENSITIVITY, iso)
+            r.set(CaptureRequest.JPEG_QUALITY, 98.toByte())
+            r.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
+            s.capture(r.build(), object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureFailed(cs: CameraCaptureSession, rq: CaptureRequest, f: CaptureFailure) = finish(null)
+            }, handler)
+        }.onFailure { Log.w("komadori", "an exposure pass could not be asked for", it); finish(null) }
+    }
+
     /** The preview's output, shared with the monitor when [withMonitor]. */
     private fun previewOut(preview: Surface, withMonitor: Boolean): OutputConfiguration =
         OutputConfiguration(preview).apply {
@@ -1439,9 +1496,32 @@ class CameraController(private val cm: CameraManager) {
                 }.onFailure { Log.e("komadori", "dng failed", it) }.getOrNull()
             }
             img?.close()
-            // Only now is it safe to say another capture may start.
-            capturing = false
-            onFrame(jpeg, dngBytes)
+            val shot = jpeg
+            val l = locked
+            val stops = passStops
+            if (stops > 0 && l != null && auto == null) {
+                // The passes, in the same press: the frame is handed over only once
+                // they are in, so nothing can be shot or moved between them.
+                val baseNs = exposureOverride ?: l.exposureNs
+                val baseIso = isoOverride ?: l.iso
+                val time = chars?.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.let { it.lower..it.upper }
+                val gain = chars?.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.let { it.lower..it.upper }
+                val (dNs, dIso) = Passes.settings(baseNs, baseIso, -stops, time, gain)
+                val (bNs, bIso) = Passes.settings(baseNs, baseIso, stops, time, gain)
+                capturePass(d, s, reader, l, dNs, dIso) { dark ->
+                    capturePass(d, s, reader, l, bNs, bIso) { bright ->
+                        lastPasses = PassShots(dark, bright)
+                        // Only now is it safe to say another capture may start.
+                        capturing = false
+                        onFrame(shot, dngBytes)
+                    }
+                }
+            } else {
+                lastPasses = null
+                // Only now is it safe to say another capture may start.
+                capturing = false
+                onFrame(shot, dngBytes)
+            }
         }
 
         reader.setOnImageAvailableListener({ rd ->

@@ -88,7 +88,23 @@ object Reorder {
     const val PLAN = ".range-plan"
     const val REMOVED = ".removed"
     const val TRASH = ".trash"
-    private val DERIVED = listOf(".thumbs", ".originals")
+    private val DERIVED = listOf(".thumbs", ".originals") + Passes.DIRS
+
+    /**
+     * What beside a frame is kept with it, not made again: the exposure backup and the
+     * exposure passes. Each with the tag its parked name carries ("0001.orig.jpg") and
+     * its name in an older build's trash.
+     */
+    private data class Kept(val dir: String, val tag: String, val trash: String)
+    private val KEPT = listOf(
+        Kept(".originals", "orig", "original.jpg"),
+        Kept(Passes.DARK, "dark", "pass-dark.jpg"),
+        Kept(Passes.BRIGHT, "bright", "pass-bright.jpg"),
+    )
+    private fun kept(d: String) = KEPT.firstOrNull { it.dir == d }
+
+    /** Every kept companion's folder, its parked tag and its trash name. */
+    val keptCompanions: List<Triple<String, String, String>> get() = KEPT.map { Triple(it.dir, it.tag, it.trash) }
     private val KINDS = listOf("jpg", "dng")
 
     fun frameName(n: Int) = "frame_%04d.jpg".format(n)
@@ -208,14 +224,19 @@ object Reorder {
     /** The exposure backup's name beside a parked frame. */
     fun parkedOriginal(dir: String, k: Int) = at(dir, "%04d.orig.jpg".format(k))
 
+    /** A kept companion's name beside a parked frame ("0001.dark.jpg"). */
+    fun parkedCompanion(dir: String, k: Int, tag: String) = at(dir, "%04d.%s.jpg".format(k, tag))
+
     /** Parked frame [k] of [dir] back into the film under [toStem]: picture, raw, then backup. */
     private fun unpark(fs: Fs, dir: String, k: Int, toStem: String) {
         for (ext in KINDS) {
             val f = parked(dir, k, ext)
             if (fs.exists(f)) fs.rename(f, "$toStem.$ext")
         }
-        val o = parkedOriginal(dir, k)
-        if (fs.exists(o)) fs.rename(o, at(".originals", "$toStem.jpg"))
+        for (c in KEPT) {
+            val o = parkedCompanion(dir, k, c.tag)
+            if (fs.exists(o)) fs.rename(o, at(c.dir, "$toStem.jpg"))
+        }
     }
 
     /**
@@ -250,8 +271,9 @@ object Reorder {
             } else if (n.startsWith("new_")) fs.delete(n)
         }
         for (d in DERIVED) for (n in fs.list(d)) {
-            if (trash && d == ".originals" && n.startsWith("src_")) {
-                if (!fs.rename(at(d, n), at(TRASH, "original.jpg"))) fs.delete(at(d, n))
+            val c = kept(d)
+            if (trash && c != null && n.startsWith("src_")) {
+                if (!fs.rename(at(d, n), at(TRASH, c.trash))) fs.delete(at(d, n))
             } else if (n.startsWith("src_") || n.startsWith("new_")) fs.delete(at(d, n))
         }
     }
@@ -273,9 +295,10 @@ object Reorder {
             } else if (n.startsWith("new_")) fs.delete(n)
         }
         for (d in DERIVED) for (n in fs.list(d)) {
-            if (d == ".originals" && n.startsWith("src_")) {
+            val c = kept(d)
+            if (c != null && n.startsWith("src_")) {
                 val k = srcPosition(n)?.let { number[it] } ?: continue
-                val to = parkedOriginal(hist.park, k)
+                val to = parkedCompanion(hist.park, k, c.tag)
                 if (!fs.exists(to)) fs.rename(at(d, n), to)
             } else if (n.startsWith("src_") || n.startsWith("new_")) fs.delete(at(d, n))
         }
@@ -446,6 +469,8 @@ object Reorder {
             at(TRASH, "frame.jpg") to "new_0001.jpg",
             at(TRASH, "frame.dng") to "new_0001.dng",
             at(TRASH, "original.jpg") to at(".originals", "new_0001.jpg"),
+            at(TRASH, "pass-dark.jpg") to at(Passes.DARK, "new_0001.jpg"),
+            at(TRASH, "pass-bright.jpg") to at(Passes.BRIGHT, "new_0001.jpg"),
         )
         for ((from, to) in copies) {
             if (fs.exists(to)) fs.delete(to)

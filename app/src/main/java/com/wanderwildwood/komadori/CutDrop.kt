@@ -72,10 +72,12 @@ object CutDrop {
                     val f = File(park, "%04d.%s".format(k, ext))
                     if (f.isFile && !f.renameTo(File(staging, "$stem.$ext"))) return null
                 }
-                val o = File(park, "%04d.orig.jpg".format(k))
-                if (o.isFile) {
-                    File(staging, ".originals").mkdirs()
-                    if (!o.renameTo(File(staging, ".originals/$stem.jpg"))) return null
+                for ((d, tag, _) in Reorder.keptCompanions) {
+                    val o = File(park, "%04d.%s.jpg".format(k, tag))
+                    if (o.isFile) {
+                        File(staging, d).mkdirs()
+                        if (!o.renameTo(File(staging, "$d/$stem.jpg"))) return null
+                    }
                 }
             }
             if ((1..out.size).any { !File(staging, "frame_%04d.jpg".format(it)).isFile }) return null

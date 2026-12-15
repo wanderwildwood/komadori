@@ -413,7 +413,8 @@ object History {
         val gone = existing.indices.filter { it !in named }
         val extra = gone.sumOf { p ->
             val stem = existing[p].removeSuffix(".jpg")
-            fs.size("$stem.jpg") + fs.size("$stem.dng") + fs.size(".originals/$stem.jpg")
+            fs.size("$stem.jpg") + fs.size("$stem.dng") +
+                Reorder.keptCompanions.sumOf { (d, _, _) -> fs.size("$d/$stem.jpg") }
         }
         val kept = trim(fs, head?.let { it.steps.take(it.pos) } ?: emptyList(), extra)
         val next = Head(kept + id, kept.size + 1, order.size)
@@ -541,7 +542,8 @@ object History {
 
     /** The names an older build's single delete left in .trash/; see [Reorder.prepareDelete]. */
     private const val TRASH_FRAME = "${Reorder.TRASH}/frame.jpg"
-    private val TRASH_FILES = listOf("hold", "meta", "index", "frame.dng", "original.jpg")
+    private val TRASH_FILES = (listOf("hold", "meta", "index", "frame.dng") +
+        Reorder.keptCompanions.map { it.third })
         .map { "${Reorder.TRASH}/$it" } + TRASH_FRAME
 
     /** Marks a step made from an older build's trash, so the trash is never taken in twice. */
@@ -604,8 +606,9 @@ object History {
         val copies = listOf(
             TRASH_FRAME to Reorder.parked(park, 1, "jpg"),
             "${Reorder.TRASH}/frame.dng" to Reorder.parked(park, 1, "dng"),
-            "${Reorder.TRASH}/original.jpg" to Reorder.parkedOriginal(park, 1),
-        )
+        ) + Reorder.keptCompanions.map { (_, tag, trash) ->
+            "${Reorder.TRASH}/$trash" to Reorder.parkedCompanion(park, 1, tag)
+        }
         val written = fs.writeAtomic(stepFile(id), encodeStep(step)) &&
             fs.writeAtomic(fromTrash(id), "") &&
             copies.all { (from, to) -> !fs.exists(from) || fs.copy(from, to) }

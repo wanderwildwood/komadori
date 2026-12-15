@@ -73,12 +73,15 @@ class HistoryTest {
 
     private fun hasRaw(p: String) = p.drop(1).toInt() % 2 == 1
     private fun hasOrig(p: String) = p.drop(1).toInt() % 3 == 0
+    /** Exposure passes, on frames of their own pattern so they are seen to travel alone (off P1-P3, which the budget test counts file by file). */
+    private fun hasPass(p: String) = p.drop(1).toInt() % 4 == 0
 
     private fun addFrame(m: MutableMap<String, String>, stem: String, p: String) {
         m["$stem.jpg"] = "jpg:$p"
         if (hasRaw(p)) m["$stem.dng"] = "dng:$p"
         m[".thumbs/$stem.jpg"] = "thumb:$p"
         if (hasOrig(p)) m[".originals/$stem.jpg"] = "orig:$p"
+        if (hasPass(p)) { m["${Passes.DARK}/$stem.jpg"] = "dark:$p"; m["${Passes.BRIGHT}/$stem.jpg"] = "bright:$p" }
     }
 
     private fun film(n: Int): MutableMap<String, String> {
@@ -137,6 +140,8 @@ class HistoryTest {
             assertEquals("$what: raw of $stem", if (hasRaw(p)) "dng:$p" else null, files["$stem.dng"])
             files[".thumbs/$stem.jpg"]?.let { assertEquals("$what: thumbnail of $stem", "thumb:$p", it) }
             assertEquals("$what: backup of $stem", if (hasOrig(p)) "orig:$p" else null, files[".originals/$stem.jpg"])
+            assertEquals("$what: dark pass of $stem", if (hasPass(p)) "dark:$p" else null, files["${Passes.DARK}/$stem.jpg"])
+            assertEquals("$what: bright pass of $stem", if (hasPass(p)) "bright:$p" else null, files["${Passes.BRIGHT}/$stem.jpg"])
         }
         val staging = files.keys.filter {
             it.substringAfterLast('/').let { n -> n.startsWith("src_") || n.startsWith("new_") }
@@ -158,6 +163,10 @@ class HistoryTest {
             fs.files["new_%04d.jpg".format(i + 1)] = "jpg:$p"
             if (hasRaw(p)) fs.files["new_%04d.dng".format(i + 1)] = "dng:$p"
             if (hasOrig(p)) fs.files[".originals/new_%04d.jpg".format(i + 1)] = "orig:$p"
+            if (hasPass(p)) {
+                fs.files["${Passes.DARK}/new_%04d.jpg".format(i + 1)] = "dark:$p"
+                fs.files["${Passes.BRIGHT}/new_%04d.jpg".format(i + 1)] = "bright:$p"
+            }
         }
     }
 

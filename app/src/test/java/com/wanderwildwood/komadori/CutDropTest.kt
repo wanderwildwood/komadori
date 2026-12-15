@@ -53,6 +53,9 @@ class CutDropTest {
         File(d, "frame_0003.dng").writeText("raw P3")
         File(d, ".originals").mkdirs()
         File(d, ".originals/frame_0004.jpg").writeText("orig P4")
+        File(d, Passes.DARK).mkdirs(); File(d, Passes.BRIGHT).mkdirs()
+        File(d, "${Passes.DARK}/frame_0005.jpg").writeText("dark P5")
+        File(d, "${Passes.BRIGHT}/frame_0005.jpg").writeText("bright P5")
         val meta = FrameData.encodeLines(List(5) { FrameMeta(label = "P${it + 1}") }).joinToString("") { "$it\n" }
         File(d, "timing.txt").writeText("fps=12\nsize=4096x3072\n" + meta + holds.joinToString("\n"))
         return d
@@ -78,6 +81,8 @@ class CutDropTest {
         assertEquals(listOf("P3", "P4", "P5"), (1..3).map { File(d, "frame_%04d.jpg".format(it)).readText() })
         assertEquals("raw P3", File(d, "frame_0001.dng").readText())
         assertEquals("orig P4", File(d, ".originals/frame_0002.jpg").readText())
+        assertEquals("dark P5", File(d, "${Passes.DARK}/frame_0003.jpg").readText())
+        assertEquals("bright P5", File(d, "${Passes.BRIGHT}/frame_0003.jpg").readText())
         val timing = File(d, "timing.txt").readText()
         assertTrue(timing, timing.startsWith("fps=12\nsize=4096x3072\n"))
         assertEquals(listOf(3, 4, 5), timing.lines().mapNotNull { it.trim().toIntOrNull() })

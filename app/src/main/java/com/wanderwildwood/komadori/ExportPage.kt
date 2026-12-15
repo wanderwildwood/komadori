@@ -53,6 +53,10 @@ interface ExportHost {
     fun writeRecipe(): Boolean
     /** The Film page, from the film's name in the header. */
     fun openFilm()
+    /** How many frames have exposure passes (Passes); 0 hides the passes part of the page. */
+    fun passFrames(): Int = 0
+    /** Ask where one pass's movie should go and make it there, as [makeVideo] does the film's. */
+    fun makePass(dark: Boolean) {}
 }
 
 /**
@@ -107,6 +111,13 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
     /** What the last saved file was, for the Share button's words. */
     private var savedMake = Make.MOVIE
     private val shareSaved = button(R.string.export_share_video, primary = false) { shareVideo() }
+    private val passes = LinearLayout(act)
+    private val passesAbout = line(13f, grey)
+    /** "Darker pass" and "Brighter pass". Public for the harness. */
+    val makeDark: TextView = button(R.string.export_pass_dark, primary = false) { host.makePass(true) }
+    val makeBright: TextView = button(R.string.export_pass_bright, primary = false) { host.makePass(false) }
+    /** Whether the passes part is on the page, for the harness. */
+    val passesShown: Boolean get() = passes.visibility == View.VISIBLE
 
     /** The page's choices, for the harness. */
     val currentOptions: ExportOptions get() = options
@@ -314,6 +325,21 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
         result.addView(shareSaved, wide())
         column.addView(result, LinearLayout.LayoutParams(-1, -2))
 
+        // Only for a film shot with exposure passes: each one as its own movie, timed
+        // as the film is, to lay over it in an editor.
+        passes.orientation = LinearLayout.VERTICAL
+        passes.visibility = View.GONE
+        passes.addView(TextView(act).apply {
+            text = act.getString(R.string.export_passes_head)
+            textSize = 13f
+            quiet()
+            setPadding(dp(16), dp(26), dp(16), dp(4))
+        }, LinearLayout.LayoutParams(-1, -2))
+        passes.addView(passesAbout, LinearLayout.LayoutParams(-1, -2))
+        passes.addView(makeDark, wide())
+        passes.addView(makeBright, wide())
+        column.addView(passes, LinearLayout.LayoutParams(-1, -2))
+
         column.addView(TextView(act).apply {
             text = act.getString(R.string.export_recipe_head)
             textSize = 13f
@@ -358,6 +384,10 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
         }
         describe()
         refreshOptions()
+        val withPasses = host.passFrames()
+        passes.visibility = if (withPasses > 0) View.VISIBLE else View.GONE
+        if (withPasses > 0) passesAbout.text = act.resources.getQuantityString(
+            R.plurals.export_passes_about, withPasses, withPasses, film?.frames?.size ?: withPasses)
     }
 
     /** Closes the page. True if it was open (so a back press has been used up). */

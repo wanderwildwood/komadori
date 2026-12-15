@@ -220,6 +220,10 @@ class CaptureActivity : Activity() {
      * Insert and Reshoot keep the holds they have always had.
      */
     private var newHold = 1
+
+    /** Exposure passes (Passes): stops either side, 0 for none. Kept with the film (timing.txt "passes="). */
+    private var passStops = 0
+        set(v) { field = v; if (::controller.isInitialized) controller.passStops = v }
     private var pendingOnionOpacity = 50
     private var pendingGuides = 0
     private var pendingOnionMode = 0
@@ -1989,7 +1993,7 @@ class CaptureActivity : Activity() {
             val kept = projectDir?.let { d ->
                 History.readHead(sequenceFs(d))?.steps?.lastOrNull()?.let { id ->
                     File(d, History.outSide(id)).listFiles { f: File ->
-                        f.name.endsWith(".jpg") && !f.name.endsWith(".orig.jpg") }?.size
+                        f.name.endsWith(".jpg") && !Passes.isCompanion(f.name) }?.size
                 }
             } ?: 0
             check("cut: the cut frames wait in the film's history", kept >= 2, "$kept")
@@ -2600,7 +2604,7 @@ class CaptureActivity : Activity() {
             invariant("history: and Undo takes it back off the end", s0)
             check("history: where it waits, whole",
                 File(dir, History.DIR).walkTopDown().any { it.isFile && it.name.endsWith(".jpg") &&
-                    !it.name.endsWith(".orig.jpg") && md5(it) == md5(last) })
+                    !Passes.isCompanion(it.name) && md5(it) == md5(last) })
         })
 
         // A film a 0.27.0 user deleted a frame in, then updated: that delete went to
@@ -3030,7 +3034,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 487
+        val EXPECTED_CHECKS = 491
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -4653,6 +4657,44 @@ class CaptureActivity : Activity() {
             repeat(2) { undoEdit() }
             if (!tkFromReview) closeReview()
         })
+        // Exposure passes: one real frame shot with them, on a held lock, then undone.
+        // Four checks, all unconditional; the film ends byte for byte as it began.
+        var psBefore: List<Pair<Long, Int>> = emptyList()
+        var psWasLocked = false
+        var psFromReview = false
+        steps.add("passes: lock" to {
+            psFromReview = reviewOpen()
+            if (psFromReview) closeReview()
+            psBefore = tkPrint()
+            psWasLocked = controller.locked != null
+            if (!psWasLocked) lock()
+        })
+        steps.add("passes: shoot one frame with them" to {
+            setPasses(1)
+            shoot()
+        })
+        steps.add("passes: what landed, then undone" to {
+            val dir = projectDir
+            val last = frames().lastOrNull()
+            val dark = last?.let { File(File(dir, Passes.DARK), it.name) }
+            val bright = last?.let { File(File(dir, Passes.BRIGHT), it.name) }
+            check("passes: the frame landed with a darker and a brighter picture beside it",
+                frames().size == psBefore.size + 1 && dark?.isFile == true && bright?.isFile == true,
+                "n=${frames().size} of ${psBefore.size + 1} locked=${controller.locked != null} " +
+                    "dark=${dark?.length()} bright=${bright?.length()}")
+            val l = listOf(dark, last, bright).map { f -> f?.takeIf { it.isFile }?.let { Luma.of(it, 16) } }
+            check("passes: darker, the frame, brighter, in that order of brightness",
+                l.all { it != null } && l[0]!! < l[1]!! && l[1]!! < l[2]!!, "$l")
+            check("passes: the Export page counts it among the frames with passes", passFrameCount() == 1,
+                "${passFrameCount()}")
+            undoEdit()
+            setPasses(0)
+            check("passes: Undo takes the frame and its passes away together",
+                tkPrint() == psBefore && Passes.DIRS.all { d -> File(dir, d).list()?.isEmpty() != false },
+                "same=${tkPrint() == psBefore} ${Passes.DIRS.map { File(dir, it).list()?.toList() }}")
+            if (!psWasLocked) controller.unlock { runOnUiThread { tintStatus(); syncLensHold(atOnce = true); refreshToggles(); updateManualGating(); storedLock = null; saveTimings() } }
+            if (psFromReview) openReview()
+        })
         steps.add("check the Export page describes the film and writes the recipe" to {
             val page = exportPage
             check("export: the button on the transport line opens the page", page?.isOpen == true)
@@ -6064,7 +6106,7 @@ class CaptureActivity : Activity() {
             }
             moveDerived(dir, from, "fix_%04d".format(i + 1))
         }
-        for (d in listOfNotNull(dir, thumbsDir(), originalsDir())) {
+        for (d in listOfNotNull(dir, thumbsDir(), originalsDir()) + Passes.DIRS.map { File(dir, it) }) {
             d.listFiles { f: File -> f.name.startsWith("fix_") }?.forEach { f ->
                 f.renameTo(File(d, "frame_${f.nameWithoutExtension.removePrefix("fix_")}.${f.extension}"))
             }
@@ -7128,6 +7170,7 @@ class CaptureActivity : Activity() {
         SettingId.INTERVAL -> intervalMs != 0L
         SettingId.AUTO_SHOOT -> autoRate > 0 || autoRun != null
         SettingId.NEW_HOLD -> newHold > 1
+        SettingId.PASSES -> passStops > 0
         SettingId.FOCUS_LOCK -> focusLockedAt != null
         SettingId.FOCUS_PULL -> pullActive
         SettingId.GUIDES -> guides.mode != GuideView.Mode.NONE
@@ -7204,6 +7247,7 @@ class CaptureActivity : Activity() {
             SettingId.BASH_LIGHT -> SettingRow(id, on = bash.on,
                 enabled = bash.on || (::controller.isInitialized && controller.hasTorch),
                 reason = getString(R.string.bash_no_light))
+            SettingId.PASSES -> SettingRow(id, value = passesLabel())
             SettingId.NEW_HOLD -> SettingRow(id, value =
                 if (newHold == 1) getString(R.string.new_hold_ones) else getString(R.string.new_hold_n, newHold))
             SettingId.MANUAL_CONTROLS -> SettingRow(id, on = manualPanel.visibility == View.VISIBLE)
@@ -7299,6 +7343,7 @@ class CaptureActivity : Activity() {
             SettingId.INTERVAL -> openIntervalPanel()
             SettingId.AUTO_SHOOT -> openAutoPanel()
             SettingId.NEW_HOLD -> setNewHold(if (newHold >= NEW_HOLD_MAX) 1 else newHold + 1)
+            SettingId.PASSES -> setPasses(Passes.CHOICES.let { it[(it.indexOf(passStops) + 1) % it.size] })
             SettingId.BASH_LIGHT -> {
                 bash.set(!bash.on)
                 say(getString(if (bash.on) R.string.bash_on else R.string.bash_off))
@@ -8028,6 +8073,7 @@ class CaptureActivity : Activity() {
             exportOptions = ExportOptions()
             aspectIndex = 0
             newHold = 1
+            passStops = 0
             for (line in f.readLines()) {
                 val t = line.trim()
                 when {
@@ -8038,6 +8084,7 @@ class CaptureActivity : Activity() {
                     t.startsWith("note=") -> sequenceNote = t.removePrefix("note=")
                     t.startsWith("newhold=") -> t.removePrefix("newhold=").toIntOrNull()
                         ?.let { newHold = it.coerceIn(1, NEW_HOLD_MAX) }
+                    t.startsWith(Passes.KEY) -> Passes.parse(t)?.let { passStops = it }
                     t.startsWith("dng=") -> controller.dngEnabled = t.removePrefix("dng=") == "1"
                     t.startsWith("size=") -> {
                         sawSize = true
@@ -8227,6 +8274,7 @@ class CaptureActivity : Activity() {
             "key=${if (chromaKey) 1 else 0}\n" +
             "aspect=${ASPECTS.getOrElse(aspectIndex) { ASPECTS[0] }.first}\n" +
             (if (newHold > 1) "newhold=$newHold\n" else "") +
+            (if (passStops > 0) "${Passes.KEY}$passStops\n" else "") +
             "keysim=$keySimilarity\nkeysmooth=$keySmoothness\nkeyspill=$keySpill\n" +
             exportOptions.encode() +
             lockLine +
@@ -8570,6 +8618,7 @@ class CaptureActivity : Activity() {
         val rawOk = dng?.let { writeRaw(newRaw, it) } ?: run { newRaw.delete(); true }
         File(dir, ".thumbs/new_0001.jpg").delete()
         File(dir, ".originals/new_0001.jpg").delete()
+        for (d in Passes.DIRS) File(dir, "$d/new_0001.jpg").delete()
         val out = History.edit(sequenceFs(dir), what, order, holds.toList(), frameMeta.toList(),
             newHolds, newMeta, commitTiming)
         if (out is Reorder.Outcome.Failed) {
@@ -8680,6 +8729,10 @@ class CaptureActivity : Activity() {
         originalsDir()?.let { od ->
             val f = File(od, "$fromStem.jpg")
             if (f.exists()) f.renameTo(File(od, "$toStem.jpg"))
+        }
+        for (d in Passes.DIRS) {
+            val f = File(File(dir, d), "$fromStem.jpg")
+            if (f.exists()) f.renameTo(File(File(dir, d), "$toStem.jpg"))
         }
     }
 
@@ -9778,6 +9831,10 @@ class CaptureActivity : Activity() {
             Pickers.REQ_SOUND -> {
                 val uri = data?.data
                 if (resultCode == RESULT_OK && uri != null) importSound(uri)
+            }
+            Pickers.REQ_EXPORT_DARK, Pickers.REQ_EXPORT_BRIGHT -> {
+                val uri = data?.data
+                if (resultCode == RESULT_OK && uri != null) runPassExport(uri, requestCode == Pickers.REQ_EXPORT_DARK)
             }
             else -> return false
         }
@@ -11361,6 +11418,15 @@ class CaptureActivity : Activity() {
                         dst.length() != o.length()) shortCopy = o.name
                 }
             }
+            // And the exposure passes, so a pasted frame keeps them.
+            for ((d, tag, _) in Reorder.keptCompanions) {
+                if (d == ".originals") continue
+                val o = File(File(dir, d), "frame_%04d.jpg".format(i + 1))
+                if (!o.exists()) continue
+                val dst = File(root, "clip_%04d.%s.jpg".format(k, tag))
+                if (!writeWholeOrNothing(dst) { o.copyTo(it, overwrite = true) } ||
+                    dst.length() != o.length()) shortCopy = o.name
+            }
         }
         if (shortCopy != null) {
             root.listFiles()?.forEach { it.delete() }
@@ -11377,7 +11443,7 @@ class CaptureActivity : Activity() {
         // is the difference between "nothing copied" and a cut with nowhere to go.
         val back = readClip()
         val landed = root.listFiles { f: File -> f.name.endsWith(".jpg") &&
-            !f.name.endsWith(".orig.jpg") }?.size ?: 0
+            !Passes.isCompanion(f.name) }?.size ?: 0
         if (back == null || back.holds.size != k || landed != k) {
             root.listFiles()?.forEach { it.delete() }
             say(getString(R.string.frames_copy_wrong), warn = true)
@@ -11489,8 +11555,10 @@ class CaptureActivity : Activity() {
                     src.copyTo(dst, overwrite = true)
                     if (dst.length() != src.length()) error("${src.name} copied short")
                 }
-                val o = File(dir, ".originals/$stem.jpg")
-                if (o.exists()) o.copyTo(File(dir, ".originals/new_%04d.jpg".format(i + 1)), overwrite = true)
+                for ((d, _, _) in Reorder.keptCompanions) {
+                    val o = File(dir, "$d/$stem.jpg")
+                    if (o.exists()) o.copyTo(File(dir, "$d/new_%04d.jpg".format(i + 1)), overwrite = true)
+                }
             }
         }.exceptionOrNull()
         if (failed != null) {
@@ -11786,6 +11854,11 @@ class CaptureActivity : Activity() {
                 originalsDir()?.let { od ->
                     val o = File(root, "clip_%04d.orig.jpg".format(k))
                     if (o.exists()) o.copyTo(File(od, "new_%04d.jpg".format(k)), overwrite = true)
+                }
+                for ((d, tag, _) in Reorder.keptCompanions) {
+                    if (d == ".originals") continue
+                    val o = File(root, "clip_%04d.%s.jpg".format(k, tag))
+                    if (o.exists()) o.copyTo(File(File(dir, d).apply { mkdirs() }, "new_%04d.jpg".format(k)), overwrite = true)
                 }
             }
         }.exceptionOrNull()
@@ -13376,6 +13449,8 @@ class CaptureActivity : Activity() {
             override fun makeVideo() = startMp4Export()
             override fun writeRecipe(): Boolean { writeExportList(); return exportWritten }
             override fun openFilm() = openFilmPage()
+            override fun passFrames() = passFrameCount()
+            override fun makePass(dark: Boolean) = startPassExport(dark)
         }) { exportPage = null }
         exportPage = page
         page.show()
@@ -14237,6 +14312,69 @@ class CaptureActivity : Activity() {
     }
 
     /** Shoot on ones, twos, threes or fours: the hold the next shutter frames get. Saved with the film. */
+    /** "Off", "±1 stop", or with a note when nothing is locked for the passes to move from. */
+    private fun passesLabel(): String {
+        if (passStops == 0) return getString(R.string.passes_off)
+        val n = getString(if (passStops == 1) R.string.passes_n else R.string.passes_n2, passStops)
+        val held = ::controller.isInitialized && controller.locked != null
+        return if (held) n else "$n · " + getString(R.string.lock_needed)
+    }
+
+    private fun setPasses(stops: Int) {
+        passStops = stops
+        if (projectDir != null) saveTimings()
+        val held = controller.locked != null
+        say(when {
+            stops == 0 -> getString(R.string.passes_msg_off)
+            !held -> getString(R.string.passes_msg_unlocked)
+            else -> getString(R.string.passes_msg_on, passesLabel())
+        })
+    }
+
+    /** Frames of this film with an exposure pass beside them. */
+    private fun passFrameCount(): Int {
+        val dir = projectDir ?: return 0
+        val names = Passes.DIRS.flatMap { d -> File(dir, d).list()?.toList() ?: emptyList() }.toSet()
+        return frames().count { it.name in names }
+    }
+
+    /** Ask where one pass's movie goes; [runPassExport] makes it when the picker answers. */
+    private fun startPassExport(dark: Boolean) {
+        playing = false
+        if (blockedByWork("export it")) return
+        val dir = projectDir
+        if (dir == null || passFrameCount() == 0) { say(getString(R.string.mp4_no_frames)); return }
+        val name = getString(if (dark) R.string.export_pass_name_dark else R.string.export_pass_name_bright, dir.name)
+        runCatching {
+            startActivityForResult(Pickers.createMp4("$name.mp4"),
+                if (dark) Pickers.REQ_EXPORT_DARK else Pickers.REQ_EXPORT_BRIGHT)
+        }.onFailure { say(getString(R.string.no_picker)) }
+    }
+
+    /**
+     * One pass as a movie, frame for frame and hold for hold as the film: the same
+     * size, rate and colour adjustments, so it lies exactly over the film's own
+     * export. No sound and no fades: it is for mixing, not for watching. A frame
+     * without a pass gives the film's own picture, so the timing never slips.
+     */
+    private fun runPassExport(target: android.net.Uri, dark: Boolean) {
+        if (blockedByWork("export it")) return
+        val dir = projectDir ?: return
+        val fs = frames()
+        if (fs.isEmpty()) { say(getString(R.string.mp4_no_frames)); return }
+        val common = Export.fit(fs.mapNotNull { frameSize(it) })?.size
+            ?: run { say(getString(R.string.mp4_no_size), true); return }
+        val ratio = ASPECTS.getOrElse(aspectIndex) { ASPECTS[0] }.second
+        val size = Mp4Plan.deliverySize(Mp4Plan.Dims(common.w, common.h), ratio)
+        val passDir = File(dir, if (dark) Passes.DARK else Passes.BRIGHT)
+        val pictures = fs.map { f -> File(passDir, f.name).takeIf { it.exists() } ?: f }
+        val holdList = fs.indices.map { holdAt(it) }
+        val adjusts = fs.indices.map { metaAt(it).adjust }
+        val filter = { i: Int -> ColorAdjust.colorFilter(adjusts.getOrElse(i) { Adjust.NONE }) }
+        mp4Flow.start({ out -> Mp4Encoder(Mp4Encoder.Job(pictures, holdList, baseFps, size, out, filter, null,
+            ExportOptions())) }, "mp4", target)
+    }
+
     private fun setNewHold(beats: Int) {
         newHold = beats.coerceIn(1, NEW_HOLD_MAX)
         if (projectDir != null) saveTimings()
@@ -14977,6 +15115,8 @@ class CaptureActivity : Activity() {
         // Shooting always goes on the end, and the picture is live for it.
         keyToLive()
         controller.capture { shot, dng ->
+            // Picked up here, on the callback that delivered them with the frame.
+            val passes = controller.takePasses()
             // Counted from here until it is filed; see blockedByWork.
             landing.incrementAndGet()
             // Turned upright first, on a worker of its own, so a re-encode neither
@@ -14992,13 +15132,15 @@ class CaptureActivity : Activity() {
                 if (BuildConfig.DEBUG && shot != null) android.util.Log.i("komadori.orient",
                     "delivered EXIF orientation ${Upright.orientationOf(shot)}" +
                         (if (bytes !== shot) ", turned upright" else ", kept as delivered"))
+                fun upright(b: ByteArray?) = b?.let { runCatching { Upright.jpeg(it) }.getOrDefault(it) }
+                val passed = passes?.let { listOf(upright(it.dark), upright(it.bright)) }
                 // Everything below touches the frame files and the holds list, which the
                 // review actions also touch. Hop to the UI thread so there is exactly one
                 // thread mutating a sequence, and wrap it so a throw here cannot kill the
                 // process from a camera callback mid-shoot.
                 runOnUiThread {
                     try {
-                        runCatching { onFrameCaptured(lens, bytes, dng, tookAim, tookIndex) }
+                        runCatching { onFrameCaptured(lens, bytes, dng, tookAim, tookIndex, passed) }
                             .onFailure {
                                 android.util.Log.e("komadori", "capture handling failed", it)
                                 status.text = "Could not save that frame: ${it.javaClass.simpleName}"
@@ -15022,6 +15164,7 @@ class CaptureActivity : Activity() {
     private fun onFrameCaptured(
         lens: Lens, bytes: ByteArray?, dng: ByteArray?,
         tookAim: Aim = aim, tookIndex: Int = aimIndex,
+        passes: List<ByteArray?>? = null,
     ) {
             // Named apart from the fields on purpose. Shadowing `aim` with a local
             // of the same name in a two-hundred-line function is how the last two
@@ -15162,6 +15305,15 @@ class CaptureActivity : Activity() {
             // then delete the backup, leaving no copy of either. It also travelled
             // through every later renumber and could land on a third frame.
             originalsDir()?.let { File(it, file.name).delete() }
+            // The exposure passes shot with it, or none: a reshoot's old passes are
+            // of the picture that was replaced.
+            Passes.DIRS.forEachIndexed { i, d ->
+                val f = File(File(dir, d), file.name)
+                val b = passes?.getOrNull(i)
+                if (b == null) f.delete()
+                else runCatching { f.parentFile?.mkdirs(); f.writeBytes(b) }
+                    .onFailure { android.util.Log.e("komadori", "could not keep an exposure pass", it) }
+            }
             val thumb = thumbFor(file)
 
             // Compare against the frame before, while there is still a rig set up to
