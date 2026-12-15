@@ -291,7 +291,7 @@
     <string name="set_new_hold">New frames hold</string>
     <string name="set_bash_light">Bash light</string>
     <string name="bash_no_light">This lens has no light beside it</string>
-    <string name="bash_on">Bash light on: the torch lights the set, and goes dark for each shot</string>
+    <string name="bash_on">Bash light on: the flashlight lights the set, and goes dark for each shot</string>
     <string name="bash_off">Bash light off</string>
     <string name="bash_slept">Bash light out after 2 quiet minutes. Touch the screen or take a frame to light it.</string>
     <string name="new_hold_ones">On ones</string>
