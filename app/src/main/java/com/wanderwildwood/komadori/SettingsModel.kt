@@ -68,6 +68,7 @@ enum class SettingId(val section: SettingSection, val kind: SettingKind, val lab
     CALIBRATE_LEVEL(SettingSection.FRAMING, SettingKind.ACTION, R.string.set_calibrate_level),
     CLEAR_CALIBRATION(SettingSection.FRAMING, SettingKind.ACTION, R.string.set_clear_calibration),
     REFERENCE(SettingSection.FRAMING, SettingKind.VALUE, R.string.set_reference),
+    REFERENCE_VIDEO(SettingSection.FRAMING, SettingKind.VALUE, R.string.set_reference_video),
     DRAW_MARKS(SettingSection.FRAMING, SettingKind.SWITCH, R.string.set_draw_marks),
     PATH_INCREMENTS(SettingSection.FRAMING, SettingKind.VALUE, R.string.set_path_increments),
     UNDO_MARK(SettingSection.FRAMING, SettingKind.ACTION, R.string.set_undo_mark),

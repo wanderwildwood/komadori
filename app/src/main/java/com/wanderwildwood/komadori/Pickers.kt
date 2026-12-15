@@ -11,10 +11,21 @@ import android.net.Uri
  */
 object Pickers {
 
-    /** Request codes. REQ_IMPORT (41) lives in CaptureActivity and is not reused. */
+    /** Request codes. */
+    const val REQ_IMPORT = 41
     const val REQ_EXPORT_MP4 = 42
     const val REQ_SOUND = 43
     const val REQ_EXPORT_GIF = 44
+
+    /**
+     * Every picker's request code, each answered by exactly one handler. The
+     * reference picture once shared 44 with the GIF export, so a picked picture was
+     * taken for the place to write a GIF; a test keeps these apart.
+     */
+    val ALL: List<Int> get() = listOf(
+        REQ_IMPORT, REQ_EXPORT_MP4, REQ_SOUND, REQ_EXPORT_GIF,
+        ReferenceStill.REQUEST, ReferenceVideo.REQUEST,
+    )
 
     const val MP4 = "video/mp4"
     const val GIF = "image/gif"

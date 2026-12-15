@@ -54,7 +54,7 @@ class CaptureActivity : Activity() {
         /** The longest hold Shoot on twos offers: on fours. */
         const val NEW_HOLD_MAX = 4
 
-        const val REQ_IMPORT = 41
+        const val REQ_IMPORT = Pickers.REQ_IMPORT
         /**
          * The running interval's bar, down from the top: under the countdown, the lens row
          * and the Onion button beneath that row (42 + 40 + 6 + 40, and a gap).
@@ -254,6 +254,7 @@ class CaptureActivity : Activity() {
 
     /** Play chip, punch-in zoom and the reference still (ViewfinderAids.kt). */
     private lateinit var aids: ViewfinderAids
+    private lateinit var refVideo: ReferenceVideoViews
 
     /**
      * Where focus was locked, in frame coordinates, or null while focus is free.
@@ -634,6 +635,7 @@ class CaptureActivity : Activity() {
         // The resumed sequence may carry marks; they belong to it, not to the session.
         loadMarks()
         aids.loadReference()
+        refVideo.load()
         refreshToggles()
 
         if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
@@ -742,6 +744,7 @@ class CaptureActivity : Activity() {
         // The reference still and quick play are fitted exactly as the onion skin is.
         if (::aids.isInitialized) {
             aids.fit(onion.layoutParams as FrameLayout.LayoutParams)
+            refVideo.fit(onion.layoutParams as FrameLayout.LayoutParams)
             // A new lens, a new buffer or a rotation: zoom starts again from the whole picture.
             aids.resetZoom()
         }
@@ -2972,7 +2975,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 458
+        val EXPECTED_CHECKS = 466
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -4333,7 +4336,71 @@ class CaptureActivity : Activity() {
             val wantMs = Fades.durationUs(filmBeats.toList(), faded, baseFps) / 1000
             check("movie: it runs as long as the film and both fades",
                 Math.abs(ms - wantMs) <= 150, "$ms ms vs $wantMs ms")
-            gifFile?.delete(); movieFile?.delete()
+            gifFile?.delete()
+        })
+        // ---- Reference video (12-15), using the movie just made as the video. Eight
+        // checks, all made unconditionally; the film ends with no reference video, as it began.
+        var refVideoDir: File? = null
+        var refVideoFromReview = false
+        steps.add("reference video: copy the test movie into the film" to {
+            // Shown on the camera screen only; the steps around this one run in Review,
+            // which is put back as it was at the end.
+            refVideoFromReview = reviewOpen()
+            if (refVideoFromReview) closeReview()
+            keyToLive()
+            refVideoDir = requireProjectDir()
+            val src = movieFile
+            busy = true
+            Thread {
+                val ok = src != null && ReferenceVideo.import(this, android.net.Uri.fromFile(src), refVideoDir!!)
+                runOnUiThread { if (ok) refVideo.load(); busy = false }
+            }.start()
+        })
+        steps.add("reference video: stepping to frames 1 and 2 shows their moments" to {
+            check("refvideo: copied into the film and read as a video",
+                ReferenceVideo.has(refVideoDir) && refVideo.hasVideo, "${ReferenceVideo.has(refVideoDir)} ${refVideo.hasVideo}")
+            val n = frames().size
+            repeat(n) { keyStep.back(n) }
+            showStepped()
+            check("refvideo: the first frame shows the start of the video", refVideo.showingMs == 0L, "${refVideo.showingMs}")
+            keyStep.forward(n)
+            showStepped()
+            val want = ReferenceVideo.filmMs(1, ::holdAt, baseFps)
+            check("refvideo: the second shows the moment its own time in the film falls at",
+                refVideo.showingMs == want, "${refVideo.showingMs} vs $want")
+        })
+        steps.add("reference video: the corner box, over the picture, and back" to {
+            check("refvideo: it shows in the corner box, nothing over the picture",
+                refVideo.box.visibility == View.VISIBLE && refVideo.over.visibility == View.GONE &&
+                    refVideo.handle.visibility == View.GONE,
+                "${refVideo.box.visibility} ${refVideo.over.visibility} ${refVideo.handle.visibility}")
+            refVideo.box.performClick()
+            check("refvideo: a tap on the box lays it over the picture at its strength, and is kept with the film",
+                refVideo.over.visibility == View.VISIBLE && refVideo.box.visibility == View.GONE &&
+                    refVideo.handle.visibility == View.VISIBLE &&
+                    refVideo.over.alpha == ReferenceVideo.DEFAULT_STRENGTH / 100f &&
+                    ReferenceVideo.readSettings(refVideoDir!!).place == ReferenceVideo.Place.OVER,
+                "${refVideo.over.visibility} ${refVideo.over.alpha} ${ReferenceVideo.readSettings(refVideoDir!!)}")
+            refVideo.handle.performClick()
+            check("refvideo: a tap on the outline left in the corner puts it back in the box",
+                refVideo.box.visibility == View.VISIBLE && refVideo.over.visibility == View.GONE &&
+                    ReferenceVideo.readSettings(refVideoDir!!).place == ReferenceVideo.Place.CORNER,
+                "${refVideo.box.visibility} ${ReferenceVideo.readSettings(refVideoDir!!)}")
+            keyToLive()
+            openReview()
+            check("refvideo: Review, with its own picture, shows none", refVideo.box.visibility == View.GONE &&
+                refVideo.over.visibility == View.GONE, "${refVideo.box.visibility}")
+            closeReview()
+        })
+        steps.add("reference video: removed, the film is as it began" to {
+            ReferenceVideo.remove(refVideoDir!!)
+            refVideo.load()
+            check("refvideo: removed, nothing left in the film and nothing shown",
+                !ReferenceVideo.has(refVideoDir) && !java.io.File(refVideoDir!!, ReferenceVideo.SETTINGS_FILE).exists() &&
+                    refVideo.box.visibility == View.GONE && refVideo.over.visibility == View.GONE,
+                "${ReferenceVideo.has(refVideoDir)} ${refVideo.box.visibility}")
+            movieFile?.delete()
+            if (refVideoFromReview) openReview()
         })
         steps.add("check the Export page describes the film and writes the recipe" to {
             val page = exportPage
@@ -5869,6 +5936,18 @@ class CaptureActivity : Activity() {
         // Nothing stored is the loop: how the chip plays was never a stored choice before.
         aids.quickMode = QuickPlay.modeFrom(
             getPreferences(MODE_PRIVATE).getInt(ViewfinderAids.MODE_KEY, QuickPlay.MODE_NOT_SET))
+        refVideo = ReferenceVideoViews(this, object : ReferenceVideoViews.Host {
+            override fun projectDir() = this@CaptureActivity.projectDir
+            override fun requireProjectDir() = this@CaptureActivity.requireProjectDir()
+            override fun say(msg: String) = this@CaptureActivity.say(msg)
+            override fun show(b: AlertDialog.Builder) = this@CaptureActivity.show(b)
+            override fun startPicker(intent: Intent, request: Int) {
+                runCatching { startActivityForResult(intent, request) }
+                    .onFailure { status.text = "No file picker available" }
+            }
+            override fun runOnUi(r: Runnable) { runOnUiThread(r) }
+            override fun filmMs() = refVideoFilmMs()
+        })
         root.addView(aids.layer, FrameLayout.LayoutParams(-1, -1))
 
         preview = TextureView(this)
@@ -5912,6 +5991,11 @@ class CaptureActivity : Activity() {
         onion = OnionView(this).apply { visibility = View.GONE }
         aids.layer.addView(onion, FrameLayout.LayoutParams(-1, -1))
         aids.layer.addView(aids.refView, FrameLayout.LayoutParams(-1, -1))
+        aids.layer.addView(refVideo.over, FrameLayout.LayoutParams(-1, -1))
+        // The corner box sits over the picture but outside the zoom layer: a window
+        // beside the set, it keeps its size when the picture is zoomed.
+        root.addView(refVideo.box, FrameLayout.LayoutParams(0, 0))
+        root.addView(refVideo.handle, FrameLayout.LayoutParams(0, 0))
 
         guides = GuideView(this)
         aids.layer.addView(guides, FrameLayout.LayoutParams(-1, -1))
@@ -6755,6 +6839,7 @@ class CaptureActivity : Activity() {
         SettingId.FOCUS_PULL -> pullActive
         SettingId.GUIDES -> guides.mode != GuideView.Mode.NONE
         SettingId.REFERENCE -> projectDir?.let { ReferenceStill.has(it) } == true
+        SettingId.REFERENCE_VIDEO -> projectDir?.let { ReferenceVideo.has(it) } == true
         SettingId.PATH_INCREMENTS -> ::marks.isInitialized && marks.incrementCount > 1
         else -> false
     }
@@ -6854,6 +6939,9 @@ class CaptureActivity : Activity() {
             SettingId.ROTATE_PREVIEW -> SettingRow(id, value = SettingsFormat.degrees(rotationNudge))
             SettingId.REFERENCE -> SettingRow(id, value = getString(
                 if (projectDir?.let { ReferenceStill.has(it) } == true) R.string.set_ref_has
+                else R.string.set_none))
+            SettingId.REFERENCE_VIDEO -> SettingRow(id, value = getString(
+                if (projectDir?.let { ReferenceVideo.has(it) } == true) R.string.set_ref_has
                 else R.string.set_none))
             SettingId.DRAW_MARKS -> SettingRow(id, on = marks.drawing)
             SettingId.PATH_INCREMENTS -> SettingRow(id, value =
@@ -7043,6 +7131,7 @@ class CaptureActivity : Activity() {
                 }
             }
             SettingId.REFERENCE -> aids.openReferenceDialog()
+            SettingId.REFERENCE_VIDEO -> refVideo.openDialog()
             SettingId.DRAW_MARKS -> {
                 marks.drawing = !marks.drawing
                 status.text = getString(if (marks.drawing) R.string.set_draw_on else R.string.set_draw_off)
@@ -9721,6 +9810,7 @@ class CaptureActivity : Activity() {
         current?.let { idle(describe(it)) }
         // Back on the capture screen, so the clock starts again.
         touchRest()
+        refVideo.update()
     }
 
     /**
@@ -12033,6 +12123,8 @@ class CaptureActivity : Activity() {
         historyState = if (dir == null) History.State(null, null)
             else runCatching { History.state(sequenceFs(dir)) }.getOrDefault(History.State(null, null))
         if (line != null) historyLine = line
+        // A frame shot, deleted or moved changes where live falls in the film.
+        if (::refVideo.isInitialized) refVideo.update()
         if (!::reviewUi.isInitialized) return
         // Any change to the history ends the offer to take back a delete: what Undo
         // would take back now is something else.
@@ -12320,6 +12412,10 @@ class CaptureActivity : Activity() {
         if (onPickerResult(requestCode, resultCode, data)) return
         if (requestCode == ReferenceStill.REQUEST) {
             if (resultCode == RESULT_OK) data?.data?.let { aids.onPicked(it) }
+            return
+        }
+        if (requestCode == ReferenceVideo.REQUEST) {
+            if (resultCode == RESULT_OK) data?.data?.let { refVideo.onPicked(it) }
             return
         }
         if (requestCode != REQ_IMPORT || resultCode != RESULT_OK || data == null) return
@@ -13204,6 +13300,7 @@ class CaptureActivity : Activity() {
         applyAspect()
         loadMarks()
         aids.loadReference()
+        refVideo.load()
         markIn = null; markOut = null
         refreshOnion()
         // loadTimings can flip DNG, and whether a raw stream exists is decided when
@@ -14778,6 +14875,18 @@ class CaptureActivity : Activity() {
             flipView.visibility = View.VISIBLE
         }
         if (old != null && !old.isRecycled) old.recycle()
+        if (::refVideo.isInitialized) refVideo.update()
+    }
+
+    /**
+     * The film time of the frame the camera screen shows, for the reference video: a
+     * frame stepped to with the keypad, or else the live picture, which is the frame
+     * about to be shot. Nothing in Review, which has a picture of its own.
+     */
+    private fun refVideoFilmMs(): Long? {
+        if (reviewOpen()) return null
+        val index = keyStep.at ?: frames().size
+        return ReferenceVideo.filmMs(index, ::holdAt, baseFps)
     }
 
     private fun showStepped() {
@@ -15559,6 +15668,7 @@ class CaptureActivity : Activity() {
         // Queued frames still finish: shutdown lets them run and only refuses new ones.
         uprightWorker.shutdown()
         runCatching { shutterSound.release() }
+        if (::refVideo.isInitialized) refVideo.close()
         // A run still going ends here; what it took is saved and joins the film later.
         autoRun?.stop()
         if (AutoRun.orphan === autoOrphan) AutoRun.orphan = null
