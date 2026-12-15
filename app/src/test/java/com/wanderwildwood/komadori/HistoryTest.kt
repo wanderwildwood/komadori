@@ -986,4 +986,15 @@ class HistoryTest {
         val line = cutLine() + listOf(afterOp(::cutThenShot, op))
         killEverywhere("undo of bring back", { cutThenShot().also(op) }, { undo(it) }, line to 5, line to 4)
     }
+
+    // ------------------------------------------------------------- reverse (12-15)
+
+    @Test fun `a run reversed in place survives a kill at every step, and so does its history`() =
+        killNewEdit("reverse") { edit(it, PickOrders.reverse(pics(it).size, listOf(1, 2, 3)), kind = History.Kind.REVERSE) }
+
+    @Test fun `a reversed copy survives a kill at every step, and so does its history`() =
+        killNewEdit("reversed copy") { fs ->
+            val (order, sources) = PickOrders.reversedCopy(pics(fs).size, listOf(1, 2, 3))
+            edit(fs, order, sources.map { pics(fs)[it] }, History.Kind.REVERSE_COPY)
+        }
 }

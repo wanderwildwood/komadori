@@ -250,4 +250,32 @@ class FramePickTest {
         assertEquals("1, 3, 5, 7, 9 and 5 more", listing(listOf(1, 3, 5, 7, 9, 11, 20, 21, 22, 23)))
         assertEquals("1, 3 and 3 more", listing(listOf(1, 3, 5, 7, 9), most = 3))
     }
+
+    // ------------------------------------------------- reverse (12-15)
+
+    @Test fun `reverse turns a run round where it stands, and a scattered pick in its places`() {
+        assertEquals(listOf(0, 4, 3, 2, 1, 5), PickOrders.reverse(6, listOf(1, 2, 3, 4)))
+        assertEquals(listOf(5, 1, 2, 3, 4, 0), PickOrders.reverse(6, listOf(0, 3, 5)))
+        // Out of order, twice, or outside the film: cleaned first.
+        assertEquals(listOf(2, 1, 0), PickOrders.reverse(3, listOf(2, 0, 0, 9)))
+        assertEquals(History.What(History.Kind.REVERSE, listOf(2, 5)), PickOrders.whatReverse(listOf(1, 2, 3, 4)))
+        assertEquals(History.What(History.Kind.REVERSE_SET, listOf(1, 3)), PickOrders.whatReverse(listOf(0, 3, 5)))
+    }
+
+    @Test fun `a reversed copy goes in after the run, back to its start, the turn not repeated`() {
+        // Frames 2-5 of 7: 1 [2 3 4 5] then 4 3 2, then 6 7.
+        val (order, sources) = PickOrders.reversedCopy(7, listOf(1, 2, 3, 4))
+        assertEquals(listOf(3, 2, 1), sources)
+        assertEquals(listOf(0, 1, 2, 3, 4, -1, -2, -3, 5, 6), order)
+        val film = (1..7).map { "F$it" }
+        assertEquals(listOf("F1", "F2", "F3", "F4", "F5", "F4", "F3", "F2", "F6", "F7"),
+            order.map { if (it >= 0) film[it] else film[sources[-it - 1]] })
+        // At the end of the film, and a scattered pick (after its last frame).
+        assertEquals(listOf(0, 1, 2, -1, -2) to listOf(1, 0), PickOrders.reversedCopy(3, listOf(0, 1, 2)))
+        assertEquals(listOf(0, 1, 2, 3, -1, 4) to listOf(0), PickOrders.reversedCopy(5, listOf(0, 3)))
+        // One frame has nothing to come back through.
+        assertEquals(emptyList<Int>() to emptyList<Int>(), PickOrders.reversedCopy(5, listOf(2)))
+        assertEquals(History.What(History.Kind.REVERSE_COPY, listOf(2, 5)), PickOrders.whatReversedCopy(listOf(1, 2, 3, 4)))
+        assertEquals(History.What(History.Kind.REVERSE_COPY_SET, listOf(1, 2)), PickOrders.whatReversedCopy(listOf(0, 3)))
+    }
 }

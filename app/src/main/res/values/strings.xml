@@ -665,6 +665,31 @@
     <string name="frames_copy">Copy</string>
     <string name="frames_cut">Cut</string>
     <string name="frames_hold">Hold</string>
+    <string name="frames_reverse">Reverse</string>
+    <string name="reverse_flip">Flip in place</string>
+    <string name="reverse_copy">Add reversed copy</string>
+    <string name="reverse_busy">reverse them</string>
+    <string name="reverse_two">Pick two frames or more to reverse</string>
+    <plurals name="frames_reversed">
+        <item quantity="one">%1$d frame reversed</item>
+        <item quantity="other">%1$d frames reversed, in their places</item>
+    </plurals>
+    <plurals name="frames_reversed_copy">
+        <item quantity="one">%1$d frame added after %2$d, going back</item>
+        <item quantity="other">%1$d frames added after %2$d, going back</item>
+    </plurals>
+    <string name="range_reverse">Reverse frames %1$d–%2$d</string>
+    <string name="range_reverse_copy">Add reversed copy of %1$d–%2$d</string>
+    <string name="history_reverse">reversed frames %1$d–%2$d</string>
+    <plurals name="history_reverse_set">
+        <item quantity="one">reversed %1$d frame</item>
+        <item quantity="other">reversed %1$d frames</item>
+    </plurals>
+    <string name="history_reverse_copy">added a reversed copy of frames %1$d–%2$d</string>
+    <plurals name="history_reverse_copy_set">
+        <item quantity="one">added a reversed copy of %1$d frame</item>
+        <item quantity="other">added a reversed copy of %1$d frames</item>
+    </plurals>
     <string name="frames_hold_for">Hold for</string>
     <string name="frames_hold_back">Back</string>
     <string name="frames_list_and">%1$s and %2$s</string>

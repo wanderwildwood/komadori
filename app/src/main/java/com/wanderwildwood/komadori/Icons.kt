@@ -41,6 +41,7 @@ enum class Icons(val file: String, val res: Int) {
     CUT("ic_cut", R.drawable.ic_cut),
     PASTE("ic_paste", R.drawable.ic_paste),
     HOLD("ic_hold", R.drawable.ic_hold),
+    REVERSE("ic_reverse", R.drawable.ic_reverse),
 
     // Pages.
     FILM("ic_film", R.drawable.ic_film),

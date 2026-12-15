@@ -2961,7 +2961,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 422
+        val EXPECTED_CHECKS = 431
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -3917,8 +3917,8 @@ class CaptureActivity : Activity() {
                     p.cell(1)?.dim == true && p.cell(0)?.dim == false,
                 "0 ${p?.cell(0)?.picked}, 1 ${p?.cell(1)?.picked}/${p?.cell(1)?.dim}, 2 ${p?.cell(2)?.picked}")
             val offered = p?.buttons()?.map { it.text.toString() }.orEmpty()
-            check("select: All and Done above, and Copy, Cut, Move, Delete and Hold below",
-                offered == listOf("All", "Done", "Copy", "Cut", "Move", "Delete", "Hold"), "$offered")
+            check("select: All and Done above, and Copy, Cut, Move, Delete, Hold and Reverse below",
+                offered == listOf("All", "Done", "Copy", "Cut", "Move", "Delete", "Hold", "Reverse"), "$offered")
             p?.buttonNamed("Copy")?.performClick()
             val clip = readClip()
             check("copy: the two frames wait on the clipboard, and the film is as it was",
@@ -3978,6 +3978,54 @@ class CaptureActivity : Activity() {
                 "${frames().size} vs ${groupsFilm.size}")
             // The clipboard the block copied to is not left for the steps after it.
             clipRoot().listFiles()?.forEach { it.delete() }
+            closeReview()
+        })
+
+        // ---- Reverse a run (12-15): in the Frames view, and offered by Review's Range
+        // menu. Nine checks, all made unconditionally; the film ends as it began.
+        var revFilm: List<Long> = emptyList()
+        steps.add("open the Frames view, for Reverse" to {
+            openReview()
+            revFilm = frames().map { it.length() }
+            openFramesPage()
+        })
+        steps.add("Reverse in the Frames view: Flip in place, then Add reversed copy" to {
+            val p = framesPage
+            val f = revFilm
+            p?.holdFrame(0); p?.tapFrame(1); p?.tapFrame(2)
+            p?.buttonNamed("Reverse")?.performClick()
+            check("reverse: Reverse opens its own row, Flip in place and Add reversed copy",
+                p?.buttonNamed("Flip in place") != null && p.buttonNamed("Add reversed copy") != null &&
+                    p.buttonNamed("Copy") == null, "${p?.buttons()?.map { it.text }}")
+            p?.buttonNamed("Flip in place")?.performClick()
+            check("reverse: Flip in place turns the three round where they stand",
+                f.size >= 4 && frames().map { it.length() } == listOf(f[2], f[1], f[0]) + f.drop(3),
+                "${frames().size} of ${f.size}")
+            check("reverse: and they stay picked", p?.pick?.sorted() == listOf(0, 1, 2), "${p?.pick?.sorted()}")
+            undoEdit()
+            check("reverse: Undo puts them back, and says what it took back",
+                frames().map { it.length() } == f && historyLine.contains("reversed frames 1–3"), historyLine)
+            p?.reload()
+            p?.buttonNamed("Reverse")?.performClick()
+            p?.buttonNamed("Add reversed copy")?.performClick()
+            check("reverse: the copy goes in after the run, back to its start, the turn not repeated",
+                f.size >= 4 && frames().map { it.length() } == f.take(3) + listOf(f[1], f[0]) + f.drop(3),
+                "${frames().size} of ${f.size + 2}")
+            check("reverse: and the sheet goes back to looking", p?.mode == FramesPage.Mode.BROWSE, "${p?.mode}")
+            undoEdit()
+            check("reverse: Undo takes the copy back out", frames().map { it.length() } == f &&
+                historyLine.contains("reversed copy of frames 1–3"), historyLine)
+            p?.reload()
+            onBackPressed()
+        })
+        steps.add("Review's Range menu offers both on a marked run" to {
+            markIn = 0; markOut = 2; scope = Scope.RANGE
+            openRangeMenu()
+            val t = texts(reviewPanel)
+            check("reverse: Range offers Reverse frames 1–3", t.any { it == "Reverse frames 1–3" }, "$t")
+            check("reverse: and Add reversed copy of 1–3", t.any { it == "Add reversed copy of 1–3" }, "$t")
+            closeInBar()
+            markIn = null; markOut = null; scope = Scope.FRAME
             closeReview()
         })
 
@@ -10691,6 +10739,72 @@ class CaptureActivity : Activity() {
         return true
     }
 
+    // ------------------------------------------------- reverse a run (12-15)
+
+    /** Reverse › Flip in place: [picked] turned round in their places. One reorder, one step. */
+    private fun reversePicked(picked: List<Int>): Boolean {
+        playing = false
+        if (blockedByWork(getString(R.string.reverse_busy))) return false
+        val dir = projectDir ?: return false
+        val n = frames().size
+        val run = PickOrders.clean(n, picked)
+        if (run.size < 2) { say(getString(R.string.reverse_two)); return false }
+        val order = PickOrders.reverse(n, run)
+        FrameData.fit(frameMeta, holds.size)
+        if (!applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
+                FrameData.after(order, frameMeta, emptyList()), fromClipboard = false,
+                what = PickOrders.whatReverse(run))) return false
+        showReviewFrame()
+        return true
+    }
+
+    /**
+     * Reverse › Add reversed copy: copies of the picked frames, backwards and without
+     * the turning frame, put in after the last of them. Each copy is the whole frame --
+     * picture, raw, exposure backup, hold and data -- staged under new_ names and then
+     * placed by one reorder, as an insert is: killed while staging, the next open
+     * clears the copies and the film is as it was.
+     */
+    private fun reversedCopyPicked(picked: List<Int>): Boolean {
+        playing = false
+        if (blockedByWork(getString(R.string.reverse_busy))) return false
+        val dir = projectDir ?: return false
+        val fs = frames()
+        val n = fs.size
+        val run = PickOrders.clean(n, picked)
+        val (order, sources) = PickOrders.reversedCopy(n, run)
+        if (sources.isEmpty()) { say(getString(R.string.reverse_two)); return false }
+        // Before anything is staged: a plan still pending would place new_ names of its own.
+        History.settlePending(sequenceFs(dir), commitTiming)
+        val failed = runCatching {
+            sources.forEachIndexed { i, p ->
+                val stem = fs[p].name.removeSuffix(".jpg")
+                for (ext in SIDECARS) {
+                    val src = File(dir, "$stem.$ext")
+                    if (!src.exists()) continue
+                    val dst = File(dir, "new_%04d.%s".format(i + 1, ext))
+                    src.copyTo(dst, overwrite = true)
+                    if (dst.length() != src.length()) error("${src.name} copied short")
+                }
+                val o = File(dir, ".originals/$stem.jpg")
+                if (o.exists()) o.copyTo(File(dir, ".originals/new_%04d.jpg".format(i + 1)), overwrite = true)
+            }
+        }.exceptionOrNull()
+        if (failed != null) {
+            android.util.Log.e("komadori", "reversed copy failed: $failed")
+            Reorder.recover(sequenceFs(dir))
+            say(getString(R.string.edit_put_back), warn = true)
+            return false
+        }
+        FrameData.fit(frameMeta, holds.size)
+        if (!applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), sources.map { holds[it] }),
+                FrameData.after(order, frameMeta, sources.map { frameMeta[it] }), fromClipboard = false,
+                what = PickOrders.whatReversedCopy(run))) return false
+        reviewIndex = (run.last() + 1).coerceIn(0, maxOf(0, frameCount - 1))
+        showReviewFrame()
+        return true
+    }
+
     /** Hold every frame of [picked] for [value] beats: one step, the same edit a hold has always been. */
     private fun holdPicked(picked: List<Int>, value: Int): Boolean {
         playing = false
@@ -10848,6 +10962,8 @@ class CaptureActivity : Activity() {
             override fun delete(picked: List<Int>) = deletePicked(picked)
             override fun move(picked: List<Int>, gap: Int) = movePicked(picked, gap)
             override fun setHold(picked: List<Int>, value: Int) = holdPicked(picked, value)
+            override fun reverse(picked: List<Int>) = reversePicked(picked)
+            override fun reversedCopy(picked: List<Int>) = reversedCopyPicked(picked)
             override fun paste(gap: Int) = pasteClip(gap)
             override fun canUndo() = historyState.undo != null
             override fun undo(): String? = if (undoEdit()) historyLine else null
@@ -11134,6 +11250,17 @@ class CaptureActivity : Activity() {
                 "(${range.first + 1}-${range.last + 1})") { confirmCut(count) }
             if (marked) acts += MenuItem("Move ${count} here (after ${reviewIndex + 1})") {
                 moveRangeHere()
+            }
+            // Reverse (12-15), on a marked run of two or more.
+            if (marked && count >= 2) {
+                acts += MenuItem(getString(R.string.range_reverse, range.first + 1, range.last + 1)) {
+                    if (reversePicked(range.toList()))
+                        say(resources.getQuantityString(R.plurals.frames_reversed, count, count))
+                }
+                acts += MenuItem(getString(R.string.range_reverse_copy, range.first + 1, range.last + 1)) {
+                    if (reversedCopyPicked(range.toList())) say(resources.getQuantityString(
+                        R.plurals.frames_reversed_copy, count - 1, count - 1, range.last + 1))
+                }
             }
         }
         acts += MenuItem(
@@ -11810,6 +11937,10 @@ class CaptureActivity : Activity() {
             History.Kind.HOLD_SET -> resources.getQuantityString(R.plurals.history_hold_set, n(1), n(1), n(2))
             History.Kind.CUT_BACK -> getString(R.string.history_cut_back, n(0))
             History.Kind.CUT_SWAP -> getString(R.string.history_cut_swap, n(0))
+            History.Kind.REVERSE -> getString(R.string.history_reverse, n(0), n(1))
+            History.Kind.REVERSE_SET -> resources.getQuantityString(R.plurals.history_reverse_set, n(1), n(1))
+            History.Kind.REVERSE_COPY -> getString(R.string.history_reverse_copy, n(0), n(1))
+            History.Kind.REVERSE_COPY_SET -> resources.getQuantityString(R.plurals.history_reverse_copy_set, n(1), n(1))
         }
     }
 

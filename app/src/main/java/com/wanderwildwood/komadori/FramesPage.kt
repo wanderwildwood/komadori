@@ -60,6 +60,10 @@ interface FramesHost {
     /** Lift [picked] out and set them down at [gap] (before the frame at that position, as the film stands). */
     fun move(picked: List<Int>, gap: Int): Boolean
     fun setHold(picked: List<Int>, value: Int): Boolean
+    /** Turn [picked] round in their places (Reverse › Flip in place). */
+    fun reverse(picked: List<Int>): Boolean
+    /** A backwards copy of [picked] after the last of them (Reverse › Add reversed copy). */
+    fun reversedCopy(picked: List<Int>): Boolean
     /** Put the clipboard in at [gap]. */
     fun paste(gap: Int): Boolean
     fun canUndo(): Boolean
@@ -124,6 +128,8 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
 
     private var placing: Placing? = null
     private var choosingHold = false
+    /** The Reverse row is up in place of the select bar's buttons, as Hold's beats are. */
+    private var choosingReverse = false
 
     /** Whether the film was changed from here, so Undo is offered while looking. */
     private var edited = false
@@ -280,7 +286,7 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
             Mode.FILMS -> { mode = Mode.PLACE; refresh() }
             Mode.PLACE -> cancelPlace()
             Mode.SELECT ->
-                if (choosingHold) { choosingHold = false; refresh() }
+                if (choosingHold || choosingReverse) { choosingHold = false; choosingReverse = false; refresh() }
                 else { pick.clear(); mode = Mode.BROWSE; refresh() }
             Mode.BROWSE -> { val at = host.current(); close(); host.open(at, false) }
         }
@@ -389,7 +395,7 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
         said = null
         when (mode) {
             Mode.BROWSE -> { close(); host.open(index, false) }
-            Mode.SELECT -> { choosingHold = false; pick.toggle(index); refresh() }
+            Mode.SELECT -> { choosingHold = false; choosingReverse = false; pick.toggle(index); refresh() }
             Mode.PLACE -> { placing?.gap = if (before) index else index + 1; refresh() }
             Mode.FILMS -> {}
         }
@@ -400,7 +406,7 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
         if (closed || index !in frames.indices) return
         when (mode) {
             Mode.BROWSE -> { said = null; pick.clear(); mode = Mode.SELECT; pick.start(index); refresh() }
-            Mode.SELECT -> { said = null; choosingHold = false; pick.start(index); refresh() }
+            Mode.SELECT -> { said = null; choosingHold = false; choosingReverse = false; pick.start(index); refresh() }
             else -> {}
         }
     }
@@ -504,6 +510,32 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
         adapter.notifyDataSetChanged()
         refresh()
         if (ok) note(act.resources.getQuantityString(R.plurals.frames_held, p.size, p.size, value))
+    }
+
+    /** Reverse › Flip in place: the pick turned round where it stands, and kept picked. */
+    fun flipPicked() {
+        val p = pick.sorted()
+        if (closed || p.size < 2) return
+        said = null
+        val ok = host.reverse(p)
+        if (ok) edited = true
+        choosingReverse = false
+        frames = host.frames()
+        adapter.notifyDataSetChanged()
+        refresh()
+        if (ok) note(act.resources.getQuantityString(R.plurals.frames_reversed, p.size, p.size))
+    }
+
+    /** Reverse › Add reversed copy: the copy goes in after the last picked frame, the turn not repeated. */
+    fun reversedCopyPicked() {
+        val p = pick.sorted()
+        if (closed || p.size < 2) return
+        said = null
+        val ok = host.reversedCopy(p)
+        if (ok) { edited = true; pick.clear(); mode = Mode.BROWSE }
+        choosingReverse = false
+        reload()
+        if (ok) note(act.resources.getQuantityString(R.plurals.frames_reversed_copy, p.size - 1, p.size - 1, p.last() + 1))
     }
 
     private fun startPlace(moving: List<Int>?, count: Int, title: String) {
@@ -807,6 +839,16 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
                     }, LinearLayout.LayoutParams(0, h, 1f))
                     bar.addView(button(act.getString(R.string.frames_hold_back)) { choosingHold = false; refresh() },
                         LinearLayout.LayoutParams(-2, h).apply { leftMargin = dp(ReviewLayout.GAP_DP) })
+                } else if (choosingReverse) {
+                    even(listOf(
+                        button(act.getString(R.string.reverse_flip), on = pick.size >= 2, icon = Icons.REVERSE,
+                            padHDp = BAR_PAD_DP) { flipPicked() },
+                        button(act.getString(R.string.reverse_copy), on = pick.size >= 2, icon = Icons.REVERSE,
+                            padHDp = BAR_PAD_DP) { reversedCopyPicked() },
+                        button(act.getString(R.string.frames_hold_back), padHDp = BAR_PAD_DP) {
+                            choosingReverse = false; refresh()
+                        },
+                    ))
                 } else even(listOf(
                     button(act.getString(R.string.frames_copy), on = any, icon = Icons.COPY, padHDp = BAR_PAD_DP) { copy() },
                     button(act.getString(R.string.frames_cut), on = any, icon = Icons.CUT, padHDp = BAR_PAD_DP) { cut() },
@@ -816,6 +858,9 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
                     button(act.getString(R.string.frames_hold), on = any, icon = Icons.HOLD, padHDp = BAR_PAD_DP) {
                         said = null; choosingHold = true; refresh()
                     },
+                    // Two frames at least: one frame has no order to turn round.
+                    button(act.getString(R.string.frames_reverse), on = pick.size >= 2, icon = Icons.REVERSE,
+                        padHDp = BAR_PAD_DP) { said = null; choosingReverse = true; refresh() },
                 ))
             }
             Mode.PLACE -> {

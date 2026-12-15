@@ -140,6 +140,35 @@ object PickOrders {
         return (0 until gap.coerceIn(0, n)).count { it !in lifted }
     }
 
+    /**
+     * Reverse (12-15): the picked frames in backwards order, in the places they hold.
+     * A run is turned round where it stands; a scattered pick keeps its places and
+     * swaps what is in them, the last into the first.
+     */
+    fun reverse(n: Int, picked: Collection<Int>): List<Int> {
+        val run = clean(n, picked)
+        val out = (0 until n).toMutableList()
+        run.forEachIndexed { i, p -> out[p] = run[run.size - 1 - i] }
+        return out
+    }
+
+    /**
+     * Add reversed copy (12-15): a backwards copy of the picked frames, set down right
+     * after the last of them, so the action goes back to where it began. The last
+     * picked frame is where it turns and is not repeated (as picked): 1 2 3 4 then
+     * 3 2 1. [first] is the order ([Clip]'s encoding: -k the k-th copy), [second] the
+     * film position each copy is made from, in the order they go in. Empty when fewer
+     * than two frames are picked: one frame has nothing to come back through.
+     */
+    fun reversedCopy(n: Int, picked: Collection<Int>): Pair<List<Int>, List<Int>> {
+        val run = clean(n, picked)
+        if (run.size < 2) return emptyList<Int>() to emptyList()
+        val sources = run.dropLast(1).reversed()
+        val at = run.last() + 1
+        val order = (0 until at).toList() + (1..sources.size).map { -it } + (at until n).toList()
+        return order to sources
+    }
+
     /** The holds with every picked frame set to [value]; the rest as they were. */
     fun holds(holds: List<Int>, picked: Collection<Int>, value: Int): List<Int> {
         val set = clean(holds.size, picked).toHashSet()
@@ -165,6 +194,14 @@ object PickOrders {
         if (contiguous(picked) && gap > 0)
             History.What(History.Kind.MOVE_RANGE, listOf(picked.first() + 1, picked.last() + 1, gap))
         else History.What(History.Kind.MOVE_SET, listOf(picked.first() + 1, picked.size, gap))
+
+    fun whatReverse(picked: List<Int>): History.What =
+        if (contiguous(picked)) History.What(History.Kind.REVERSE, listOf(picked.first() + 1, picked.last() + 1))
+        else History.What(History.Kind.REVERSE_SET, listOf(picked.first() + 1, picked.size))
+
+    fun whatReversedCopy(picked: List<Int>): History.What =
+        if (contiguous(picked)) History.What(History.Kind.REVERSE_COPY, listOf(picked.first() + 1, picked.last() + 1))
+        else History.What(History.Kind.REVERSE_COPY_SET, listOf(picked.first() + 1, picked.size))
 
     fun whatHold(picked: List<Int>, value: Int): History.What =
         if (contiguous(picked)) History.What(History.Kind.HOLD, listOf(picked.first() + 1, picked.last() + 1, value))

@@ -70,7 +70,11 @@ object History {
          * and the cut's frames come in after N, out of its own step's park ([Step.take]).
          * args: N, how many came back, how many went aside.
          */
-        CUT_SWAP;
+        CUT_SWAP,
+        /** Reverse (12-15): a run turned round in place (args: first, last), or a scattered pick (first, count). */
+        REVERSE, REVERSE_SET,
+        /** A backwards copy set down after a run (first, last), or after a scattered pick (first, count). */
+        REVERSE_COPY, REVERSE_COPY_SET;
 
         /** Whether what a done step of this kind took out is a kept cut, not only Undo's. */
         val keepsCut get() = this == CUT_BACK || this == CUT_SWAP
