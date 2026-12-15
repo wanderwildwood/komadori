@@ -2975,7 +2975,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 466
+        val EXPECTED_CHECKS = 471
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -4386,11 +4386,49 @@ class CaptureActivity : Activity() {
                 refVideo.box.visibility == View.VISIBLE && refVideo.over.visibility == View.GONE &&
                     ReferenceVideo.readSettings(refVideoDir!!).place == ReferenceVideo.Place.CORNER,
                 "${refVideo.box.visibility} ${ReferenceVideo.readSettings(refVideoDir!!)}")
+        })
+        steps.add("reference video: Review opened at frame 2" to {
             keyToLive()
             openReview()
-            check("refvideo: Review, with its own picture, shows none", refVideo.box.visibility == View.GONE &&
-                refVideo.over.visibility == View.GONE, "${refVideo.box.visibility}")
+            pixelPeek = false
+            reviewIndex = 1
+            showReviewFrame()
+        })
+        steps.add("reference video: in Review, beside the frame, box and over" to {
+            val want = ReferenceVideo.filmMs(1, ::holdAt, baseFps)
+            check("refvideo: Review shows the moment of the frame it is on",
+                refVideo.showingMs == want, "${refVideo.showingMs} vs $want")
+            val r = reviewPictureRect()
+            val bl = refVideo.reviewBox.layoutParams as? FrameLayout.LayoutParams
+            check("refvideo: in Review its box sits at the top of Review's frame, the camera's box away",
+                r != null && bl != null && refVideo.reviewBox.visibility == View.VISIBLE &&
+                    refVideo.box.visibility == View.GONE && bl.topMargin >= r.top && bl.leftMargin >= r.left &&
+                    bl.leftMargin + bl.width <= r.right,
+                "$r ${bl?.leftMargin},${bl?.topMargin} ${bl?.width} ${refVideo.reviewBox.visibility} ${refVideo.box.visibility}")
+            refVideo.reviewBox.performClick()
+            val ol = refVideo.reviewOver.layoutParams as? FrameLayout.LayoutParams
+            check("refvideo: a tap there lays it over Review's frame, exactly on it",
+                r != null && ol != null && refVideo.reviewOver.visibility == View.VISIBLE &&
+                    refVideo.reviewHandle.visibility == View.VISIBLE && refVideo.reviewBox.visibility == View.GONE &&
+                    ol.leftMargin == r.left && ol.topMargin == r.top && ol.width == r.width() && ol.height == r.height(),
+                "$r ${ol?.leftMargin},${ol?.topMargin} ${ol?.width}x${ol?.height} ${refVideo.reviewOver.visibility}")
+            refVideo.reviewHandle.performClick()
+            check("refvideo: and the outline puts it back in Review's box",
+                refVideo.reviewBox.visibility == View.VISIBLE && refVideo.reviewOver.visibility == View.GONE &&
+                    ReferenceVideo.readSettings(refVideoDir!!).place == ReferenceVideo.Place.CORNER,
+                "${refVideo.reviewBox.visibility} ${ReferenceVideo.readSettings(refVideoDir!!)}")
+            pixelPeek = true
+            showReviewFrame()
+            check("refvideo: the 1:1 peek, a crop of the frame, shows none",
+                refVideo.reviewBox.visibility == View.GONE && refVideo.showingMs == null,
+                "${refVideo.reviewBox.visibility} ${refVideo.showingMs}")
+            pixelPeek = false
+            showReviewFrame()
             closeReview()
+            check("refvideo: Review closed, the camera's box is back and Review's away",
+                refVideo.box.visibility == View.VISIBLE && refVideo.reviewBox.visibility == View.GONE &&
+                    refVideo.reviewOver.visibility == View.GONE,
+                "${refVideo.box.visibility} ${refVideo.reviewBox.visibility}")
         })
         steps.add("reference video: removed, the film is as it began" to {
             ReferenceVideo.remove(refVideoDir!!)
@@ -5947,6 +5985,7 @@ class CaptureActivity : Activity() {
             }
             override fun runOnUi(r: Runnable) { runOnUiThread(r) }
             override fun filmMs() = refVideoFilmMs()
+            override fun reviewPicture() = reviewPictureRect()
         })
         root.addView(aids.layer, FrameLayout.LayoutParams(-1, -1))
 
@@ -6302,6 +6341,15 @@ class CaptureActivity : Activity() {
             setOnLongClickListener { setBare(!bare); true }
         }
         root.addView(reviewImage, FrameLayout.LayoutParams(-1, -1))
+        // The reference video's Review views sit just above Review's picture, under
+        // everything Review draws over it, and follow it when it moves (picture only,
+        // a turn of the phone).
+        root.addView(refVideo.reviewOver, FrameLayout.LayoutParams(0, 0))
+        root.addView(refVideo.reviewBox, FrameLayout.LayoutParams(0, 0))
+        root.addView(refVideo.reviewHandle, FrameLayout.LayoutParams(0, 0))
+        reviewImage.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
+            if (l != ol || t != ot || r != or_ || b != ob) reviewImage.post { refVideo.update() }
+        }
 
         reviewLabel = TextView(this).apply {
             setTextColor(Earth.TEXT); textSize = 13f
@@ -10663,6 +10711,9 @@ class CaptureActivity : Activity() {
 
     /** The label alone, without rebuilding the strip underneath the finger. */
     private fun updateReviewLabel(fs: List<File>) {
+        // Every way Review changes its frame (a step, a scrub, playback, a jump) ends
+        // here, so the reference video follows from here too.
+        if (::refVideo.isInitialized) refVideo.update()
         val mark = if (markIn != null || markOut != null)
             "  ·  in ${markIn?.plus(1) ?: "-"} out ${markOut?.plus(1) ?: "-"}" else ""
         val hold = holdAt(reviewIndex)
@@ -14884,9 +14935,24 @@ class CaptureActivity : Activity() {
      * about to be shot. Nothing in Review, which has a picture of its own.
      */
     private fun refVideoFilmMs(): Long? {
-        if (reviewOpen()) return null
+        if (reviewOpen()) {
+            // 1:1 peek shows a crop of the frame; there is no whole frame to match.
+            if (pixelPeek || frames().isEmpty()) return null
+            return ReferenceVideo.filmMs(reviewIndex, ::holdAt, baseFps)
+        }
         val index = keyStep.at ?: frames().size
         return ReferenceVideo.filmMs(index, ::holdAt, baseFps)
+    }
+
+    /** Where Review draws its frame, in the screen's coordinates, while Review is up. */
+    private fun reviewPictureRect(): android.graphics.Rect? {
+        if (!reviewOpen() || reviewImage.visibility != View.VISIBLE || reviewImage.width == 0) return null
+        val d = reviewImage.drawable ?: return null
+        if (d.intrinsicWidth <= 0 || d.intrinsicHeight <= 0) return null
+        val r = android.graphics.RectF(0f, 0f, d.intrinsicWidth.toFloat(), d.intrinsicHeight.toFloat())
+        reviewImage.imageMatrix.mapRect(r)
+        r.offset((reviewImage.left + reviewImage.paddingLeft).toFloat(), (reviewImage.top + reviewImage.paddingTop).toFloat())
+        return android.graphics.Rect(r.left.toInt(), r.top.toInt(), r.right.toInt(), r.bottom.toInt())
     }
 
     private fun showStepped() {

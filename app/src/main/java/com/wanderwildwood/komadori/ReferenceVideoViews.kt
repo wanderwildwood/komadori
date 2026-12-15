@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.view.Gravity
@@ -24,8 +25,12 @@ import java.io.File
  * screen. A tap on the box lays it over the picture; a tap on [handle], the empty
  * outline left where the box was, puts it back in the box.
  *
+ * Review has its own three ([reviewOver], [reviewBox], [reviewHandle]), stacked just
+ * above Review's picture and laid on the frame's rectangle there ([Host.reviewPicture]),
+ * so the same box or strength shows beside the frame being stepped through or played.
+ *
  * What it shows is asked of the host each time ([Host.filmMs]): the film time of the
- * frame on screen, or null when the camera screen is not showing one (Review, a page).
+ * frame on screen, or null when there is none to match (a page, Review's 1:1 peek).
  */
 class ReferenceVideoViews(private val ctx: Context, private val host: Host) {
 
@@ -36,8 +41,10 @@ class ReferenceVideoViews(private val ctx: Context, private val host: Host) {
         fun show(b: AlertDialog.Builder): AlertDialog
         fun startPicker(intent: Intent, request: Int)
         fun runOnUi(r: Runnable)
-        /** The film time of the frame the camera screen shows, or null to show nothing. */
+        /** The film time of the frame on screen (live or in Review), or null to show nothing. */
         fun filmMs(): Long?
+        /** Where Review's frame is drawn, in the screen's coordinates, or null when Review is not up. */
+        fun reviewPicture(): Rect?
     }
 
     val over = ImageView(ctx).apply {
@@ -45,7 +52,18 @@ class ReferenceVideoViews(private val ctx: Context, private val host: Host) {
         scaleType = ImageView.ScaleType.FIT_CENTER
     }
 
-    val box = ImageView(ctx).apply {
+    val box = newBox()
+
+    val handle = newHandle()
+
+    val reviewOver = ImageView(ctx).apply {
+        visibility = View.GONE
+        scaleType = ImageView.ScaleType.FIT_CENTER
+    }
+    val reviewBox = newBox()
+    val reviewHandle = newHandle()
+
+    private fun newBox() = ImageView(ctx).apply {
         visibility = View.GONE
         scaleType = ImageView.ScaleType.FIT_CENTER
         setBackgroundColor(Color.BLACK)
@@ -54,7 +72,7 @@ class ReferenceVideoViews(private val ctx: Context, private val host: Host) {
         setOnClickListener { place(ReferenceVideo.Place.OVER) }
     }
 
-    val handle = View(ctx).apply {
+    private fun newHandle() = View(ctx).apply {
         visibility = View.GONE
         background = outline()
         contentDescription = ctx.getString(R.string.refv_handle_desc)
@@ -68,6 +86,8 @@ class ReferenceVideoViews(private val ctx: Context, private val host: Host) {
     private var aspect = 16f / 9f
     private val frames = ReferenceVideoFrames(post = { host.runOnUi(it) }) { _, _, b -> picture(b) }
     private var shown: Bitmap? = null
+    /** Review's frame rectangle the review views were last laid on. */
+    private var reviewRect: Rect? = null
 
     /** The video's moment last asked for, or null when nothing is shown. */
     var showingMs: Long? = null
@@ -91,6 +111,7 @@ class ReferenceVideoViews(private val ctx: Context, private val host: Host) {
     }
 
     private fun layoutBox() {
+        reviewRect?.let { layoutReview(it) }
         val f = frame ?: return
         val inset = dp(8f)
         val w = (f.width * BOX_SHARE).toInt().coerceAtLeast(dp(80f))
@@ -109,11 +130,33 @@ class ReferenceVideoViews(private val ctx: Context, private val host: Host) {
         }
     }
 
+    /** Lay the review views on Review's frame: over it whole, the box at its top middle. */
+    private fun layoutReview(r: Rect) {
+        reviewRect = Rect(r)
+        reviewOver.layoutParams = FrameLayout.LayoutParams(r.width(), r.height()).apply {
+            gravity = Gravity.START or Gravity.TOP
+            leftMargin = r.left; topMargin = r.top
+        }
+        val inset = dp(8f)
+        val w = (r.width() * BOX_SHARE).toInt().coerceAtLeast(dp(80f))
+        val h = (w / aspect).toInt().coerceAtLeast(1)
+        reviewBox.layoutParams = FrameLayout.LayoutParams(w, h).apply {
+            gravity = Gravity.START or Gravity.TOP
+            leftMargin = r.left + (r.width() - w) / 2; topMargin = r.top + inset
+        }
+        val hw = dp(28f); val hh = dp(20f)
+        reviewHandle.layoutParams = FrameLayout.LayoutParams(hw, hh).apply {
+            gravity = Gravity.START or Gravity.TOP
+            leftMargin = r.left + (r.width() - hw) / 2; topMargin = r.top + inset
+        }
+    }
+
     /** Open (or clear) the film's reference video. Called whenever a film is opened. */
     fun load() {
         val dir = host.projectDir()
         settings = dir?.let { ReferenceVideo.readSettings(it) } ?: ReferenceVideo.Settings()
         over.alpha = settings.strength / 100f
+        reviewOver.alpha = over.alpha
         durationMs = 0L
         picture(null)
         frames.open(dir?.let { ReferenceVideo.file(it) }?.takeIf { it.isFile }) { d ->
@@ -136,6 +179,8 @@ class ReferenceVideoViews(private val ctx: Context, private val host: Host) {
         shown = b
         over.setImageBitmap(b)
         box.setImageBitmap(b)
+        reviewOver.setImageBitmap(b)
+        reviewBox.setImageBitmap(b)
         if (b != null && b.height > 0) {
             val a = b.width.toFloat() / b.height
             if (kotlin.math.abs(a - aspect) > 0.01f) { aspect = a; layoutBox() }
@@ -147,9 +192,16 @@ class ReferenceVideoViews(private val ctx: Context, private val host: Host) {
     private fun paint() {
         val on = showingMs != null && shown != null
         val corner = settings.place == ReferenceVideo.Place.CORNER
-        over.visibility = if (on && !corner) View.VISIBLE else View.GONE
-        box.visibility = if (on && corner) View.VISIBLE else View.GONE
-        handle.visibility = if (on && !corner) View.VISIBLE else View.GONE
+        val r = host.reviewPicture()
+        if (r != null && r != reviewRect) layoutReview(r)
+        val live = on && r == null
+        val review = on && r != null
+        over.visibility = if (live && !corner) View.VISIBLE else View.GONE
+        box.visibility = if (live && corner) View.VISIBLE else View.GONE
+        handle.visibility = if (live && !corner) View.VISIBLE else View.GONE
+        reviewOver.visibility = if (review && !corner) View.VISIBLE else View.GONE
+        reviewBox.visibility = if (review && corner) View.VISIBLE else View.GONE
+        reviewHandle.visibility = if (review && !corner) View.VISIBLE else View.GONE
     }
 
     fun place(p: ReferenceVideo.Place) {
@@ -222,6 +274,7 @@ class ReferenceVideoViews(private val ctx: Context, private val host: Host) {
                         paintLabel(v)
                         settings = settings.copy(strength = v)
                         over.alpha = v / 100f
+                        reviewOver.alpha = over.alpha
                     }
                     override fun onStartTrackingTouch(sb: SeekBar?) {}
                     override fun onStopTrackingTouch(sb: SeekBar?) {
