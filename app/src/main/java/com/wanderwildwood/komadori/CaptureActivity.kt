@@ -209,14 +209,8 @@ class CaptureActivity : Activity() {
     /** How many previous frames to ghost. */
     private var onionCount = 1
 
-    /** Delivery aspect masks. Their films are 16:9; the sensor is 4:3. */
-    private val ASPECTS = listOf(
-        "off" to 0f,
-        "16:9" to 16f / 9f,
-        "2.39:1" to 2.39f,
-        "4:3" to 4f / 3f,
-        "1:1" to 1f,
-    )
+    /** Delivery aspect masks (Aspects). The sensor is 4:3. */
+    private val ASPECTS = Aspects.ALL
     private var aspectIndex = 0
 
     /**
@@ -234,6 +228,9 @@ class CaptureActivity : Activity() {
 
     private fun remember(key: String, value: Int) =
         getPreferences(MODE_PRIVATE).edit().putInt(key, value).apply()
+
+    private fun rememberText(key: String, value: String) =
+        getPreferences(MODE_PRIVATE).edit().putString(key, value).apply()
 
     /**
      * Where the next capture should land, when it is not simply the end.
@@ -602,7 +599,7 @@ class CaptureActivity : Activity() {
         val dh = prefs.getInt("defaultSizeH", 0)
         defaultSize = if (dw > 0 && dh > 0) Size(dw, dh) else null
         controller.captureSize = defaultSize
-        aspectIndex = prefs.getInt("aspect", 0)
+        aspectIndex = Aspects.indexFor(prefs.getString("aspectName", null), prefs.getInt("aspect", 0))
         soundOn = prefs.getInt("sound", 1) == 1
         pendingOnionOpacity = prefs.getInt("onionOpacity", 50)
         pendingGuides = prefs.getInt("guides", 0)
@@ -7326,7 +7323,7 @@ class CaptureActivity : Activity() {
             }
             SettingId.ASPECT -> {
                 aspectIndex = (aspectIndex + 1) % ASPECTS.size
-                applyAspect(); remember("aspect", aspectIndex); saveTimings()
+                applyAspect(); rememberText("aspectName", ASPECTS[aspectIndex].first); saveTimings()
             }
             SettingId.LEVEL -> {
                 setLevel(!levelOn)
