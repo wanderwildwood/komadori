@@ -2972,7 +2972,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 440
+        val EXPECTED_CHECKS = 455
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -4096,6 +4096,105 @@ class CaptureActivity : Activity() {
             check("bash: switched off, the torch is out", !bash.on && !controller.torchLit,
                 "on=${bash.on} lit=${controller.torchLit}")
             check("bash: the film is as it was", frames().size == bashFrames, "${frames().size} vs $bashFrames")
+        })
+
+        // ---- Dragonframe's keypad (12-15), its keys sent as a keypad sends them. Fifteen
+        // checks, all made unconditionally; the film and every setting end as they began.
+        fun kd(code: Int) = onKeyDown(code, KeyEvent(KeyEvent.ACTION_DOWN, code))
+        fun ku(code: Int) = onKeyUp(code, KeyEvent(KeyEvent.ACTION_UP, code))
+        fun kp(code: Int) { kd(code); ku(code) }
+        fun over() = ::flipView.isInitialized && flipView.visibility == View.VISIBLE
+        steps.add("keypad: step back and forward over the live picture" to {
+            closeReview()
+            val n = frames().size
+            kp(KeyEvent.KEYCODE_NUMPAD_1)
+            check("keypad: 1 steps back onto the last frame, shown over the live picture",
+                keyStep.at == n - 1 && over() && statusText() == getString(R.string.key_stepped, n, n),
+                "${keyStep.at} of $n, ${statusText()}")
+            kp(KeyEvent.KEYCODE_NUMPAD_1)
+            check("keypad: 1 again is the frame before", keyStep.at == n - 2, "${keyStep.at}")
+            kp(KeyEvent.KEYCODE_NUMPAD_2); kp(KeyEvent.KEYCODE_NUMPAD_2)
+            check("keypad: 2 past the last frame is live, nothing over the picture", keyStep.live && !over(),
+                "${keyStep.at} ${over()}")
+            kp(KeyEvent.KEYCODE_NUMPAD_1); kp(KeyEvent.KEYCODE_NUMPAD_3)
+            check("keypad: 3 is live from anywhere", keyStep.live && !over(), "${keyStep.at}")
+            kd(KeyEvent.KEYCODE_NUMPAD_5)
+            val held = over()
+            ku(KeyEvent.KEYCODE_NUMPAD_5)
+            check("keypad: 5 held shows the last frame, let go shows live", held && !over(), "$held ${over()}")
+        })
+        steps.add("keypad: auto-toggle, short play, loop and black" to {
+            kp(KeyEvent.KEYCODE_NUMPAD_4)
+            val on = autoToggling
+            val speed = autoSpeed
+            kp(KeyEvent.KEYCODE_NUMPAD_2)
+            val faster = autoSpeed == (speed + 1).coerceAtMost(Keypad.TOGGLE_MS.lastIndex)
+            kp(KeyEvent.KEYCODE_NUMPAD_1)
+            kp(KeyEvent.KEYCODE_NUMPAD_4)
+            check("keypad: 4 auto-toggles, the step keys change its speed, 4 again stops it",
+                on && faster && autoSpeed == speed && !autoToggling && !over() && keyStep.live,
+                "$on $faster $autoSpeed ${over()}")
+            val count = aids.quickCount
+            kp(KeyEvent.KEYCODE_NUMPAD_6)
+            val first = aids.quickCount
+            kp(KeyEvent.KEYCODE_NUMPAD_6)
+            check("keypad: 6 switches Play between the last frames and the whole film, and back",
+                (if (count == 0) first != 0 else first == 0) && aids.quickCount == count, "$count $first ${aids.quickCount}")
+            val mode = aids.quickMode
+            aids.setMode(QuickPlay.Mode.LOOP)
+            kp(KeyEvent.KEYCODE_NUMPAD_8)
+            val once = aids.quickMode == QuickPlay.Mode.ONCE
+            kd(KeyEvent.KEYCODE_NUMPAD_8)
+            keyLoopDownAt -= LOOP_HOLD_MS
+            ku(KeyEvent.KEYCODE_NUMPAD_8)
+            check("keypad: 8 pressed is once or loop; held, back and forth",
+                once && aids.quickMode == QuickPlay.Mode.BACK_FORTH, "$once ${aids.quickMode}")
+            aids.setMode(mode)
+            kp(KeyEvent.KEYCODE_NUMPAD_7)
+            val black = aids.endInBlack
+            kp(KeyEvent.KEYCODE_NUMPAD_7)
+            check("keypad: 7 puts black after each pass, and takes it away", black && !aids.endInBlack)
+        })
+        steps.add("keypad: onion, mute, high-res and cut back's hint" to {
+            val count = onionCount
+            val opacity = pendingOnionOpacity
+            kp(KeyEvent.KEYCODE_NUMPAD_ADD)
+            val up = if (count == 0) onionCount == 1 else pendingOnionOpacity == (opacity + 10).coerceAtMost(100)
+            onionCount = count; pendingOnionOpacity = opacity
+            onion.opacity = opacity / 100f
+            remember("onionCount", count); remember("onionOpacity", opacity)
+            refreshOnion(); paintOnionBadge()
+            check("keypad: + strengthens the onion (or brings it in)", up, "$count $opacity -> $onionCount $pendingOnionOpacity")
+            val sound = soundOn
+            kp(KeyEvent.KEYCODE_NUMPAD_DIVIDE)
+            val flipped = soundOn != sound
+            kp(KeyEvent.KEYCODE_NUMPAD_DIVIDE)
+            check("keypad: / switches the shutter sound, and back", flipped && soundOn == sound)
+            kp(KeyEvent.KEYCODE_NUMPAD_9)
+            check("keypad: 9 on live says to step back to the frame first",
+                statusText() == getString(R.string.key_cut_back_step), statusText())
+        })
+        var keyFrames = emptyList<Long>()
+        steps.add("keypad: Delete twice deletes the last frame" to {
+            keyFrames = frames().map { it.length() }
+            kp(KeyEvent.KEYCODE_DEL)
+            val asked = frames().size == keyFrames.size &&
+                statusText() == getString(R.string.key_delete_again, keyFrames.size)
+            kp(KeyEvent.KEYCODE_DEL)
+            check("keypad: Delete once only asks; twice deletes the last frame",
+                asked && frames().map { it.length() } == keyFrames.dropLast(1), "$asked ${frames().size} of ${keyFrames.size}")
+            undoEdit()
+        })
+        steps.add("keypad: Undo brought it back; in Review, 2 steps and 3 closes" to {
+            check("keypad: and Undo brings it back", frames().map { it.length() } == keyFrames, "${frames().size}")
+            openReview()
+            reviewIndex = 0
+            showReviewFrame()
+            kp(KeyEvent.KEYCODE_NUMPAD_2)
+            val stepped = reviewIndex == 1
+            kp(KeyEvent.KEYCODE_NUMPAD_3)
+            check("keypad: in Review, 2 steps to the next frame and 3 closes Review onto live",
+                stepped && !reviewOpen() && keyStep.live, "$stepped ${reviewOpen()}")
         })
 
         // ---- Export, as its own page ----
@@ -11387,11 +11486,11 @@ class CaptureActivity : Activity() {
         val at = reviewIndex.coerceIn(0, n - 1) + 1
         if (at >= n) { say(getString(R.string.cut_back_nothing)); return }
         val k = n - at
-        show(AlertDialog.Builder(this)
+        enterConfirms(show(AlertDialog.Builder(this)
             .setTitle(getString(R.string.cut_back_title, at))
             .setMessage(resources.getQuantityString(R.plurals.cut_back_message, k, k))
             .setPositiveButton(R.string.review_cut_back) { _, _ -> cutBack(at) }
-            .setNegativeButton(R.string.cancel, null))
+            .setNegativeButton(R.string.cancel, null)))
     }
 
     private fun cutBack(at: Int) {
@@ -11909,6 +12008,8 @@ class CaptureActivity : Activity() {
         // would take back now is something else.
         if (line != null) reviewUi.hideUndo()
         reviewUi.showHistory(historyState.undo != null, historyState.redo != null, historyLine)
+        // A frame stepped to may have moved or gone: the camera screen is live again.
+        keyToLive()
         // Cuts joins the film's group while a cut is kept, and leaves once none is.
         if (reviewUi.showCuts(keptCuts().isNotEmpty())) arrangeReview()
     }
@@ -14317,6 +14418,8 @@ class CaptureActivity : Activity() {
         val tookIndex = aimIndex
         // A shot from the interval or the self-timer counts as someone at work too.
         bash.stirred()
+        // Shooting always goes on the end, and the picture is live for it.
+        keyToLive()
         controller.capture { shot, dng ->
             // Counted from here until it is filed; see blockedByWork.
             landing.incrementAndGet()
@@ -14603,6 +14706,240 @@ class CaptureActivity : Activity() {
             }, warn = warned || note != null || !rawOk)
     }
 
+
+    // ------------------------------------------- Dragonframe's keypad (12-15)
+
+    /** Where the step keys have taken the camera screen: a frame over the live picture, or live. */
+    private val keyStep = Keypad.Stepper()
+
+    /** Delete waits for its second press. */
+    private val keyDelete = Keypad.DoublePress()
+
+    /** When Loop went down: a hold is ping-pong, a press is loop or once. */
+    private var keyLoopDownAt = 0L
+
+    private var autoToggling = false
+    private var autoShowsFrame = false
+    private var autoSpeed = Keypad.TOGGLE_DEFAULT
+
+    /** What Short play goes back to after the whole film. */
+    private var lastShortCount = QuickPlay.DEFAULT_COUNT
+
+    private fun reviewOpen() = ::reviewBar.isInitialized && reviewBar.visibility == View.VISIBLE
+
+    /**
+     * A page over the camera (the films, Settings, the Frames view, the dope sheet,
+     * Export, Recently deleted) has keys of its own to mind; the keypad leaves it be.
+     */
+    private fun keypadElsewhere() = filmsPage?.isOpen == true || settingsPage?.isOpen == true ||
+        deletedPage?.isOpen == true || framesPage?.isOpen == true || dopePage?.isOpen == true ||
+        exportPage?.isOpen == true
+
+    /** A frame shown over the live picture in the Compare layer, or none. */
+    private fun showOver(f: java.io.File?) {
+        if (!::flipView.isInitialized) return
+        val old = (flipView.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+        if (f == null) {
+            flipView.visibility = View.GONE
+            flipView.setImageDrawable(null)
+        } else {
+            val bmp = small(f) ?: run { say("Could not read that frame"); return }
+            flipView.setImageBitmap(bmp)
+            flipView.visibility = View.VISIBLE
+        }
+        if (old != null && !old.isRecycled) old.recycle()
+    }
+
+    private fun showStepped() {
+        val fs = frames()
+        keyStep.fit(fs.size)
+        val at = keyStep.at
+        if (at == null) { showOver(null); say(getString(R.string.key_live)) }
+        else { showOver(fs[at]); say(getString(R.string.key_stepped, at + 1, fs.size)) }
+    }
+
+    /** Back to the live picture, with nothing over it. */
+    private fun keyToLive() {
+        stopAutoToggle()
+        if (keyStep.live) return
+        keyStep.toLive()
+        showOver(null)
+    }
+
+    private fun stepCamera(back: Boolean) {
+        stopAutoToggle()
+        aids.stopPlay()
+        val n = frames().size
+        if (n == 0) { say(getString(R.string.key_no_frames)); return }
+        if (back) keyStep.back(n) else keyStep.forward(n)
+        showStepped()
+    }
+
+    private val autoFlip = object : Runnable {
+        override fun run() {
+            if (!autoToggling || !::flipView.isInitialized) return
+            autoShowsFrame = !autoShowsFrame
+            flipView.visibility = if (autoShowsFrame) View.VISIBLE else View.INVISIBLE
+            ui.postDelayed(this, Keypad.TOGGLE_MS[autoSpeed])
+        }
+    }
+
+    /** Auto-toggle: the live picture and a frame (the one stepped to, or the last) in turn. */
+    private fun toggleAuto() {
+        if (autoToggling) { stopAutoToggle(); say(getString(R.string.key_auto_off)); return }
+        val fs = frames()
+        val f = keyStep.at?.let { fs.getOrNull(it) } ?: fs.lastOrNull()
+        if (f == null) { say(getString(R.string.key_no_frames)); return }
+        aids.stopPlay()
+        showOver(f)
+        if (!::flipView.isInitialized || flipView.visibility != View.VISIBLE) return
+        autoToggling = true
+        autoShowsFrame = true
+        ui.postDelayed(autoFlip, Keypad.TOGGLE_MS[autoSpeed])
+        say(getString(R.string.key_auto_on))
+    }
+
+    private fun stopAutoToggle() {
+        if (!autoToggling) return
+        autoToggling = false
+        ui.removeCallbacks(autoFlip)
+        // A frame stepped to stays up; otherwise the live picture comes back clear.
+        if (keyStep.live) showOver(null) else flipView.visibility = View.VISIBLE
+    }
+
+    private fun autoSpeedBy(faster: Boolean) {
+        autoSpeed = Keypad.toggleSpeed(autoSpeed, faster)
+        say(getString(R.string.key_auto_speed, "%.2f".format(Keypad.TOGGLE_MS[autoSpeed] / 1000.0)))
+    }
+
+    /** Enter (the keypad's Shoot) confirms a dialog the keypad opened, as its OK does. */
+    private fun enterConfirms(d: AlertDialog) {
+        d.setOnKeyListener { _, code, ev ->
+            if (code != KeyEvent.KEYCODE_NUMPAD_ENTER && code != KeyEvent.KEYCODE_ENTER) return@setOnKeyListener false
+            if (ev.action == KeyEvent.ACTION_UP && ev.repeatCount == 0)
+                d.getButton(AlertDialog.BUTTON_POSITIVE)?.performClick()
+            true
+        }
+    }
+
+    /** Cut back to the frame the step keys are on: the rest set aside as a kept cut. */
+    private fun keyCutBack() {
+        val at = keyStep.at
+        if (at == null) { say(getString(R.string.key_cut_back_step)); return }
+        val n = frames().size
+        val keep = at + 1
+        if (keep >= n) { say(getString(R.string.cut_back_nothing)); return }
+        val k = n - keep
+        enterConfirms(show(AlertDialog.Builder(this)
+            .setTitle(getString(R.string.cut_back_title, keep))
+            .setMessage(resources.getQuantityString(R.plurals.cut_back_message, k, k))
+            .setPositiveButton(R.string.review_cut_back) { _, _ -> keyToLive(); cutBack(keep) }
+            .setNegativeButton(R.string.cancel, null)))
+    }
+
+    /** Delete, pressed twice: the frame shown in Review, the one stepped to, or else the last. */
+    private fun keyDeleteFrame() {
+        val n = frames().size
+        if (n == 0) { say(getString(R.string.key_no_frames)); return }
+        val idx = if (reviewOpen()) reviewIndex.coerceIn(0, n - 1) else keyStep.at ?: (n - 1)
+        if (!keyDelete.press(android.os.SystemClock.uptimeMillis(), idx to n)) {
+            say(getString(R.string.key_delete_again, idx + 1))
+            return
+        }
+        if (reviewOpen()) { deleteWithUndo(); return }
+        keyToLive()
+        reviewIndex = idx
+        deleteCurrent()
+    }
+
+    private fun keyOnion(up: Boolean) {
+        if (onionCount == 0) {
+            if (!up) { say(getString(R.string.key_onion_off)); return }
+            onionCount = 1
+        } else {
+            val next = Keypad.onionAfter(pendingOnionOpacity, up)
+            if (next == null) onionCount = 0 else pendingOnionOpacity = next
+        }
+        remember("onionCount", onionCount)
+        remember("onionOpacity", pendingOnionOpacity)
+        onion.opacity = pendingOnionOpacity / 100f
+        refreshOnion(); paintOnionBadge()
+        say(if (onionCount == 0) getString(R.string.key_onion_off) else getString(R.string.key_onion, pendingOnionOpacity))
+    }
+
+    /** A keypad key going down. True when it was the keypad's. */
+    private fun keypadDown(k: Keypad.Key, e: KeyEvent?): Boolean {
+        // Held, a key does its job once; Live toggle stays up until it is let go.
+        if (e != null && e.repeatCount > 0) return true
+        val inReview = reviewOpen()
+        if (k != Keypad.Key.DELETE) keyDelete.reset()
+        when (k) {
+            Keypad.Key.STEP_BACK, Keypad.Key.STEP_FORWARD -> {
+                val fwd = k == Keypad.Key.STEP_FORWARD
+                when {
+                    inReview -> { haltPlayback(); step(if (fwd) 1 else -1) }
+                    autoToggling -> autoSpeedBy(faster = fwd)
+                    else -> stepCamera(back = !fwd)
+                }
+            }
+            Keypad.Key.LIVE -> {
+                if (inReview) closeReview()
+                val was = !keyStep.live
+                keyToLive()
+                if (was) say(getString(R.string.key_live))
+            }
+            Keypad.Key.PLAY -> if (inReview) togglePlay() else { keyToLive(); aids.play() }
+            Keypad.Key.LIVE_TOGGLE -> if (!inReview) {
+                stopAutoToggle()
+                if (keyStep.live) showCompare(true) else flipView.visibility = View.INVISIBLE
+            }
+            Keypad.Key.AUTO_TOGGLE -> if (!inReview) toggleAuto()
+            Keypad.Key.SHORT_PLAY -> {
+                val was = aids.quickCount
+                if (was == 0) aids.setCount(lastShortCount) else { lastShortCount = was; aids.setCount(0) }
+                say(if (aids.quickCount == 0) getString(R.string.key_play_all)
+                    else getString(R.string.key_short_play, aids.quickCount))
+            }
+            Keypad.Key.LOOP -> keyLoopDownAt = android.os.SystemClock.uptimeMillis()
+            Keypad.Key.CUT_BACK -> if (inReview) confirmCutBack() else keyCutBack()
+            Keypad.Key.DELETE -> keyDeleteFrame()
+            Keypad.Key.BLACK -> {
+                aids.endInBlack = !aids.endInBlack
+                say(getString(if (aids.endInBlack) R.string.key_black_on else R.string.key_black_off))
+            }
+            Keypad.Key.HIGH_RES -> say(getString(R.string.key_high_res))
+            Keypad.Key.ONION_UP, Keypad.Key.ONION_DOWN -> keyOnion(up = k == Keypad.Key.ONION_UP)
+            Keypad.Key.MUTE -> {
+                settingAction(SettingId.SHUTTER_SOUND)
+                say(getString(if (soundOn) R.string.key_sound_on else R.string.key_sound_off))
+            }
+        }
+        return true
+    }
+
+    /** A keypad key let go: Live toggle puts the picture back, Loop acts (held, ping-pong). */
+    private fun keypadUp(k: Keypad.Key) {
+        when (k) {
+            Keypad.Key.LIVE_TOGGLE -> if (!reviewOpen()) {
+                if (keyStep.live) showCompare(false) else flipView.visibility = View.VISIBLE
+            }
+            Keypad.Key.LOOP -> {
+                val held = android.os.SystemClock.uptimeMillis() - keyLoopDownAt >= LOOP_HOLD_MS
+                val now = aids.quickMode
+                aids.setMode(when {
+                    held -> if (now == QuickPlay.Mode.BACK_FORTH) QuickPlay.Mode.LOOP else QuickPlay.Mode.BACK_FORTH
+                    now == QuickPlay.Mode.ONCE -> QuickPlay.Mode.LOOP
+                    else -> QuickPlay.Mode.ONCE
+                })
+                say(getString(R.string.key_play_mode, aids.styleLabel()))
+            }
+            else -> {}
+        }
+    }
+
+    /** How long Loop is held for ping-pong. */
+    private val LOOP_HOLD_MS = 500L
+
     /**
      * Anything a shutter release might send fires a frame, so the rig is never
      * touched. Bluetooth remotes are not consistent about this: most present as a
@@ -14642,6 +14979,8 @@ class CaptureActivity : Activity() {
             shutterPressed()
             return true
         }
+        // Dragonframe's keypad, while the camera screen or Review is in front.
+        Keypad.keyFor(code)?.let { k -> if (!keypadElsewhere()) return keypadDown(k, e) }
         // Surface anything unrecognised, so a remote that sends an unusual code can
         // be identified and added rather than silently doing nothing. Back is the
         // system's own key (it closes a page or leaves the app), not a remote's.
@@ -14652,6 +14991,7 @@ class CaptureActivity : Activity() {
     /** Swallow the up-event too, or the system still acts on it (volume UI, etc). */
     override fun onKeyUp(code: Int, e: KeyEvent?): Boolean {
         if (code in shutterKeys) return true
+        Keypad.keyFor(code)?.let { k -> if (!keypadElsewhere()) { keypadUp(k); return true } }
         return super.onKeyUp(code, e)
     }
 
@@ -14667,6 +15007,7 @@ class CaptureActivity : Activity() {
         super.onPause()
         // The camera, and its light, are let go below; no timer is left behind.
         bash.stop()
+        keyToLive()
         getSystemService(android.hardware.display.DisplayManager::class.java)
             ?.unregisterDisplayListener(displayTurns)
         // Nothing may keep running once the app is not in front: an unattended timer

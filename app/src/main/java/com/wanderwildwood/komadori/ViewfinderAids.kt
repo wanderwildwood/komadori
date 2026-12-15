@@ -128,6 +128,26 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
 
     fun stopPlay() { if (player.isPlaying) player.stop() }
 
+    /** A second of black after the last frame, each pass (the keypad's Black key). Not remembered. */
+    var endInBlack = false
+
+    /** Play or stop, as a tap on the chip does: for the keypad's Play key. */
+    fun play() = togglePlay()
+
+    /** How many frames the chip plays, as its setting row sets it: for the keypad's Short play key. */
+    fun setCount(n: Int) {
+        stopPlay()
+        quickCount = QuickPlay.sanitize(n)
+        host.remember("quickPlayCount", quickCount)
+    }
+
+    /** How the chip plays, as its setting row sets it: for the keypad's Loop key. */
+    fun setMode(m: QuickPlay.Mode) {
+        stopPlay()
+        quickMode = m
+        host.remember(MODE_KEY, quickMode.stored)
+    }
+
     /** The chip as it stands: Stop and lit while playing, Play and plain otherwise. */
     private fun paintPlayChip() {
         val on = player.isPlaying
@@ -147,6 +167,7 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
             null -> {}
         }
         val plan = QuickPlay.planToLive(fs.size, quickCount, quickMode, host.baseFps(), host.nextHold()) { host.holdAt(it) }
+            .let { if (endInBlack) QuickPlay.withBlack(it, fs.size) else it }
         val loop = QuickPlay.repeats(quickMode)
         playPassMillis = QuickPlay.totalMillis(plan)
         lastPlan = plan

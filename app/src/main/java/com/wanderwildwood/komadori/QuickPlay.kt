@@ -50,10 +50,29 @@ object QuickPlay {
     data class Step(val index: Int, val millis: Long) {
         /** The live picture rather than a frame of the film. */
         val isLive get() = index == LIVE
+
+        /** Black, after the last frame (the keypad's Black key, as in Dragonframe). */
+        val isBlack get() = index == BLACK
     }
 
     /** The index a [Step] has when it shows the live picture: the frame about to be shot. */
     const val LIVE = -1
+
+    /** The index a [Step] has when it shows black. */
+    const val BLACK = -2
+
+    /** How long Black shows: one second, as Dragonframe's default. */
+    const val BLACK_MS = 1000L
+
+    /**
+     * [steps] with [ms] of black after the film's last frame ([count] - 1), each time
+     * a pass reaches it: before the live picture in a loop, at the end of a single play.
+     */
+    fun withBlack(steps: List<Step>, count: Int, ms: Long = BLACK_MS): List<Step> {
+        val turn = steps.indexOfFirst { it.index == count - 1 }
+        if (turn < 0) return steps
+        return steps.take(turn + 1) + Step(BLACK, ms) + steps.drop(turn + 1)
+    }
 
     /** The choices for how many frames; 0 means all of them. */
     val COUNTS = listOf(6, 12, 24, 0)
