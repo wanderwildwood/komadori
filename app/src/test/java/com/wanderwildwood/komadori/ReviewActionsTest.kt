@@ -58,11 +58,11 @@ class ReviewActionsTest {
     @Test fun `the frame's group and the film's group are one tap, in the picked order`() {
         assertEquals(
             listOf(ReviewAction.RESHOOT, ReviewAction.INSERT, ReviewAction.MOVE, ReviewAction.CUT_BACK,
-                ReviewAction.DELETE),
+                ReviewAction.MORE),
             ReviewActions.frame)
         assertEquals(
             listOf(ReviewAction.TIMING, ReviewAction.FRAMES, ReviewAction.EXPORT, ReviewAction.KEPT_CUTS,
-                ReviewAction.MORE),
+                ReviewAction.DELETE),
             ReviewActions.film)
         assertEquals(ReviewActions.frame + ReviewActions.film, ReviewActions.buttons)
         for (a in ReviewActions.buttons) assertEquals("$a", 1, ReviewActions.taps(a))
@@ -138,9 +138,9 @@ class ReviewActionsTest {
 
     @Test fun `the reachability check can fail`() {
         // A menu nothing opens is unreachable: the answer for More's entries rests on
-        // the More button being in the film's group, and this is what it would say without it.
+        // the More button being in the frame's group (12-15: moved there from the film's), and this is what it would say without it.
         assertEquals(2, ReviewActions.taps(ReviewAction.RANGE))
-        assertTrue(ReviewAction.MORE in ReviewActions.film)
+        assertTrue(ReviewAction.MORE in ReviewActions.frame)
         assertNull(tapsWithout(ReviewAction.MORE, ReviewAction.RANGE))
         assertNull(tapsWithout(ReviewAction.MORE, ReviewAction.HOLD))
         assertNull(tapsWithout(ReviewAction.MOVE, ReviewAction.MOVE_EARLIER))

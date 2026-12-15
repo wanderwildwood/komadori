@@ -7,8 +7,9 @@ package com.wanderwildwood.komadori
  * keep its eighteen actions in one list behind an Edit button; then five of them were
  * a row under the strip with Export beside the transport, which read as a clump. Now
  * they are two labelled groups under the transport: what is done to the frame on
- * screen ("Frame 12": Reshoot, Insert, Move, Delete) and what is done to the film
- * ("Film": Timing, Frames, Export, More). The rest sit under More. Moving things
+ * screen ("Frame 12": Reshoot, Insert, Move, Cut back) and what is done to the film
+ * ("Film": Timing, Frames, Export). More ends the first row and Delete the last, in
+ * the bottom-right corner (12-15). The rest sit under More. Moving things
  * between places by hand is how one of them gets dropped without anybody noticing, so
  * the groups and the menus are built from [ReviewActions] and nothing else, the
  * activity maps every entry to its code in one exhaustive `when` (an entry without a
@@ -19,13 +20,14 @@ package com.wanderwildwood.komadori
  * in CaptureActivity.reviewAct. It then appears under More on its own.
  */
 enum class ReviewAction(val place: Place) {
-    // The frame's group, left to right: one tap each. Delete last, away from Reshoot.
+    // The frame's group, left to right: one tap each. More ends it (12-15): it took
+    // Delete's place when Delete went to the bottom-right corner.
     RESHOOT(Place.FRAME),
     INSERT(Place.FRAME),
     MOVE(Place.FRAME),
     // Cut back to here (12-14): the frames after this one set aside as a kept cut.
     CUT_BACK(Place.FRAME),
-    DELETE(Place.FRAME),
+    MORE(Place.FRAME),
 
     // The film's group. Timing opens in place of the buttons; Frames and Export are
     // pages of their own; More lists everything else.
@@ -35,7 +37,9 @@ enum class ReviewAction(val place: Place) {
     // Cuts (12-15): where a cut back is brought back from or dropped. On the screen
     // only while the film has a kept cut (ReviewControls.showCuts).
     KEPT_CUTS(Place.FILM),
-    MORE(Place.FILM),
+    // Last of all, in the bottom-right corner (12-15), away from Reshoot and alone in
+    // its place, so it is found by where it is and never hit on the way to another.
+    DELETE(Place.FILM),
 
     // Behind Move.
     MOVE_EARLIER(Place.MOVE),

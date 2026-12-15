@@ -750,6 +750,7 @@ class CaptureActivity : Activity() {
         // The reference still and quick play are fitted exactly as the onion skin is.
         if (::aids.isInitialized) {
             aids.fit(onion.layoutParams as FrameLayout.LayoutParams)
+            if (::flipView.isInitialized) flipView.layoutParams = FrameLayout.LayoutParams(onion.layoutParams as FrameLayout.LayoutParams)
             refVideo.fit(onion.layoutParams as FrameLayout.LayoutParams)
             // A new lens, a new buffer or a rotation: zoom starts again from the whole picture.
             aids.resetZoom()
@@ -3034,7 +3035,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 491
+        val EXPECTED_CHECKS = 492
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -3816,9 +3817,9 @@ class CaptureActivity : Activity() {
                 keptCuts().size == had + 1 && cut?.count == before.size - 1 && cut.after == 1, "$cut")
             openReview()
             val cuts = reviewUi.button(ReviewAction.KEPT_CUTS)
-            check("cut back: Cuts joins the film's group, before More",
+            check("cut back: Cuts joins the film's group, before Delete",
                 cuts?.isShown == true && reviewUi.lines().flatten().let { f ->
-                    f.indexOf(cuts) >= 0 && f.indexOf(cuts) == f.indexOf(reviewUi.button(ReviewAction.MORE)) - 1 },
+                    f.indexOf(cuts) >= 0 && f.indexOf(cuts) == f.indexOf(reviewUi.button(ReviewAction.DELETE)) - 1 },
                 "${reviewUi.lines().flatten().map { it.text.toString().substringBefore('\n') }}")
             cut?.let { bringBack(it) }
             check("cut back: Bring back puts every frame back in its place", frames().map { it.length() } == before,
@@ -5268,6 +5269,14 @@ class CaptureActivity : Activity() {
             check("compare: holding it shows the last frame",
                 flipView.visibility == View.VISIBLE, "${flipView.visibility}")
             check("compare: and there is actually a picture in it", flipView.drawable != null)
+            val fl = flipView.layoutParams as? FrameLayout.LayoutParams
+            val ol = onion.layoutParams as? FrameLayout.LayoutParams
+            check("compare: laid exactly over the live picture, filling it as the picture does",
+                fl != null && ol != null && fl.width == ol.width && fl.height == ol.height &&
+                    fl.leftMargin == ol.leftMargin && fl.topMargin == ol.topMargin &&
+                    flipView.scaleType == ImageView.ScaleType.FIT_XY,
+                "flip=${fl?.width}x${fl?.height}+${fl?.leftMargin}+${fl?.topMargin} " +
+                    "picture=${ol?.width}x${ol?.height}+${ol?.leftMargin}+${ol?.topMargin}")
             showCompare(false)
             check("compare: releasing puts the live view back",
                 flipView.visibility == View.GONE, "${flipView.visibility}")
@@ -6321,8 +6330,12 @@ class CaptureActivity : Activity() {
         // Above the guides and the animator's own marks so it is the photograph being
         // compared and not a drawing over it; below review, which owns the screen
         // whenever it is open.
+        // Laid exactly over the live picture (fitPreview gives it the picture's own
+        // place) and filled the same way, so holding Compare swaps one picture for
+        // the other edge to edge, as the Play chip does. Fitted inside the screen
+        // instead, it sat in a smaller box with bands beside it and compared nothing.
         flipView = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
+            scaleType = ImageView.ScaleType.FIT_XY
             setBackgroundColor(Earth.GROUND)
             visibility = View.GONE
         }
@@ -10160,6 +10173,18 @@ class CaptureActivity : Activity() {
             ?: emptyList()
 
     /** For playback and ghosts, where a quarter of the pixels is plenty. */
+    /** A frame as sharp as the screen shows it, no sharper: halved until it is no bigger than the screen's long side. */
+    private fun forScreen(f: File): android.graphics.Bitmap? {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(f.absolutePath, o)
+        val long = maxOf(o.outWidth, o.outHeight)
+        if (long <= 0) return null
+        val screen = resources.displayMetrics.let { maxOf(it.widthPixels, it.heightPixels) }
+        var sample = 1
+        while (long / (sample * 2) >= screen) sample *= 2
+        return BitmapFactory.decodeFile(f.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
     private fun small(f: File) = BitmapFactory.decodeFile(
         f.absolutePath, BitmapFactory.Options().apply { inSampleSize = 4 })
 
@@ -10935,7 +10960,7 @@ class CaptureActivity : Activity() {
         aids.stopPlay()
         val last = frames().lastOrNull()
         if (last == null) { say("No frames yet — nothing to compare with"); return }
-        val bmp = small(last)
+        val bmp = forScreen(last)
         if (bmp == null) { say("Could not read the last frame"); return }
         flipView.setImageBitmap(bmp)
         flipView.visibility = View.VISIBLE
