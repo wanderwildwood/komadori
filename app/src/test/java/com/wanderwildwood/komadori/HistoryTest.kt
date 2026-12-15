@@ -798,4 +798,192 @@ class HistoryTest {
             assertEquals(stated(film(6)), state(fs))
         }
     }
+
+    // ------------------------------------------------------------- kept cuts (Cut back, 12-14)
+
+    private fun cutBack(fs: MemFs, keep: Int): Reorder.Outcome {
+        val h = holdsOf(fs)
+        val m = metaOf(fs)
+        return History.edit(fs, History.What(History.Kind.CUT_BACK, listOf(keep, h.size)), (0 until keep).toList(),
+            h, m, h.take(keep), m.take(keep), commitTo(fs), at = 5L)
+    }
+
+    private fun bringBack(fs: MemFs, cut: History.Cut): Reorder.Outcome {
+        val h = holdsOf(fs)
+        val m = metaOf(fs)
+        val at = minOf(cut.after, h.size)
+        val order = (0 until at).toList() + (1..cut.count).map { -it }
+        return History.edit(fs, History.What(History.Kind.CUT_SWAP, listOf(at, cut.count, h.size - at)), order,
+            h, m, h.take(at) + cut.holds, m.take(at) + cut.meta, commitTo(fs), take = cut.id)
+    }
+
+    /** The kept cuts, newest first, each as the pictures it holds. */
+    private fun cutsOf(fs: MemFs) = History.cuts(fs).map { c -> c.meta.map { it.label } }
+
+    private fun labels(vararg k: Int) = k.map { "P$it" }
+
+    @Test fun `cut back sets the later frames aside as a kept cut, and undo and redo move it`() {
+        val fs = MemFs(film(6))
+        assertEquals(Reorder.Outcome.Done, cutBack(fs, 3))
+        checkWhole("cut back", fs.files)
+        assertEquals(labels(1, 2, 3), pics(fs))
+        assertEquals(listOf(labels(4, 5, 6)), cutsOf(fs))
+        val cut = History.cuts(fs).single()
+        assertEquals(3, cut.after)
+        assertEquals(5L, cut.at)
+        assertEquals(labels(4, 5, 6).map { holdOf(it) }, cut.holds)
+        assertEquals(History.Kind.CUT_BACK, History.state(fs).undo?.kind)
+        moved(undo(fs))
+        checkWhole("cut back undone", fs.files)
+        assertEquals(labels(1, 2, 3, 4, 5, 6), pics(fs))
+        assertEquals(emptyList<List<String>>(), cutsOf(fs))
+        moved(redo(fs))
+        assertEquals(listOf(labels(4, 5, 6)), cutsOf(fs))
+        // Nothing after the last frame: a cut back there takes nothing aside, and keeps no cut.
+        val whole = MemFs(film(3))
+        cutBack(whole, 3)
+        assertEquals(emptyList<List<String>>(), cutsOf(whole))
+    }
+
+    @Test fun `bringing a cut back swaps it with the frames shot since, with their raws, backups and holds`() {
+        val fs = MemFs(film(6))
+        cutBack(fs, 3)
+        assertTrue(shoot(fs, "P7"))
+        assertTrue(shoot(fs, "P8"))
+        assertEquals(labels(1, 2, 3, 7, 8), pics(fs))
+        assertEquals(Reorder.Outcome.Done, bringBack(fs, History.cuts(fs).single()))
+        checkWhole("brought back", fs.files)
+        assertEquals(labels(1, 2, 3, 4, 5, 6), pics(fs))
+        assertEquals(labels(1, 2, 3, 4, 5, 6).map { holdOf(it) }, holdsOf(fs))
+        assertEquals(listOf(labels(7, 8)), cutsOf(fs))
+        assertEquals(3, History.cuts(fs).single().after)
+        // And back again, any number of times: two versions of the same moment.
+        bringBack(fs, History.cuts(fs).single())
+        assertEquals(labels(1, 2, 3, 7, 8), pics(fs))
+        assertEquals(listOf(labels(4, 5, 6)), cutsOf(fs))
+        // Undo walks every swap back, the cut each time back in its own place.
+        moved(undo(fs))
+        assertEquals(labels(1, 2, 3, 4, 5, 6), pics(fs))
+        assertEquals(listOf(labels(7, 8)), cutsOf(fs))
+        moved(undo(fs))
+        checkWhole("swap undone", fs.files)
+        assertEquals(labels(1, 2, 3, 7, 8), pics(fs))
+        assertEquals(listOf(labels(4, 5, 6)), cutsOf(fs))
+        repeat(3) { moved(undo(fs)) }
+        assertEquals(labels(1, 2, 3, 4, 5, 6), pics(fs))
+        assertEquals(emptyList<List<String>>(), cutsOf(fs))
+        assertEquals(History.Walk.Nothing, undo(fs))
+        repeat(5) { moved(redo(fs)) }
+        checkWhole("all redone", fs.files)
+        assertEquals(labels(1, 2, 3, 7, 8), pics(fs))
+        assertEquals(listOf(labels(4, 5, 6)), cutsOf(fs))
+    }
+
+    @Test fun `with nothing shot since, bringing a cut back only brings it back`() {
+        val fs = MemFs(film(5))
+        cutBack(fs, 2)
+        bringBack(fs, History.cuts(fs).single())
+        checkWhole("brought back", fs.files)
+        assertEquals(labels(1, 2, 3, 4, 5), pics(fs))
+        assertEquals(emptyList<List<String>>(), cutsOf(fs))
+    }
+
+    @Test fun `several cuts are kept side by side, newest first`() {
+        val fs = MemFs(film(6))
+        cutBack(fs, 4)
+        cutBack(fs, 2)
+        assertEquals(listOf(labels(3, 4), labels(5, 6)), cutsOf(fs))
+        // The older one comes back after its own frame, as far as the film now reaches.
+        bringBack(fs, History.cuts(fs).last())
+        assertEquals(labels(1, 2, 5, 6), pics(fs))
+        assertEquals(listOf(labels(3, 4)), cutsOf(fs))
+    }
+
+    @Test fun `a cut that is not all there is not offered, and is not brought back`() {
+        val fs = MemFs(film(5))
+        cutBack(fs, 2)
+        val cut = History.cuts(fs).single()
+        fs.files.remove("${History.outSide(cut.id)}/0002.jpg")
+        assertEquals(emptyList<History.Cut>(), History.cuts(fs))
+        val before = fs.files.toMap()
+        assertTrue(bringBack(fs, cut) is Reorder.Outcome.Failed)
+        assertEquals(before, fs.files.toMap())
+    }
+
+    @Test fun `a kept cut outlives its step falling off the end, and still comes back and goes again`() {
+        val fs = MemFs(film(5))
+        cutBack(fs, 2)
+        val id = History.cuts(fs).single().id
+        repeat(History.DEPTH + 2) { hold(fs, 0, 2 + it % 3) }
+        assertTrue(id !in History.readHead(fs)!!.steps)
+        assertEquals(listOf(labels(3, 4, 5)), cutsOf(fs))
+        shoot(fs, "P9")
+        bringBack(fs, History.cuts(fs).single())
+        checkWhole("brought back", fs.files)
+        assertEquals(labels(1, 2, 3, 4, 5), pics(fs))
+        assertEquals(listOf(labels(9)), cutsOf(fs))
+        // Its own step is out of the history, but bringing it back is not: undo puts it
+        // back in its place, which was kept for that.
+        moved(undo(fs))
+        checkWhole("swap undone", fs.files)
+        assertEquals(labels(1, 2, 9), pics(fs))
+        assertEquals(listOf(labels(3, 4, 5)), cutsOf(fs))
+    }
+
+    @Test fun `a kept cut does not count against the history's disk budget`() {
+        val fs = MemFs(film(6)).apply { bytesPerFile = History.BUDGET_BYTES / 8 }
+        cutBack(fs, 1)
+        val id = History.cuts(fs).single().id
+        // A delete parks about a quarter of the budget: the cut's five frames would
+        // have pushed the steps under it out, had they been counted.
+        delete(fs, 0)
+        assertEquals(listOf(id, History.readHead(fs)!!.steps.last()), History.readHead(fs)!!.steps)
+    }
+
+    @Test fun `forgetting a cut ends the history at it, and clears a redo that would bring it back`() {
+        val fs = MemFs(film(5))
+        cutBack(fs, 2)
+        shoot(fs, "P7")
+        val cut = History.cuts(fs).single()
+        assertTrue(History.forgetUpTo(fs, cut.id))
+        assertEquals(1, History.readHead(fs)!!.steps.size)
+        moved(undo(fs))
+        assertEquals(History.Walk.Nothing, undo(fs))
+
+        val fs2 = MemFs(film(5))
+        cutBack(fs2, 2)
+        shoot(fs2, "P7")
+        bringBack(fs2, History.cuts(fs2).single())
+        moved(undo(fs2))
+        val again = History.cuts(fs2).single()
+        assertEquals(labels(3, 4, 5), again.meta.map { it.label })
+        assertTrue(History.forgetUpTo(fs2, again.id))
+        assertEquals(History.Walk.Nothing, redo(fs2))
+        assertEquals(History.Kind.SHOT, History.state(fs2).undo?.kind)
+    }
+
+    @Test fun `a cut back survives a kill at every step, and so does its history`() =
+        killNewEdit("cut back") { cutBack(it, 2) }
+
+    private fun cutThenShot(): MemFs = withHistory().also { cutBack(it, 3); shoot(it, "P9") }
+
+    private fun cutLine(): List<List<String>> {
+        val fs = withHistory()
+        val out = timeline().toMutableList()
+        cutBack(fs, 3); out += state(fs)
+        shoot(fs, "P9"); out += state(fs)
+        return out
+    }
+
+    @Test fun `bringing a cut back survives a kill at every step, and so does its history`() {
+        val line = cutLine()
+        val op = { fs: MemFs -> bringBack(fs, History.cuts(fs).single()); Unit }
+        killEverywhere("bring back", ::cutThenShot, op, line to 4, (line + listOf(afterOp(::cutThenShot, op))) to 5)
+    }
+
+    @Test fun `undoing a cut brought back survives a kill at every step`() {
+        val op = { fs: MemFs -> bringBack(fs, History.cuts(fs).single()); Unit }
+        val line = cutLine() + listOf(afterOp(::cutThenShot, op))
+        killEverywhere("undo of bring back", { cutThenShot().also(op) }, { undo(it) }, line to 5, line to 4)
+    }
 }

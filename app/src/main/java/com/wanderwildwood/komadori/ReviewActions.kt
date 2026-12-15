@@ -23,6 +23,8 @@ enum class ReviewAction(val place: Place) {
     RESHOOT(Place.FRAME),
     INSERT(Place.FRAME),
     MOVE(Place.FRAME),
+    // Cut back to here (12-14): the frames after this one set aside as a kept cut.
+    CUT_BACK(Place.FRAME),
     DELETE(Place.FRAME),
 
     // The film's group. Timing opens in place of the buttons; Frames and Export are
@@ -49,6 +51,8 @@ enum class ReviewAction(val place: Place) {
     FLICKER(Place.MORE),
     DOPE_SHEET(Place.MORE),
     RANGE(Place.MORE),
+    // Where a cut back is brought back from or dropped (12-14); after the brief's nine.
+    KEPT_CUTS(Place.MORE),
     MATCH_EXPOSURE(Place.MORE),
     RESTORE_EXPOSURE(Place.MORE),
     CHECK_DRIFT(Place.MORE),

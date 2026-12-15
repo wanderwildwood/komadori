@@ -60,6 +60,20 @@ object History {
         // Added at the end; a build that predates them refuses the step rather than
         // misread it, as it does any kind it does not know.
         CUT_SET, DELETE_SET, MOVE_SET, HOLD_SET,
+        /**
+         * Cut back (12-14): the frames after frame N set aside as a kept cut. args: N,
+         * the film's length before. Its park is the cut ([cuts]).
+         */
+        CUT_BACK,
+        /**
+         * A kept cut brought back: the frames after frame N go aside as a new kept cut,
+         * and the cut's frames come in after N, out of its own step's park ([Step.take]).
+         * args: N, how many came back, how many went aside.
+         */
+        CUT_SWAP;
+
+        /** Whether what a done step of this kind took out is a kept cut, not only Undo's. */
+        val keepsCut get() = this == CUT_BACK || this == CUT_SWAP
     }
 
     /**
@@ -80,6 +94,14 @@ object History {
         val beforeMeta: List<FrameMeta>,
         val afterHolds: List<Int>,
         val afterMeta: List<FrameMeta>,
+        /**
+         * The step whose park this one's brought-in frames come out of while it is done,
+         * and go back to when it is undone, instead of its own b/: a kept cut brought
+         * back ([Kind.CUT_SWAP]). Null for every other edit.
+         */
+        val take: Int? = null,
+        /** When the edit was made (ms since 1970), for the kept cuts' list; 0 when not said. */
+        val at: Long = 0L,
     ) {
         val after get() = order.size
     }
@@ -198,6 +220,8 @@ object History {
         append("order=").append(encodeOrder(s.order)).append('\n')
         append("bh=").append(encodeHolds(s.beforeHolds)).append('\n')
         append("ah=").append(encodeHolds(s.afterHolds)).append('\n')
+        s.take?.let { append("take=").append(it).append('\n') }
+        if (s.at > 0L) append("at=").append(s.at).append('\n')
         for (l in FrameData.encodeLines(s.beforeMeta)) append("b ").append(l).append('\n')
         for (l in FrameData.encodeLines(s.afterMeta)) append("a ").append(l).append('\n')
         append("end\n")
@@ -218,6 +242,8 @@ object History {
         var order: List<Int>? = null
         var bh: List<Int>? = null
         var ah: List<Int>? = null
+        var take: Int? = null
+        var at = 0L
         val bm = mutableListOf<String>()
         val am = mutableListOf<String>()
         for (l in lines.drop(1)) {
@@ -232,6 +258,8 @@ object History {
                 t.startsWith("order=") -> order = decodeOrder(t.removePrefix("order=")) ?: return null
                 t.startsWith("bh=") -> bh = decodeHolds(t.removePrefix("bh=")) ?: return null
                 t.startsWith("ah=") -> ah = decodeHolds(t.removePrefix("ah=")) ?: return null
+                t.startsWith("take=") -> take = t.removePrefix("take=").toIntOrNull()?.takeIf { it > 0 } ?: return null
+                t.startsWith("at=") -> at = t.removePrefix("at=").toLongOrNull()?.coerceAtLeast(0L) ?: return null
                 t.startsWith("b ") -> bm += t.removePrefix("b ")
                 t.startsWith("a ") -> am += t.removePrefix("a ")
             }
@@ -242,7 +270,7 @@ object History {
         if (kept.any { it >= before } || kept.toSet().size != kept.size) return null
         if (canonical(order) != order) return null
         return Step(what, before, order, bh, FrameData.decodeLines(bm, before),
-            ah, FrameData.decodeLines(am, order.size))
+            ah, FrameData.decodeLines(am, order.size), take, at)
     }
 
     fun readHead(fs: Reorder.Fs): Head? = fs.read(HEAD)?.let { decodeHead(it) }
@@ -272,7 +300,9 @@ object History {
 
     /** What step [id] keeps parked. */
     private fun parkedBytes(fs: Reorder.Fs, id: Int): Long =
-        bytesUnder(fs, outSide(id)) + bytesUnder(fs, inSide(id))
+        // A kept cut is kept whether Undo can reach it or not: letting its step go frees nothing.
+        (if (readStep(fs, id)?.what?.kind?.keepsCut == true) 0L else bytesUnder(fs, outSide(id))) +
+            bytesUnder(fs, inSide(id))
 
     /**
      * The done steps to keep under a new one: at most [DEPTH] - 1 of them, and when the
@@ -338,6 +368,9 @@ object History {
         afterHolds: List<Int>,
         afterMeta: List<FrameMeta>,
         commit: (List<Int>, List<FrameMeta>) -> Boolean,
+        /** A kept cut's step: the brought-in frames come out of its park, not from new_ names. */
+        take: Int? = null,
+        at: Long = 0L,
     ): Reorder.Outcome {
         // Touches nothing: what is staged for this edit stays for the caller.
         if (fs.exists(Reorder.PLAN))
@@ -347,10 +380,13 @@ object History {
         // A history that does not describe this film is not built on: the steps in it
         // would act on frames they never saw. It is let go with this edit.
         val head = readHead(fs)?.takeIf { it.n == n }
+        // A cut brought back must be one, whole, before anything is written.
+        if (take != null && cuts(fs).firstOrNull { it.id == take }?.count != order.count { it < 0 })
+            return Reorder.Outcome.Failed("the kept cut is not all there", Reorder.Recovery.NothingToDo)
         val id = nextId(fs, head)
         val ah = fitHolds(afterHolds, order.size)
         val am = fitMeta(afterMeta, order.size)
-        val step = Step(what, n, canonical(order), fitHolds(beforeHolds, n), fitMeta(beforeMeta, n), ah, am)
+        val step = Step(what, n, canonical(order), fitHolds(beforeHolds, n), fitMeta(beforeMeta, n), ah, am, take, at)
         if (!fs.writeAtomic(stepFile(id), encodeStep(step))) {
             collect(fs)
             return Reorder.Outcome.Failed("could not write the film's history", Reorder.Recovery.NothingToDo)
@@ -364,10 +400,13 @@ object History {
         val kept = trim(fs, head?.let { it.steps.take(it.pos) } ?: emptyList(), extra)
         val next = Head(kept + id, kept.size + 1, order.size)
         val out = Reorder.apply(fs, order, ah, am,
-            hist = Reorder.Hist(outSide(id), null, n, encodeHead(next)), commit = commit)
+            hist = Reorder.Hist(outSide(id), take?.let { outSide(it) }, n, encodeHead(next)), commit = commit)
         if (out == Reorder.Outcome.Done || out is Reorder.Outcome.Failed) collect(fs)
         return out
     }
+
+    /** Where step [id]'s brought-in frames wait while it is undone: its own b/, or a kept cut's park. */
+    private fun bringSide(step: Step, id: Int) = step.take?.let { outSide(it) } ?: inSide(id)
 
     /** What [undo] or [redo] came to. */
     sealed class Walk {
@@ -390,9 +429,11 @@ object History {
         if (busy(fs) || n != head.n || n != step.after) return Walk.Stale
         val back = inverse(step.order, step.before)
         if (!parkHolds(fs, outSide(id), back.count { it < 0 })) return Walk.Stale
+        // A cut brought back goes back to its own park, which must be empty to take it.
+        if (step.take != null && fs.exists(Reorder.parked(outSide(step.take), 1, "jpg"))) return Walk.Stale
         val next = Head(head.steps, head.pos - 1, step.before)
         val out = Reorder.apply(fs, back, step.beforeHolds, step.beforeMeta,
-            hist = Reorder.Hist(inSide(id), outSide(id), n, encodeHead(next)), commit = commit)
+            hist = Reorder.Hist(bringSide(step, id), outSide(id), n, encodeHead(next)), commit = commit)
         return Walk.Moved(step.what, out)
     }
 
@@ -405,10 +446,10 @@ object History {
         val step = readStep(fs, id) ?: return Walk.Stale
         val n = Reorder.frames(fs).size
         if (busy(fs) || n != head.n || n != step.before) return Walk.Stale
-        if (!parkHolds(fs, inSide(id), step.order.count { it < 0 })) return Walk.Stale
+        if (!parkHolds(fs, bringSide(step, id), step.order.count { it < 0 })) return Walk.Stale
         val next = Head(head.steps, head.pos + 1, step.after)
         val out = Reorder.apply(fs, step.order, step.afterHolds, step.afterMeta,
-            hist = Reorder.Hist(outSide(id), inSide(id), n, encodeHead(next)), commit = commit)
+            hist = Reorder.Hist(outSide(id), bringSide(step, id), n, encodeHead(next)), commit = commit)
         return Walk.Moved(step.what, out)
     }
 
@@ -581,11 +622,67 @@ object History {
         // and clearing on it would clear everything. Touch nothing.
         val text = fs.read(HEAD)
         if (text != null && decodeHead(text) == null) return
-        val keep = text?.let { decodeHead(it) }?.steps?.toSet() ?: emptySet()
+        val named = text?.let { decodeHead(it) }?.steps ?: emptyList()
+        // A cut's step is kept while it holds the cut, and while a step the history can
+        // reach would put a cut back into it (an undo of bringing it back): its own
+        // record is what makes the frames that land there a cut again.
+        val keep = named.toSet() + cutIds(fs) + named.mapNotNull { readStep(fs, it)?.take }
         for (name in fs.list(DIR)) {
             val id = stepId(name) ?: continue
             if (id !in keep) deleteTree(fs, "$DIR/$name")
         }
+    }
+
+    // ------------------------------------------------------------- kept cuts
+
+    /**
+     * A kept cut: frames set aside by Cut back, or by bringing an earlier cut back, and
+     * kept beside the film until it is brought back or dropped. It is the park of the
+     * step that set it aside, so Undo and Redo move it with everything else: undo the
+     * cut back and its frames are back in the film and the cut is gone from the list;
+     * redo it and the cut is back. It outlives the step's place in the history -- a cut
+     * whose step has fallen off the end is still kept ([collect] spares it) -- and only
+     * a drop lets it go.
+     *
+     * @param after the frame it was cut after (1-based count of frames kept before it)
+     * @param holds the cut frames' holds, and [meta] their data, in film order
+     */
+    data class Cut(val id: Int, val after: Int, val holds: List<Int>, val meta: List<FrameMeta>, val at: Long) {
+        val count get() = holds.size
+    }
+
+    /** The ids of the steps whose park is a kept cut with its frames in it. */
+    fun cutIds(fs: Reorder.Fs): Set<Int> = fs.list(DIR).mapNotNull { stepId(it) }.filter { id ->
+        fs.exists(Reorder.parked(outSide(id), 1, "jpg")) && readStep(fs, id)?.what?.kind?.keepsCut == true
+    }.toSet()
+
+    /** The kept cuts, newest first. A cut missing a frame is not offered: it could not come back whole. */
+    fun cuts(fs: Reorder.Fs): List<Cut> = cutIds(fs).sortedDescending().mapNotNull { id ->
+        val s = readStep(fs, id) ?: return@mapNotNull null
+        val named = s.order.toHashSet()
+        val out = (0 until s.before).filter { it !in named }
+        if (out.isEmpty() || !parkHolds(fs, outSide(id), out.size)) return@mapNotNull null
+        Cut(id, s.what.args.firstOrNull() ?: (s.order.size), out.map { s.beforeHolds[it] },
+            out.map { s.beforeMeta[it] }, s.at)
+    }
+
+    /**
+     * Before a kept cut is dropped: the history no longer reaches back to it or past
+     * it, since Undo past the cut would need the frames the drop takes away. Nothing
+     * else changes. True when the history no longer reaches it (it may never have).
+     */
+    fun forgetUpTo(fs: Reorder.Fs, id: Int): Boolean {
+        if (busy(fs)) return false
+        val text = fs.read(HEAD) ?: return true
+        val head = decodeHead(text) ?: return false
+        // A step on the redo side that would bring this cut back could not, once it is gone.
+        var h = if (head.steps.drop(head.pos).any { readStep(fs, it)?.take == id })
+            Head(head.steps.take(head.pos), head.pos, head.n) else head
+        val i = h.steps.indexOf(id)
+        // A cut is only listed while its step is done; an undone one has nothing parked.
+        if (i >= h.pos) return false
+        if (i >= 0) h = Head(h.steps.drop(i + 1), h.pos - i - 1, h.n)
+        return h == head || fs.writeAtomic(HEAD, encodeHead(h))
     }
 
     /** What Undo and Redo would do now, for the buttons and the camera's Undo shot. */

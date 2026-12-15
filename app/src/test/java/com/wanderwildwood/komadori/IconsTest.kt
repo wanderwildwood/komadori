@@ -75,7 +75,7 @@ class IconsTest {
 
     @Test fun `the set asked for is all there`() {
         val asked = listOf("controls", "hide", "play", "stop", "compare", "undo_shot", "tools", "review",
-            "undo", "redo", "delete", "move", "reshoot", "insert", "more", "export", "timing", "lock",
+            "undo", "redo", "delete", "move", "cut_back", "reshoot", "insert", "more", "export", "timing", "lock",
             "onion", "film", "settings", "frames", "select", "copy", "cut", "paste", "hold",
             "prev", "next", "close", "check", "back", "plus", "minus")
         assertEquals(asked.map { "ic_$it" }.sorted(), Icons.values().map { it.file }.sorted())

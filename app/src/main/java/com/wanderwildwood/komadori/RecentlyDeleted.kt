@@ -150,6 +150,8 @@ object RecentlyDeleted {
      * part done. Returns the entries still waiting, newest first.
      */
     fun sweep(bin: File, now: Long): List<Entry> {
+        // A kept cut dropped part way joins the list first, as the film it was becoming.
+        CutDrop.finishAll(bin, now)
         for (d in bin.listFiles() ?: emptyArray()) {
             if (d.name.startsWith(ERASING) && isFilmName(d.name.removePrefix(ERASING)) &&
                 Files.isDirectory(d.toPath(), LinkOption.NOFOLLOW_LINKS)) deleteTree(d)

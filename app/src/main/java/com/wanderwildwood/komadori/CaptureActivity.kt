@@ -1226,7 +1226,7 @@ class CaptureActivity : Activity() {
     private fun runFileMutationTest() {
         val tag = "komadori.filetest"
         /** Measured, then pinned. Update deliberately when checks are added. */
-        val EXPECTED_CHECKS = 636
+        val EXPECTED_CHECKS = 642
         fun md5(f: File): String = runCatching {
             val d = java.security.MessageDigest.getInstance("MD5")
             f.inputStream().use { ins ->
@@ -1794,6 +1794,35 @@ class CaptureActivity : Activity() {
                 legacy.isDirectory && RecentlyDeleted.readMark(legacy)?.first == now + 29 * day)
             // The harness cleans up after itself.
             RecentlyDeleted.deleteTree(stranger); RecentlyDeleted.deleteTree(legacy)
+        })
+        // ---- A kept cut dropped (Cut back, 12-14): into Recently deleted as a film of
+        // its own, on this phone's own folders. Six checks, all made unconditionally.
+        steps.add("a kept cut dropped becomes a deleted film of its own" to {
+            val film = File(projectsRoot(), "20000101-0000 harness cut").apply { mkdirs() }
+            for (k in 1..3) File(film, "frame_%04d.jpg".format(k)).writeText("harness cut frame $k")
+            File(film, "timing.txt").writeText("fps=12\nnote=harness\n1\n2\n3")
+            val hashes = framesIn(film).map { md5(it) }
+            val fs = sequenceFs(film)
+            val out = History.edit(fs, History.What(History.Kind.CUT_BACK, listOf(1, 3)), listOf(0),
+                listOf(1, 2, 3), List(3) { FrameMeta.NONE }, listOf(1), listOf(FrameMeta.NONE),
+                { h, _ -> Atomic.write(File(film, "timing.txt"), "fps=12\nnote=harness\n" + h.joinToString("\n")) })
+            val cut = History.cuts(fs).firstOrNull()
+            check("drop: the cut back is kept, two frames", out == Reorder.Outcome.Done && cut?.count == 2, "$out $cut")
+            val bin = deletedRoot()
+            val name = CutDrop.name("20000101-0001", film.name)
+            val staged = if (cut != null && History.forgetUpTo(fs, cut.id)) CutDrop.start(film, cut.id, bin, name) else null
+            check("drop: the film is left whole, with no cut", staged != null && History.cuts(fs).isEmpty() &&
+                framesIn(film).map { md5(it) } == hashes.take(1), "${staged?.name}")
+            val done = staged?.let { CutDrop.finish(it, bin, System.currentTimeMillis()) }
+            val e = RecentlyDeleted.sweep(bin, System.currentTimeMillis()).firstOrNull { it.name == name }
+            check("drop: it is in Recently deleted, under its own name", e != null && done != null, "${done?.name}")
+            check("drop: every frame in it, by hash", e != null && framesIn(e.dir).map { md5(it) } == hashes.drop(1))
+            val timing = e?.let { File(it.dir, "timing.txt").readText() } ?: ""
+            check("drop: their holds and the film's settings with them", timing.contains("note=harness") &&
+                timing.lines().mapNotNull { it.trim().toIntOrNull() } == listOf(2, 3), timing)
+            check("drop: nothing staged is left in the bin", bin.listFiles()!!.none { it.name.startsWith(CutDrop.STAGING) })
+            e?.let { RecentlyDeleted.erase(it, bin) }
+            RecentlyDeleted.deleteTree(film)
         })
         steps.add("a truncated thumbnail must be repaired, not served for ever" to {
             val fs = frames()
@@ -2932,7 +2961,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 413
+        val EXPECTED_CHECKS = 422
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -3501,7 +3530,7 @@ class CaptureActivity : Activity() {
         })
         steps.add("check the action row, More and Move hold every action" to {
             val row = ReviewActions.buttons.map { reviewUi.button(it) }
-            check("row: every row action has a button", row.size == 8 && row.all { it != null },
+            check("row: every row action has a button", row.size == 9 && row.all { it != null },
                 "${row.count { it != null }} of ${row.size}")
             val shown = reviewUi.labels()
             val wanted = listOf("Prev", "Play", "Next") + ReviewActions.buttons.map { reviewAct(it).first }
@@ -3533,7 +3562,7 @@ class CaptureActivity : Activity() {
                 }
             }
             check("icons: every Review button wears its icon, whole inside the button",
-                bare.isEmpty() && reviewUi.lines().flatten().size == 11,
+                bare.isEmpty() && reviewUi.lines().flatten().size == 12,
                 bare.joinToString(",") { "${it.text.toString().substringBefore('\n')}:${ReviewButtons.iconAt(it)}" })
             // Where the bar is: under the picture upright, beside it on a screen on
             // its side, where a bar along the bottom hid most of the frame.
@@ -3688,6 +3717,43 @@ class CaptureActivity : Activity() {
             check("history: closing Review takes Undo and Redo away", reviewUi.header.visibility == View.GONE)
         })
 
+        // ---- Cut back (12-14): set aside, listed, brought back, undone and redone, as the
+        // confirm's button does it. Nine checks, all made unconditionally; the film ends as it began.
+        steps.add("open Review on the first frame, for Cut back" to {
+            openReview()
+            reviewIndex = 0
+            showReviewFrame()
+        })
+        steps.add("Cut back sets the later frames aside, and Kept cuts brings them back" to {
+            val before = frames().map { it.length() }
+            val had = keptCuts().size
+            check("cut back: a button in the frame's group", reviewUi.button(ReviewAction.CUT_BACK)?.isShown == true)
+            cutBack(1)
+            check("cut back: only the first frame is left in the film", frames().map { it.length() } == before.take(1),
+                "${frames().size} of ${before.size}")
+            check("cut back: Review closes onto the camera", reviewBar.visibility != View.VISIBLE)
+            val cut = keptCuts().firstOrNull()
+            check("cut back: the rest is a kept cut, after frame 1",
+                keptCuts().size == had + 1 && cut?.count == before.size - 1 && cut.after == 1, "$cut")
+            openReview()
+            openFrameMenu()
+            val listed = resources.getQuantityString(R.plurals.kept_cuts, had + 1, had + 1)
+            check("cut back: More lists Kept cuts, counted", texts(reviewPanel).any { it == listed }, "${texts(reviewPanel)}")
+            closeInBar()
+            cut?.let { bringBack(it) }
+            check("cut back: Bring back puts every frame back in its place", frames().map { it.length() } == before,
+                "${frames().size} of ${before.size}")
+            check("cut back: with nothing shot since, no cut is set aside in its place", keptCuts().size == had,
+                "${keptCuts()}")
+            reviewUi.undo.performClick()
+            check("cut back: Undo sets them aside again",
+                frames().map { it.length() } == before.take(1) && keptCuts().size == had + 1, "${frames().size}")
+            reviewUi.redo.performClick()
+            check("cut back: Redo brings them back",
+                frames().map { it.length() } == before && keptCuts().size == had, "${frames().size}")
+            closeReview()
+        })
+
         // ---- Review's groups, Timing to touch, and the Frames view ----
         //
         // One block of thirty-seven checks, each made unconditionally. Layout is read a
@@ -3711,8 +3777,8 @@ class CaptureActivity : Activity() {
             val frameSet = ReviewActions.frame.mapNotNull { reviewUi.button(it) }
             val filmSet = ReviewActions.film.mapNotNull { reviewUi.button(it) }
             val under = lines.drop(1)
-            check("groups: the frame's four and the film's four follow in order, no line mixing the two",
-                under.flatten() == frameSet + filmSet && frameSet.size == 4 && filmSet.size == 4 &&
+            check("groups: the frame's five and the film's four follow in order, no line mixing the two",
+                under.flatten() == frameSet + filmSet && frameSet.size == 5 && filmSet.size == 4 &&
                     under.all { line -> line.all { it in frameSet } || line.all { it in filmSet } },
                 "${under.map { line -> line.map { it.text.toString().substringBefore('\n') } }}")
             check("groups: each has its label, the frame's saying which frame",
@@ -10866,6 +10932,8 @@ class CaptureActivity : Activity() {
         fromClipboard: Boolean = true,
         // What the edit is, for the film's history and the line that says what Undo did.
         what: History.What,
+        // A kept cut brought back: its step, whose park the brought-in frames come out of.
+        take: Int? = null,
     ): Boolean {
         val clipCount = if (fromClipboard) order.count { it < 0 } else 0
         // An earlier edit whose timing or history could not be written is finished
@@ -10910,7 +10978,7 @@ class CaptureActivity : Activity() {
         val outcome = if (copyFailed != null)
             Reorder.Outcome.Failed(copyFailed.toString(), Reorder.recover(sequenceFs(dir)))
         else History.edit(sequenceFs(dir), what, order, holds.toList(), frameMeta.toList(),
-            newHolds, newMeta, commitTiming)
+            newHolds, newMeta, commitTiming, take = take, at = System.currentTimeMillis())
 
         if (outcome is Reorder.Outcome.Failed) {
             android.util.Log.e("komadori", "range edit failed: ${outcome.reason}")
@@ -11097,6 +11165,125 @@ class CaptureActivity : Activity() {
             .setNegativeButton("Cancel", null))
     }
 
+    // ------------------------------------------------- cut back (12-14)
+
+    /**
+     * Cut back to the frame on screen: the frames after it are set aside as a kept cut
+     * (a step's park, see History.Cut), and shooting carries on from it, its picture
+     * under the onion. Not a delete: More › Kept cuts brings them back, swapped with
+     * whatever was shot since, or drops them to Recently deleted.
+     */
+    private fun confirmCutBack() {
+        haltPlayback()
+        val n = frames().size
+        if (n == 0) return
+        val at = reviewIndex.coerceIn(0, n - 1) + 1
+        if (at >= n) { say(getString(R.string.cut_back_nothing)); return }
+        val k = n - at
+        show(AlertDialog.Builder(this)
+            .setTitle(getString(R.string.cut_back_title, at))
+            .setMessage(resources.getQuantityString(R.plurals.cut_back_message, k, k))
+            .setPositiveButton(R.string.review_cut_back) { _, _ -> cutBack(at) }
+            .setNegativeButton(R.string.cancel, null))
+    }
+
+    private fun cutBack(at: Int) {
+        if (blockedByWork("cut back")) return
+        val dir = projectDir ?: return
+        val n = frames().size
+        if (at !in 1 until n) return
+        FrameData.fit(frameMeta, holds.size)
+        if (!applyOrder(dir, (0 until at).toList(), holds.take(at), frameMeta.take(at), fromClipboard = false,
+                what = History.What(History.Kind.CUT_BACK, listOf(at, n)))) return
+        reviewIndex = at - 1
+        closeReview()
+        val k = n - at
+        say(resources.getQuantityString(R.plurals.cut_back_done, k, k, at))
+    }
+
+    /** The film's kept cuts, newest first; none when it cannot be read. */
+    private fun keptCuts(): List<History.Cut> =
+        projectDir?.let { d -> runCatching { History.cuts(sequenceFs(d)) }.getOrNull() } ?: emptyList()
+
+    private fun cutRow(c: History.Cut) = resources.getQuantityString(R.plurals.kept_cut_row, c.count, c.count, c.after)
+
+    /** More › Kept cuts: each cut, then what to do with it. */
+    private fun openKeptCuts() {
+        val cuts = keptCuts()
+        if (cuts.isEmpty()) { say(getString(R.string.kept_cuts_empty)); return }
+        val today = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+        val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT)
+        val day = java.text.DateFormat.getDateInstance(java.text.DateFormat.SHORT)
+        showMenuInBar(getString(R.string.kept_cuts_title), cuts.map { c ->
+            val made = if (c.at <= 0L) "" else Date(c.at).let { d ->
+                " · " + (if (SimpleDateFormat("yyyyMMdd", Locale.US).format(d) == today) time else day).format(d)
+            }
+            MenuItem(cutRow(c) + made) { openKeptCut(c) }
+        })
+    }
+
+    private fun openKeptCut(c: History.Cut) {
+        val at = minOf(c.after, frames().size)
+        showMenuInBar(cutRow(c), listOf(
+            MenuItem(getString(R.string.kept_cut_bring, at)) { confirmBringBack(c) },
+            MenuItem(getString(R.string.kept_cut_drop)) { confirmDropCut(c) }))
+    }
+
+    private fun confirmBringBack(c: History.Cut) {
+        val n = frames().size
+        val at = minOf(c.after, n)
+        val aside = n - at
+        show(AlertDialog.Builder(this)
+            .setTitle(resources.getQuantityString(R.plurals.bring_back_title, c.count, c.count, at))
+            .setMessage(if (aside == 0) getString(R.string.bring_back_nothing_aside, at)
+                else resources.getQuantityString(R.plurals.bring_back_aside, aside, aside, at))
+            .setPositiveButton(R.string.bring_back) { _, _ -> bringBack(c) }
+            .setNegativeButton(R.string.cancel, null))
+    }
+
+    /**
+     * The cut back after the frame it was cut after (or the film's end, if the film is
+     * shorter now), and what comes after that frame now set aside in its place: one
+     * edit, so Undo swaps them back.
+     */
+    private fun bringBack(c: History.Cut) {
+        if (blockedByWork("bring the cut back")) return
+        val dir = projectDir ?: return
+        val n = frames().size
+        val at = minOf(c.after, n)
+        FrameData.fit(frameMeta, holds.size)
+        val order = (0 until at).toList() + (1..c.count).map { -it }
+        if (!applyOrder(dir, order, holds.take(at) + c.holds, frameMeta.take(at) + c.meta, fromClipboard = false,
+                what = History.What(History.Kind.CUT_SWAP, listOf(at, c.count, n - at)), take = c.id)) return
+        reviewIndex = at.coerceAtMost(frameCount - 1)
+        showReviewFrame()
+        say(resources.getQuantityString(R.plurals.bring_back_done, c.count, c.count))
+    }
+
+    private fun confirmDropCut(c: History.Cut) {
+        show(AlertDialog.Builder(this)
+            .setTitle(R.string.drop_cut_title)
+            .setMessage(resources.getQuantityString(R.plurals.drop_cut_message, c.count, c.count, RecentlyDeleted.DAYS))
+            .setPositiveButton(R.string.drop_cut) { _, _ -> dropCut(c) }
+            .setNegativeButton(R.string.cancel, null))
+    }
+
+    /** The cut to Recently deleted as a film of its own; see CutDrop for the order of it. */
+    private fun dropCut(c: History.Cut) {
+        if (blockedByWork("drop the cut")) return
+        val dir = projectDir ?: return
+        val fs = sequenceFs(dir)
+        History.settlePending(fs, commitTiming)
+        val bin = deletedRoot()
+        val staged = if (History.forgetUpTo(fs, c.id))
+            CutDrop.start(dir, c.id, bin, CutDrop.name(SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date()), dir.name))
+            else null
+        refreshHistory()
+        if (staged == null) { say(getString(R.string.drop_cut_failed), warn = true); return }
+        CutDrop.finish(staged, bin, System.currentTimeMillis())
+        say(resources.getQuantityString(R.plurals.drop_cut_done, c.count, c.count))
+    }
+
     /**
      * What each review action is called on screen, and what it does.
      *
@@ -11109,6 +11296,10 @@ class CaptureActivity : Activity() {
     private fun reviewAct(a: ReviewAction): Pair<String, () -> Unit> = when (a) {
         ReviewAction.DELETE -> named(R.string.review_delete) { deleteWithUndo() }
         ReviewAction.MOVE -> named(R.string.review_move) { openMoveMenu() }
+        ReviewAction.CUT_BACK -> named(R.string.review_cut_back) { confirmCutBack() }
+        ReviewAction.KEPT_CUTS -> keptCuts().size.let { k ->
+            if (k == 0) getString(R.string.kept_cuts_none) else resources.getQuantityString(R.plurals.kept_cuts, k, k)
+        } to { openKeptCuts() }
         ReviewAction.RESHOOT -> named(R.string.review_reshoot) { haltPlayback(); armAim(Aim.REPLACE) }
         ReviewAction.INSERT -> named(R.string.review_insert) { haltPlayback(); armAim(Aim.INSERT_AFTER) }
         ReviewAction.MORE -> named(R.string.review_more) { openFrameMenu() }
@@ -11617,6 +11808,8 @@ class CaptureActivity : Activity() {
                 if (n(2) == 0) resources.getQuantityString(R.plurals.history_move_set_start, n(1), n(1))
                 else resources.getQuantityString(R.plurals.history_move_set, n(1), n(1), n(2))
             History.Kind.HOLD_SET -> resources.getQuantityString(R.plurals.history_hold_set, n(1), n(1), n(2))
+            History.Kind.CUT_BACK -> getString(R.string.history_cut_back, n(0))
+            History.Kind.CUT_SWAP -> getString(R.string.history_cut_swap, n(0))
         }
     }
 

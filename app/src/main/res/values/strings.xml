@@ -411,6 +411,55 @@
     <string name="review_next">Next</string>
     <string name="review_delete">Delete</string>
     <string name="review_move">Move</string>
+    <string name="review_cut_back">Cut back</string>
+    <string name="cut_back_title">Cut back to frame %1$d?</string>
+    <plurals name="cut_back_message">
+        <item quantity="one">The frame after it is set aside as a kept cut, not deleted. More › Kept cuts brings it back.</item>
+        <item quantity="other">The %1$d frames after it are set aside as a kept cut, not deleted. More › Kept cuts brings them back.</item>
+    </plurals>
+    <string name="cut_back_nothing">Nothing comes after this frame to cut back</string>
+    <plurals name="cut_back_done">
+        <item quantity="one">1 frame set aside. Carry on from frame %2$d.</item>
+        <item quantity="other">%1$d frames set aside. Carry on from frame %2$d.</item>
+    </plurals>
+    <plurals name="kept_cuts">
+        <item quantity="one">Kept cuts (%1$d)</item>
+        <item quantity="other">Kept cuts (%1$d)</item>
+    </plurals>
+    <string name="kept_cuts_none">Kept cuts</string>
+    <string name="kept_cuts_empty">No kept cuts. Cut back sets frames aside here.</string>
+    <string name="kept_cuts_title">Kept cuts</string>
+    <plurals name="kept_cut_row">
+        <item quantity="one">1 frame, cut after %2$d</item>
+        <item quantity="other">%1$d frames, cut after %2$d</item>
+    </plurals>
+    <string name="kept_cut_bring">Bring back after frame %1$d</string>
+    <string name="kept_cut_drop">Drop</string>
+    <string name="bring_back">Bring back</string>
+    <plurals name="bring_back_title">
+        <item quantity="one">Bring back 1 frame after frame %2$d?</item>
+        <item quantity="other">Bring back %1$d frames after frame %2$d?</item>
+    </plurals>
+    <plurals name="bring_back_aside">
+        <item quantity="one">The frame after frame %2$d now is set aside as a kept cut in their place.</item>
+        <item quantity="other">The %1$d frames after frame %2$d now are set aside as a kept cut in their place.</item>
+    </plurals>
+    <string name="bring_back_nothing_aside">Nothing comes after frame %1$d now, so nothing is set aside.</string>
+    <plurals name="bring_back_done">
+        <item quantity="one">1 frame brought back</item>
+        <item quantity="other">%1$d frames brought back</item>
+    </plurals>
+    <string name="drop_cut_title">Drop this cut?</string>
+    <plurals name="drop_cut_message">
+        <item quantity="one">Its frame goes to Recently deleted as a film of its own, for %2$d days. Undo will not reach back past it.</item>
+        <item quantity="other">Its %1$d frames go to Recently deleted as a film of their own, for %2$d days. Undo will not reach back past it.</item>
+    </plurals>
+    <string name="drop_cut">Drop</string>
+    <plurals name="drop_cut_done">
+        <item quantity="one">Cut dropped: its frame is in Recently deleted</item>
+        <item quantity="other">Cut dropped: its %1$d frames are in Recently deleted</item>
+    </plurals>
+    <string name="drop_cut_failed">The cut could not be dropped. It is still kept.</string>
     <string name="review_reshoot">Reshoot</string>
     <string name="review_insert">Insert</string>
     <string name="review_more">More</string>
@@ -461,6 +510,8 @@
     <string name="history_delete">deleted frame %1$d</string>
     <string name="history_cut">cut frame %1$d</string>
     <string name="history_cut_run">cut frames %1$d–%2$d</string>
+    <string name="history_cut_back">cut back to frame %1$d</string>
+    <string name="history_cut_swap">brought back a cut after frame %1$d</string>
     <string name="history_paste">pasted frame %1$d</string>
     <string name="history_paste_run">pasted frames %1$d–%2$d</string>
     <string name="history_move_run">moved frames %1$d–%2$d to after %3$d</string>

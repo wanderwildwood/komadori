@@ -29,6 +29,7 @@ enum class Icons(val file: String, val res: Int) {
     REDO("ic_redo", R.drawable.ic_redo),
     DELETE("ic_delete", R.drawable.ic_delete),
     MOVE("ic_move", R.drawable.ic_move),
+    CUT_BACK("ic_cut_back", R.drawable.ic_cut_back),
     RESHOOT("ic_reshoot", R.drawable.ic_reshoot),
     INSERT("ic_insert", R.drawable.ic_insert),
     MORE("ic_more", R.drawable.ic_more),

@@ -57,7 +57,8 @@ class ReviewActionsTest {
 
     @Test fun `the frame's group and the film's group are one tap, in the picked order`() {
         assertEquals(
-            listOf(ReviewAction.RESHOOT, ReviewAction.INSERT, ReviewAction.MOVE, ReviewAction.DELETE),
+            listOf(ReviewAction.RESHOOT, ReviewAction.INSERT, ReviewAction.MOVE, ReviewAction.CUT_BACK,
+                ReviewAction.DELETE),
             ReviewActions.frame)
         assertEquals(
             listOf(ReviewAction.TIMING, ReviewAction.FRAMES, ReviewAction.EXPORT, ReviewAction.MORE),
@@ -102,9 +103,11 @@ class ReviewActionsTest {
         // the label line until then) and Frames (the new view) as buttons, and four
         // entries at the head of More that were a walk through Range or Timing before:
         // Hold, Copy, Cut and Paste, each on the frame on screen or the marked run.
+        // Cut back (in the frame's group) and Kept cuts (under More) came with Cut back, 12-14.
         assertEquals(setOf(ReviewAction.MOVE, ReviewAction.MORE, ReviewAction.MOVE_TO,
             ReviewAction.TIMING, ReviewAction.FRAMES,
-            ReviewAction.HOLD, ReviewAction.COPY, ReviewAction.CUT, ReviewAction.PASTE), added)
+            ReviewAction.HOLD, ReviewAction.COPY, ReviewAction.CUT, ReviewAction.PASTE,
+            ReviewAction.CUT_BACK, ReviewAction.KEPT_CUTS), added)
         assertEquals(2, ReviewActions.taps(ReviewAction.MOVE_TO))
         assertEquals("the old list had eighteen entries, one of them now the Undo button", 17, former.size)
         // Only the two exports share an action, and they share it on purpose.

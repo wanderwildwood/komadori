@@ -337,6 +337,7 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
             ReviewAction.RESHOOT -> Icons.RESHOOT
             ReviewAction.INSERT -> Icons.INSERT
             ReviewAction.MOVE -> Icons.MOVE
+            ReviewAction.CUT_BACK -> Icons.CUT_BACK
             ReviewAction.DELETE -> Icons.DELETE
             ReviewAction.TIMING -> Icons.TIMING
             ReviewAction.FRAMES -> Icons.FRAMES
