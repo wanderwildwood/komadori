@@ -5,9 +5,7 @@
     android:viewportWidth="108"
     android:viewportHeight="108">
     <!--
-      The Japanese robin (komadori), facing left, drawn inside the 66dp safe
-      circle about the centre: beak tip 32 units out, tail tip 33.
+      The pixel robin as one shape, for themed icons; the eye is left open.
     -->
-    <path android:fillColor="#FFFFFF" android:fillType="evenOdd" android:pathData="M31,40 L24,43 L31,45 C31,52 36,58 38,62 C40,70 48,72 56,71 C64,70 70,64 72,60 L85,46 L82,40 L66,50 C62,44 54,40 50,38 C49,32 44,30 40,30 C34,30 31,35 31,40 Z M35.1,38 a1.9,1.9 0 1,0 3.8,0 a1.9,1.9 0 1,0 -3.8,0 Z" />
-    <path android:strokeColor="#FFFFFF" android:strokeWidth="2.4" android:strokeLineCap="round" android:pathData="M50,71 L48,80 M58,71 L58,80 M44,80 H52 M55,80 H62" />
+    <path android:fillColor="#FFFFFF" android:pathData="M37,38h10.06v2.06h-10.06z M75,38h2.06v2.06h-2.06z M35,40h16.06v2.06h-16.06z M73,40h6.06v2.06h-6.06z M33,42h4.06v2.06h-4.06z M41,42h12.06v2.06h-12.06z M71,42h8.06v2.06h-8.06z M27,44h10.06v2.06h-10.06z M41,44h12.06v2.06h-12.06z M69,44h8.06v2.06h-8.06z M31,46h22.06v2.06h-22.06z M67,46h10.06v2.06h-10.06z M31,48h24.06v2.06h-24.06z M65,48h10.06v2.06h-10.06z M33,50h42.06v2.06h-42.06z M31,52h42.06v2.06h-42.06z M29,54h42.06v2.06h-42.06z M29,56h40.06v2.06h-40.06z M29,58h38.06v2.06h-38.06z M29,60h36.06v2.06h-36.06z M31,62h34.06v2.06h-34.06z M33,64h30.06v2.06h-30.06z M35,66h24.06v2.06h-24.06z M39,68h16.06v2.06h-16.06z M43,70h2.06v2.06h-2.06z M51,70h2.06v2.06h-2.06z M43,72h2.06v2.06h-2.06z M51,72h2.06v2.06h-2.06z M43,74h2.06v2.06h-2.06z M51,74h2.06v2.06h-2.06z M39,76h6.06v2.06h-6.06z M47,76h6.06v2.06h-6.06z" />
 </vector>
