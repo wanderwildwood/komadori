@@ -5,6 +5,9 @@
     <!-- Confirms a focus lock by feel, for when the animator is looking at the
          puppet rather than at the phone. Normal permission, granted at install. -->
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Do Not Disturb while shooting (Tools): the owner allows it in the system's own
+         list first; nothing is changed until the switch is on. -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <uses-feature android:name="android.hardware.camera" android:required="true" />
 
     <queries>

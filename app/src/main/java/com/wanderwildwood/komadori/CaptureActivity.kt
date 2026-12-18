@@ -598,6 +598,7 @@ class CaptureActivity : Activity() {
         rotationNudge = prefs.getInt("rotationNudge", 0)
         onionCount = prefs.getInt("onionCount", 1)
         restEnabled = prefs.getInt("restEnabled", 1) == 1
+        quietOn = prefs.getInt("quiet", 0) == 1
         selfTimerSeconds = prefs.getInt("selfTimer", 0)
         val dw = prefs.getInt("defaultSizeW", 0)
         val dh = prefs.getInt("defaultSizeH", 0)
@@ -5454,7 +5455,7 @@ class CaptureActivity : Activity() {
             check("interval: it offers Stop", intervalStop.isShown &&
                 intervalStop.text.toString() == getString(R.string.interval_stop), "${intervalStop.text}")
             check("interval: the press that started it said so",
-                startedSaid == getString(R.string.interval_started, intervalLabel(5000L)), startedSaid)
+                startedSaid.startsWith(getString(R.string.interval_started, intervalLabel(5000L))), startedSaid)
             val band = onTheHoleBand(listOf("interval" to intervalBar))
             check("interval: the bar is clear of the camera hole", band.isEmpty(), "$band in $cutoutPx")
             intervalStop.performClick()
@@ -7290,6 +7291,7 @@ class CaptureActivity : Activity() {
             SettingId.BASH_LIGHT -> SettingRow(id, on = bash.on,
                 enabled = bash.on || (::controller.isInitialized && controller.hasTorch),
                 reason = getString(R.string.bash_no_light))
+            SettingId.QUIET -> SettingRow(id, on = quietOn && quietGranted())
             SettingId.PASSES -> SettingRow(id, value = passesLabel())
             SettingId.NEW_HOLD -> SettingRow(id, value =
                 if (newHold == 1) getString(R.string.new_hold_ones) else getString(R.string.new_hold_n, newHold))
@@ -7390,6 +7392,32 @@ class CaptureActivity : Activity() {
             SettingId.BASH_LIGHT -> {
                 bash.set(!bash.on)
                 say(getString(if (bash.on) R.string.bash_on else R.string.bash_off))
+            }
+            SettingId.QUIET -> when {
+                quietOn && quietGranted() -> {
+                    quietOn = false
+                    remember("quiet", 0)
+                    quietSet(quiet.leave(true, quietNow()))
+                    say(getString(R.string.quiet_off))
+                }
+                quietGranted() -> {
+                    quietOn = true
+                    remember("quiet", 1)
+                    quietSet(quiet.arrive(true, true, quietNow()))
+                    say(getString(R.string.quiet_on))
+                }
+                else -> {
+                    // The owner allows it once, in the system's own list. Coming back
+                    // (onResume) reads what they chose and switches it on if they did.
+                    quietAsking = true
+                    val opened = runCatching {
+                        startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+                    }.isSuccess
+                    if (!opened) {
+                        quietAsking = false
+                        say(getString(R.string.quiet_no_list), warn = true)
+                    }
+                }
             }
             SettingId.TEST_SHOTS -> {
                 testMode = !testMode
@@ -9572,6 +9600,45 @@ class CaptureActivity : Activity() {
      * for half a minute without a touch is not an idle phone.
      */
     private var restEnabled = true
+
+    /**
+     * Do Not Disturb while shooting, from Tools (see [Quiet]): on while the app is in
+     * front, put back when it is not. The switch shows on only while the phone's owner
+     * still allows it.
+     */
+    private var quietOn = false
+
+    /** The system's list is open for the owner to allow it; read on the way back. */
+    private var quietAsking = false
+
+    private val quiet by lazy {
+        val prefs = getPreferences(MODE_PRIVATE)
+        Quiet(prefs.getInt("quietHeld", Quiet.NOT_OURS)) { prefs.edit().putInt("quietHeld", it).apply() }
+    }
+
+    private fun quietGranted(): Boolean = runCatching {
+        getSystemService(android.app.NotificationManager::class.java).isNotificationPolicyAccessGranted
+    }.getOrDefault(false)
+
+    private fun quietNow(): Int = runCatching {
+        getSystemService(android.app.NotificationManager::class.java).currentInterruptionFilter
+    }.getOrDefault(Quiet.ALL)
+
+    private fun quietSet(filter: Int?) {
+        if (filter == null) return
+        runCatching {
+            getSystemService(android.app.NotificationManager::class.java).setInterruptionFilter(filter)
+        }
+    }
+
+    /** Battery Saver dims the screen and slows the phone: said once, as a long run starts. */
+    private fun saverOn(): Boolean = runCatching {
+        getSystemService(PowerManager::class.java).isPowerSaveMode
+    }.getOrDefault(false)
+
+    private fun startedLine(line: String) {
+        if (saverOn()) say(line + " " + getString(R.string.saver_on), warn = true) else say(line)
+    }
 
     private var resting = false
 
@@ -14008,7 +14075,7 @@ class CaptureActivity : Activity() {
         forecastSpokeAt = null
         ui.post(forecastTick)
         paintIntervalBar()
-        say(getString(R.string.interval_started, intervalLabel(intervalMs)))
+        startedLine(getString(R.string.interval_started, intervalLabel(intervalMs)))
     }
 
     /** Stop pressed (the bar's, or the shutter while a run is going): end it and say what it took. */
@@ -14203,7 +14270,7 @@ class CaptureActivity : Activity() {
         override fun autoStarted(run: AutoRun, tried: AutoRun.Try) {
             if (autoRun !== run) return
             paintIntervalBar()
-            say(getString(R.string.auto_started, run.plan.rate))
+            startedLine(getString(R.string.auto_started, run.plan.rate))
         }
         override fun autoProgress(run: AutoRun, frames: Int) {
             if (autoRun !== run) return
@@ -15859,6 +15926,7 @@ class CaptureActivity : Activity() {
         inFront = false
         // The camera, and its light, are let go below; no timer is left behind.
         bash.stop()
+        quietSet(quiet.leave(quietGranted(), quietNow()))
         keyToLive()
         getSystemService(android.hardware.display.DisplayManager::class.java)
             ?.unregisterDisplayListener(displayTurns)
@@ -16296,6 +16364,13 @@ class CaptureActivity : Activity() {
         if (::preview.isInitialized && preview.isAvailable) current?.let { select(it) }
         // The light comes back with the camera; its two minutes start again with it.
         bash.stirred()
+        if (quietAsking) {
+            quietAsking = false
+            quietOn = quietGranted()
+            remember("quiet", if (quietOn) 1 else 0)
+            pendingNotice = getString(if (quietOn) R.string.quiet_on else R.string.quiet_not_allowed)
+        }
+        quietSet(quiet.arrive(quietOn, quietGranted(), quietNow()))
         if (histogramOn) ui.post(histogramTick)
         // The lock survives a pause, so the watch on it should too.
         if (focusLockedAt != null && trackTemplate != null) {

@@ -81,7 +81,7 @@ class ToolsSheetRuleTest {
 
     @Test fun `every Tools row is on the sheet and only a few carry an icon`() {
         val tools = SettingsLayout.sectionsOf(SettingPlace.TOOLS).flatMap { it.second }
-        assertEquals(23, tools.size)  // 23 since Exposure passes, 22 since Reference video, 21 since Bash light (12-15); 20 since New frames hold (12-14)
+        assertEquals(24, tools.size)  // 24 since Do Not Disturb (12-18), 23 since Exposure passes, 22 since Reference video, 21 since Bash light (12-15); 20 since New frames hold (12-14)
         // Auto shoot sits beside the interval, the other run the shutter starts.
         assertEquals(tools.indexOf(SettingId.INTERVAL) + 1, tools.indexOf(SettingId.AUTO_SHOOT))
         val withIcon = SettingId.values().filter { ToolsSheetRule.icon(it) != null }

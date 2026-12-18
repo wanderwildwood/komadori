@@ -55,6 +55,7 @@ enum class SettingId(val section: SettingSection, val kind: SettingKind, val lab
     NEW_HOLD(SettingSection.SHOOTING, SettingKind.CYCLE, R.string.set_new_hold),
     PASSES(SettingSection.SHOOTING, SettingKind.CYCLE, R.string.set_passes),
     BASH_LIGHT(SettingSection.SHOOTING, SettingKind.SWITCH, R.string.set_bash_light),
+    QUIET(SettingSection.SHOOTING, SettingKind.SWITCH, R.string.set_quiet),
     TEST_SHOTS(SettingSection.SHOOTING, SettingKind.SWITCH, R.string.set_test_shots),
 
     MANUAL_CONTROLS(SettingSection.FOCUS, SettingKind.SWITCH, R.string.set_manual_controls),
