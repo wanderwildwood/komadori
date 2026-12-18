@@ -50,8 +50,8 @@ remembered.
 - **Guides and drawn marks.** Draw a path on the screen and it gets a tick for each
   frame, with the next one lit. There is a mask for the film's shape, a level, focus
   peaking, a histogram and a live green-screen key.
-- **Reference.** A still picture or a video laid faintly over the live view. A video
-  steps along with the frame numbers.
+- **Reference.** Up to three still pictures, each at its own strength, or a video, laid
+  faintly over the live view. A video steps along with the frame numbers.
 - **Interval, auto shoot and self-timer.** Interval takes a frame every 0.3 seconds to a
   minute. Auto shoot runs at 8 to 30 frames a second for a shot where the world moves and
   the puppet holds still. The self-timer gives a hand time to leave the picture.
@@ -61,6 +61,8 @@ remembered.
 - **Exposure passes.** With the exposure locked, each press can also take a darker and a
   brighter picture, kept with their frame.
 - **A clean picture on a monitor.** A USB-C monitor shows the frame with nothing over it.
+- **Do Not Disturb.** A switch in Tools keeps the phone quiet while komadori is in
+  front and puts it back as it was on the way out.
 - **Warnings** when the exposure has drifted, when the camera has been knocked (it can
   tell a moved camera from a moved puppet), when the phone is heating up, and when the
   battery or the card will run out during an interval run.
@@ -88,7 +90,13 @@ which is the only honest way to judge sharpness.
 - **Flicker report.** Measures every frame's brightness, lists the ones that stand out
   and can match them to their neighbors.
 - **Sound and a dope sheet.** Add a sound file, see the film against its waveform, mark
-  beats and label frames.
+  beats and write a note on a frame. A silent film has a dope sheet too, and the camera
+  counts down to the next note.
+- **Scenes.** Name the frame a scene starts at. A scene can be gone to, renamed, moved
+  earlier or later, joined to the one before, or exported alone.
+- **Narration.** Record a line while the film plays from a frame. Each line stays with
+  its frame and is mixed with the film's sound in the movie. This is the only use of the
+  microphone, and the phone asks before the first line.
 - **Export** to MP4 on the phone, or as an ffmpeg recipe to run on a computer.
 
 A deleted film waits in Recently deleted for 30 days before it is removed.

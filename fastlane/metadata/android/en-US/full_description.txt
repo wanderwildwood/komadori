@@ -15,7 +15,7 @@
 <li>Warnings when the light drifts, the camera is knocked, the phone runs hot, or the battery or card will run out</li>
 </ul>
 
-<p><b>Tools</b>, as a sheet over the live picture: drawn paths with a tick for each frame, masks for 16:9, 1.85, 2.39:1, 4:3, 4:5, 9:16 and square, a level, a histogram, a live green-screen key, and a reference picture or a reference video that steps with the frame numbers.</p>
+<p><b>Tools</b>, as a sheet over the live picture: drawn paths with a tick for each frame, masks for 16:9, 1.85, 2.39:1, 4:3, 4:5, 9:16 and square, a level, a histogram, a live green-screen key, and up to three reference pictures or a reference video that steps with the frame numbers.</p>
 
 <p><b>Review</b></p>
 <ul>
@@ -25,11 +25,13 @@
 <li>A Frames view to copy, cut or move any selection, even into another film</li>
 <li>Undo and Redo, fifty steps deep, kept with the film</li>
 <li>Timing: one rate for the film and a hold for each frame</li>
-<li>Sound and a dope sheet, a flicker report, picture adjustments and title cards</li>
+<li>Scenes: name a stretch of the film, move it, or export it alone</li>
+<li>Narration recorded while the film plays, mixed with the film's sound in the movie</li>
+<li>Sound and a dope sheet with notes on frames, a flicker report, picture adjustments and title cards</li>
 </ul>
 
-<p><b>On the rig:</b> the shutter on the volume keys, a Bluetooth remote or the Dragonframe Bluetooth keypad; a clean picture on a USB-C monitor; the phone's light as a bash light that goes dark for each shot.</p>
+<p><b>On the rig:</b> the shutter on the volume keys, a Bluetooth remote or the Dragonframe Bluetooth keypad; a clean picture on a USB-C monitor; the phone's light as a bash light that goes dark for each shot; Do Not Disturb while shooting.</p>
 
-<p><b>The film stays yours.</b> Export an MP4 with sound or a GIF on the phone, or take the folder to a computer with the ffmpeg recipe komadori writes beside the frames. A film is a folder of ordinary numbered JPEGs. komadori needs only the camera: no internet, no account, no tracking.</p>
+<p><b>The film stays yours.</b> Export an MP4 with sound or a GIF on the phone, or take the folder to a computer with the ffmpeg recipe komadori writes beside the frames. A film is a folder of ordinary numbered JPEGs. komadori needs only the camera, and the microphone if you record narration: no internet, no account, no tracking.</p>
 
 <p>More, with pictures: https://wanderthe.dev/komadori/</p>
