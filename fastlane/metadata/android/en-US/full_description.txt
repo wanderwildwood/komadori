@@ -1,0 +1,35 @@
+<p>komadori is a stop-motion camera for Android phones. Phones decide every picture afresh, and in a film that shows as flicker. komadori makes the camera decide once and hold to it, so frames shot days apart still match.</p>
+
+<p><b>One exposure for the whole film.</b> Lock lets the phone find exposure, focus and color once, reads back what the sensor actually used, and shoots every later frame with those exact numbers. The lock is saved with the film. After each frame the app says if the brightness drifted, and shutter, ISO and warmth can be nudged on top of the lock.</p>
+
+<p><b>Every lens.</b> Many phones list only some of their rear lenses. komadori finds the rest and names each by its focal length, with RAW (DNG) from any lens that offers it.</p>
+
+<p><b>Shooting</b></p>
+<ul>
+<li>Onion skin of up to three frames, or a difference view; Compare flips to the last frame</li>
+<li>Play loops the last frames over the live view at the film's speed</li>
+<li>Shoot on ones, twos, threes or fours</li>
+<li>Focus by a tap, locked with a long press; focus peaking; a focus pull between two distances</li>
+<li>Interval from 0.3 seconds to a minute, a self-timer, and Auto shoot at 8 to 30 frames a second</li>
+<li>Exposure passes: a darker and a brighter picture with each frame</li>
+<li>Warnings when the light drifts, the camera is knocked, the phone runs hot, or the battery or card will run out</li>
+</ul>
+
+<p><b>Tools</b>, as a sheet over the live picture: drawn paths with a tick for each frame, masks for 16:9, 1.85, 2.39:1, 4:3, 4:5, 9:16 and square, a level, a histogram, a live green-screen key, and a reference picture or a reference video that steps with the frame numbers.</p>
+
+<p><b>Review</b></p>
+<ul>
+<li>Reshoot, insert, move, delete or hold a frame, or drag it along the strip</li>
+<li>Takes: retake a frame or a stretch and keep every take</li>
+<li>Cut back to an earlier frame; reverse a run</li>
+<li>A Frames view to copy, cut or move any selection, even into another film</li>
+<li>Undo and Redo, fifty steps deep, kept with the film</li>
+<li>Timing: one rate for the film and a hold for each frame</li>
+<li>Sound and a dope sheet, a flicker report, picture adjustments and title cards</li>
+</ul>
+
+<p><b>On the rig:</b> the shutter on the volume keys, a Bluetooth remote or the Dragonframe Bluetooth keypad; a clean picture on a USB-C monitor; the phone's light as a bash light that goes dark for each shot.</p>
+
+<p><b>The film stays yours.</b> Export an MP4 with sound or a GIF on the phone, or take the folder to a computer with the ffmpeg recipe komadori writes beside the frames. A film is a folder of ordinary numbered JPEGs. komadori needs only the camera: no internet, no account, no tracking.</p>
+
+<p>More, with pictures: https://wanderthe.dev/komadori/</p>

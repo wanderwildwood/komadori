@@ -77,6 +77,13 @@ android {
         }
     }
 
+    // No encrypted dependency list in the APK's signing block: it is readable only by Google, F-Droid's
+    // scanner refuses an APK that carries one, and leaving it out keeps the build reproducible.
+    dependenciesInfo {
+        includeInApk = false
+        includeInBundle = false
+    }
+
     // For BuildConfig.DEBUG, which gates the self-test hook: it must be impossible
     // for a release build to be told to take a picture by another app.
     buildFeatures {
