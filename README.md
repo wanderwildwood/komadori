@@ -16,23 +16,123 @@ We made it for our own stop-motion work. It's free and open source.
 <img src="screenshots/tools.png" width="49%" alt="The Tools sheet open over the capture screen: Self-timer, Interval and Test shots, then Manual controls, Focus lock, Focus peaking, Histogram and Focus pull, then Guides, Level and Reference picture.">
 </p>
 
-## What it does
+## Why it exists
 
-- **Every lens.** It finds the rear lenses Android leaves off its list, and names each by
-  its focal length.
-- **One exposure for the whole film.** Lock once, and exposure, focus and white balance
-  stay put. The lock is kept with the film.
-- **Onion skin**, drawn guides with a tick for each frame, a level, focus peaking and a
-  histogram.
-- **Interval and auto shoot**, a self-timer, and the shutter on the volume keys, a
-  Bluetooth remote or Dragonframe's keypad.
-- **Review.** Step, play, reshoot, insert, move, hold and delete frames, with Undo and
-  Redo.
-- **RAW** beside each frame, on any lens that offers it.
-- **Export** to MP4 on the phone, or as an ffmpeg recipe for a computer.
-- **Warnings** when the exposure drifts or the camera has been knocked.
+Many phones list only some of their rear lenses, and a camera app that trusts the list
+finds one lens and stops there. komadori also tries the ids the list leaves out, and the
+lenses behind each combined camera, so every lens the phone will open shows in the picker.
 
-How it works, with pictures: <https://wanderthe.dev/stop-motion/>
+On the Xiaomi 17 Ultra, where it began, the list names two cameras and leaves three
+lenses off. All three open, shoot at full size and give manual control and RAW. That was
+measured on the phone, as were the other numbers on this page.
+
+The second reason is drift. A phone decides the exposure again for every picture, and in
+a film that shows as flicker. komadori makes the camera decide once and hold to it.
+
+## Shooting
+
+The picture fills the screen. By default it shows only the picture, the shutter, a
+Controls button and the frame count; Controls brings out the rest, and the choice is
+remembered.
+
+- **Lens picker.** Each lens is named by its focal length (35mm equivalent), not a
+  camera number.
+- **Exposure lock.** Let the camera find the exposure, then lock it. The app reads back
+  what the sensor used and shoots every later frame with those same values: shutter, ISO,
+  focus, white balance and the color processing. Stabilization is off for every frame.
+  The lock is saved with the film and comes back when the film is opened again.
+- **Manual focus, shutter, ISO and warmth** on top of the lock, to follow changing light
+  without starting over.
+- **Focus.** Tap to focus, press and hold to lock it. Focus pull steps between two set
+  points, one step a frame, for a subject that moves toward the camera.
+- **Onion skin.** Up to three earlier frames, fading with age, or a difference view
+  where only what moved shows.
+- **Guides and drawn marks.** Draw a path on the screen and it gets a tick for each
+  frame, with the next one lit. There is a mask for the film's shape, a level, focus
+  peaking, a histogram and a live green-screen key.
+- **Reference.** A still picture or a video laid faintly over the live view. A video
+  steps along with the frame numbers.
+- **Interval, auto shoot and self-timer.** Interval takes a frame every 0.3 seconds to a
+  minute. Auto shoot runs at 8 to 30 frames a second for a shot where the world moves and
+  the puppet holds still. The self-timer gives a hand time to leave the picture.
+- **Shutter** on the volume keys, a Bluetooth remote or Dragonframe's Bluetooth keypad.
+- **Play** loops the last few frames over the live view at the film's own speed.
+- **RAW.** A DNG beside each frame, on any lens that offers it.
+- **Exposure passes.** With the exposure locked, each press can also take a darker and a
+  brighter picture, kept with their frame.
+- **A clean picture on a monitor.** A USB-C monitor shows the frame with nothing over it.
+- **Warnings** when the exposure has drifted, when the camera has been knocked (it can
+  tell a moved camera from a moved puppet), when the phone is heating up, and when the
+  battery or the card will run out during an interval run.
+
+The frame size is set on the film, not the app, and can't change once the film has
+frames in it, because a film of two sizes exports distorted.
+
+## Review
+
+A strip of frames slides past a fixed marker. Tap the picture to see it at full size,
+which is the only honest way to judge sharpness.
+
+- **Reshoot, insert, move, delete and hold** the frame on screen, or hold a frame in the
+  strip and drag it to a new place.
+- **Retake** sets a frame or a stretch aside to shoot again. Every take is kept and can
+  be swapped back in.
+- **Frames** shows the whole film as numbered thumbnails. Select any of them, together
+  or scattered, then copy, cut, move, delete or hold them, within a film or into another.
+- **Undo and Redo** cover every edit, fifty deep. The history is kept with the film, so
+  it is still there after the app is closed.
+- **Timing.** One rate for the film and a hold count for each frame, set in a panel that
+  stays open while the film plays.
+- **Title cards**, and **Adjust picture** for brightness, contrast and color on a frame
+  or a run. Adjustments are applied at export; the photographs are never changed.
+- **Flicker report.** Measures every frame's brightness, lists the ones that stand out
+  and can match them to their neighbors.
+- **Sound and a dope sheet.** Add a sound file, see the film against its waveform, mark
+  beats and label frames.
+- **Export** to MP4 on the phone, or as an ffmpeg recipe to run on a computer.
+
+A deleted film waits in Recently deleted for 30 days before it is removed.
+
+## Films and settings
+
+Settings sit in three short places, by the moment they are wanted. **Tools** is one tap
+from the controls and opens over the live picture, so a guide or the level shows the
+moment it is switched on. **Film**, opened by the film's name, holds its name, note,
+sound, shape and green screen, then every film as a card with its first frame, length
+and rate. **Settings** is for what is set once and left: frame size, RAW, the shutter
+sound and the look of the onion skin.
+
+## How a film is kept
+
+Each film is a folder of ordinary files:
+
+    projects/<date and name>/
+      frame_0001.jpg ...     the frames, in order
+      frame_0001.dng ...     only when RAW is on
+      timing.txt             the rate, the exposure lock and a hold for each frame
+      marks.txt              the drawn guides
+      applied.log            what each frame was shot with
+      export.txt             the list ffmpeg reads
+
+Every edit that renumbers frames writes down its plan before it moves a file, so it can
+be finished or rolled back exactly if the phone dies halfway.
+
+## Measured on the phone
+
+A few things turned out differently than expected, on the Xiaomi 17 Ultra:
+
+- **The lock is worth it.** Over thirty frames, brightness varied six to eighteen times
+  less with the exposure locked than without.
+- **About 3.4 frames a second is the ceiling** for full stills, and a smaller frame size
+  does not raise it. That is why the interval stops at 0.3 seconds, and why auto shoot
+  takes its frames from the video stream.
+- **RAW is cheap.** A 4096x3072 DNG comes to about 4.6 MB.
+- **A settled rig moves 0.3 to 3 pixels** between frames, so the camera-movement warning
+  is set at about 5.
+- **Turning optical stabilization off made no measurable difference** on a steady rig.
+  It stays off anyway.
+
+The full account is in [the notes](docs/NOTES.md).
 
 ## Get it
 
@@ -44,10 +144,18 @@ For updates, add this repository to [Obtainium](https://github.com/ImranR98/Obta
 
 Tested on the Xiaomi 17 Ultra, Pixel 4a and Mudita Kompakt.
 
+How it works, with pictures: <https://wanderthe.dev/stop-motion/>
+
 ## Build
 
     ./gradlew assembleDebug
     ./gradlew testDebugUnitTest
+
+The arithmetic that matters (interval timing, focus pull, the level, frame matching,
+export timing, reordering) is in plain functions with unit tests. On a phone, a
+debug-only harness shoots, edits and reorders real films and checks every file by its
+hash; a second check fires the same hooks at the release build to prove they do nothing
+there.
 
 Signing keys live in `signing/`, which is gitignored. A release build without them comes
 out unsigned.
