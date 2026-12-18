@@ -1,0 +1,1 @@
+Ready for F-Droid: a store listing in the source, and no Google dependency block in the APK. Nothing in the app changes.
