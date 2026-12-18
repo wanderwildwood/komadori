@@ -433,6 +433,7 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
         val d = b.show()
         for (which in intArrayOf(android.content.DialogInterface.BUTTON_POSITIVE,
             android.content.DialogInterface.BUTTON_NEGATIVE)) d.getButton(which)?.isAllCaps = false
+        DialogInk.match(d)
     }
 
     private fun copy() {

@@ -502,6 +502,7 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
             .setPositiveButton(android.R.string.ok) { _, _ -> setLabel(input.text.toString()) }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
+        DialogInk.match(d)
         Typing.reachable(d, input, act.getString(android.R.string.ok))
     }
 

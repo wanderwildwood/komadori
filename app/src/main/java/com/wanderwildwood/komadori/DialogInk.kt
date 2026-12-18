@@ -1,0 +1,58 @@
+package com.wanderwildwood.komadori
+
+import android.app.AlertDialog
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.TextView
+
+/**
+ * Words inside a dialog, in the ink the dialog's own title is written in.
+ *
+ * The app draws its dialogs on a dark surface with light words. Some phones draw every
+ * dialog their own way: the Mudita Kompakt puts it on white with a black title, whatever
+ * the app's theme asks for. The title and the buttons follow, being the system's own
+ * views, but the words the app puts in the middle kept their light colour and all but
+ * vanished. So after a dialog is on screen the title is read, and where it is dark the
+ * app's light words in the dialog's own view are written in the title's colour.
+ * Buttons keep theirs: they bring their own dark background with them.
+ */
+object DialogInk {
+
+    /** Dark enough to read on white, so a title in it means the dialog is a light one. */
+    fun isDark(color: Int): Boolean = Tint.contrast(color or OPAQUE, WHITE) >= Earth.TEXT_MIN
+
+    /** The colour [current] should be written in on a dialog whose title is [title]. */
+    fun inkFor(current: Int, title: Int): Int =
+        if (isDark(title) && !isDark(current)) title else current
+
+    /** A hint is quieter than the words: the title's colour at about six tenths. */
+    fun hintFor(title: Int): Int = (title and 0x00FFFFFF) or (0x99 shl 24)
+
+    private const val OPAQUE = 0xFF000000.toInt()
+    private const val WHITE = 0xFFFFFFFF.toInt()
+
+    fun match(dialog: AlertDialog) {
+        val id = dialog.context.resources.getIdentifier("alertTitle", "id", "android")
+        val title = (if (id != 0) dialog.findViewById<TextView>(id) else null)
+            ?.takeIf { it.visibility == View.VISIBLE && !it.text.isNullOrEmpty() }
+            ?: dialog.findViewById<TextView>(android.R.id.message)
+            ?: return
+        val ink = title.currentTextColor
+        if (!isDark(ink)) return
+        dialog.findViewById<View>(android.R.id.custom)?.let { paint(it, ink) }
+    }
+
+    private fun paint(v: View, ink: Int) {
+        when (v) {
+            is Button -> return
+            is EditText -> {
+                v.setTextColor(inkFor(v.currentTextColor, ink))
+                v.setHintTextColor(hintFor(ink))
+            }
+            is TextView -> v.setTextColor(inkFor(v.currentTextColor, ink))
+            is ViewGroup -> for (i in 0 until v.childCount) paint(v.getChildAt(i), ink)
+        }
+    }
+}

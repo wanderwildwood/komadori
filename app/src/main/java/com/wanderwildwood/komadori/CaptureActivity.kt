@@ -8052,6 +8052,7 @@ class CaptureActivity : Activity() {
             android.content.DialogInterface.BUTTON_NEGATIVE,
             android.content.DialogInterface.BUTTON_NEUTRAL,
         )) d.getButton(which)?.isAllCaps = false
+        DialogInk.match(d)
         return d
     }
 
