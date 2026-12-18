@@ -1,0 +1,256 @@
+# komadori, screen by screen
+
+Every control on the shooting screen, in Review and in the settings, and why each is the way it is.
+
+## The shooting screen
+
+Few things on the screen, and the rest one tap away. The picture is the whole screen,
+under the camera hole too, and the controls float over its edge, each on its own small
+surface, with no bar behind them. By default it shows only the picture (with its onion
+skin), the shutter, a **Controls** button and the frame count. Controls shows the rest
+and the choice is remembered: the lens picker and Lock with the film's rate and length
+on top; Onion under them at the left edge, with its strength as a vertical slider
+directly beneath it, under a thumb (with Onion off the slider goes and the button
+stays); Play, Compare, Undo shot and Tools along the bottom; Hide, the shutter and
+Review (the last frame and the count) beside them. Every button keeps its word, with a
+small line-drawn icon to go with it. While the exposure is locked the lens
+picker closes in on the lens in use and shows only that, since a lock belongs to the
+lens it was taken on; unlocking opens it out again. Warnings and a battery or card about
+to run out still reach the screen while the controls are hidden, and a running interval
+shows a bar with a Stop.
+
+The look is plain: a charcoal ground, surfaces with a thin edge, clay for the shutter
+and the one main action, moss for anything switched on, set in the phone's own font.
+Every pair that has to be told apart is measured for lightness, so it reads on an
+E Ink screen too.
+
+- **Lens picker**, labeled by computed 35mm equivalent rather than camera id
+- **Exposure lock** by harvest-then-pin: run auto, lock it, read back what the sensor
+  actually applied, then drive every later frame from those literal values with
+  `CONTROL_MODE_OFF`. Asking for manual cold gives a guess; this gives the exposure
+  the scene wanted
+  Exposure, ISO, focus, white-balance gains, the color transform, the processing
+  stages, tonemap, black level, post-raw sensitivity boost and antibanding are held,
+  each checked against what the lens admits first. Optical and
+  electronic stabilization are off in *every* request, locked or not — stabilization
+  exists to hide a moving camera and this one is clamped down deliberately, though see
+  below for what that is actually worth. Unlocking keeps the previous values so the
+  exact exposure a shoot began with can be restored, rather than re-harvested into a
+  slightly different one
+- **Shooting resolution**, set on the film rather than on the app and refused once a
+  film has frames in it, because a film of two sizes exports distorted with no
+  warning. Only sizes every lens can shoot are offered, so the lens can still be
+  changed mid-film — which matters more than it sounds: on the Xiaomi 17 Ultra,
+  4080x3064 is the largest size all three lenses share, and one step down from maximum the tele's sixteen-pixel narrowness
+  cannot arise at all. Raw gets no choice; the sensor offers exactly one RAW size per
+  lens, so a DNG stays full resolution whatever the JPEG is set to
+- **Self-timer** of 3, 5 or 10 seconds before a frame you press for — for getting a
+  hand out of the shot, and for letting a rig that has just been touched come to rest.
+  Distinct from the interval, which is an unattended cadence
+- **Interval** from 0.3s to a minute. The fast end is measured, not chosen: see below
+- **Manual focus, shutter, ISO and warmth**, layered on top of the lock so light can
+  be compensated for without unlocking and losing everything else. Focus is reachable
+  unlocked; the other three adjust what the lock measured and are gated on it
+- **Tap to focus, press and hold to lock it** — a white square marks the point and the
+  phone gives one tick, so the confirmation can be felt without looking up from the
+  puppet. Once locked a stray tap will not move it
+- **Focus follows the locked subject** and says when it has drifted soft. It never
+  drives the lens: focus depends on distance, not position in frame, so a hand lifting
+  stays sharp by itself — and this lens reports *approximate* distance calibration, so
+  re-seeking would not return the same distance twice and the film would pulse
+- **Focus pull** for the case a lock genuinely cannot cover, a subject moving toward or
+  away from the camera. Both ends are set by focusing on them for real, then focus
+  steps between them once per frame, evenly or eased
+- **A level**, with a horizon line across a set and a bullseye for rostrum work, where
+  roll is meaningless because the camera points along the axis it would roll about.
+  Calibrate-and-subtract, because a rig is never truly level
+- **Focus peaking**, a **live histogram** with clipping warnings, and a **live chroma
+  key** for judging a green screen at the rig
+- **Test shots** kept aside from the film, in `.tests/`
+- **Onion skin**, up to three ghosts fading with age, or a difference blend where
+  identical pixels go black and anything that moved glows
+- **Guides and a delivery aspect mask** — the sensor is 4:3 and the films are 16:9
+- **Interval capture** with a visible countdown: choose the rate in Tools, the shutter
+  starts it, and a bar over the picture says it is running and offers Stop (the shutter
+  stops it too)
+- **Auto shoot**, for a puppet that holds a pose while the world around it moves: the
+  camera shoots by itself in real time, at 8 to 30 frames a second (the film's own rate
+  to begin with), until Stop or for a set length of film, so the shot cuts in at the
+  film's own pace. Focus, exposure and color are held for the run. Its frames come from
+  the camera's video stream: the film's shape, a little softer than a full still. They
+  join the film as ordinary frames and the whole run is one step for Undo. A phone that
+  could not hold the rate says so afterwards and offers the rate it did hold; the
+  exports bring the run's smaller frames up to the film's size
+- **Shutter** on volume keys and Bluetooth remotes, with a flash and a sound
+- **Drift warning** after every frame, and a check across the whole film
+- **Camera-movement warning**, which is the other half of that. A knocked tripod is
+  the failure that ruins a shoot silently, and nothing in post fixes it. Nine textured
+  patches are matched independently between consecutive frames: agree on one offset and
+  the camera moved, disagree and it was only the puppet
+- **Pinch to zoom** the live view, up to 4x; tap the chip to reset. Only the preview is
+  magnified: what is captured does not change
+- **Play** under the picture (with the controls shown) plays the last 6, 12 or 24 frames (or all of them)
+  over the live view at the film's own timing, in a loop until it is stopped. While it
+  plays the chip reads Stop; the shutter stops it too, and takes its frame with the same
+  press. Settings can have it go back and forth instead, or play once
+- **Reference picture** held faintly over the live view, with its strength set in Tools.
+  It belongs to the film and is never part of a frame or an export
+- **Shoot-day safeguards.** Before an interval run the app estimates how long the battery
+  and the card will last and warns when either would run out within six hours; the
+  battery is judged only from a measured drain. The last frame saved whole is written down
+  after it is saved, so after a crash the app can say if the newest frame lacks its raw
+- **Thermal warnings**, because a rostrum session holds a preview open for an hour and
+  the HAL changes behavior behind a locked exposure once the phone throttles
+- **Drawn marks with increment ticks** — an arc says where a puppet travels, the ticks
+  say how far it goes each frame, and the one for the frame about to be shot is lit
+
+## Review
+
+A filmstrip carousel dragged past a fixed center marker, as SMS does it. Tap the
+picture for a 1:1 crop — the only reliable way to judge sharpness, since any
+fit-to-screen view of a 12-megapixel frame hides exactly the softness being looked
+for. Close, the film's name with its frame count and length, Undo and Redo are on a line
+of their own, so nothing lies over the picture but the status line, as a caption along
+its foot.
+
+Under the strip there is one large transport line (Prev, Play, Next; Play is the widest
+and reads Stop while the film runs; hold Prev or Next for the first or last frame), and
+then two labeled groups of four, one tap each: **Frame 12** (Reshoot, Insert, Move, Delete)
+for the frame on screen, and **Film** (Timing, Frames, Export, More). Everything else that
+can be done to a frame is under More: Hold, Copy, Cut, Paste, Adjust picture, the title
+card, the flicker report, the dope sheet, Range and the exposure and movement checks. No
+button on these lines is less than 48dp high. Each keeps its word, with its line-drawn
+icon over it; Timing, whose name has the film's rate under it, has its icon beside the two
+lines, and where a button has room for only one of the two, the word stays. On a phone on its side everything but the picture is a
+column down the right (about 46% of the width, wider if large text needs it, never more than
+half): the header line, the strip with smaller thumbnails, and the groups. Upright, the
+header is along the top, the bar along the bottom and the picture fitted between them,
+and the picture's room is kept tall enough for a four-to-three frame at the full width
+before the buttons are given any more height. On a screen too short for the three lines
+they scroll rather than shrink. A menu opened in the column (More, Move, Range) lists one
+entry to a line at the column's full width and scrolls above its Close button; under the
+picture it keeps its two-up grid. Which arrangement a screen gets is a pure rule
+(`ReviewLayout.arrange`), tested from 320x533 to 411x891 upright and 533x320 to 891x411
+on its side, and it is run again whenever the screen changes size. The groups and the
+menus are built from one table (`ReviewActions.kt`), and a test holds the old
+eighteen-entry Edit list against it, so a rearrangement cannot drop an action.
+
+**Export** is its own page. It says what the film is first: frames, frames with holds,
+rate and length, the frame size (and a warning if two lenses left two sizes or a frame
+cannot be read), whether a sound track is attached, how many frames carry a picture
+adjustment, and whether the green screen is on. Then one button, **Make the video
+(MP4)**, which encodes on the phone to a place you pick, with progress and Cancel, and
+afterwards says where it was saved and offers Share. Under it, for a computer, the
+**ffmpeg recipe**: "Write the recipe files" writes `export.txt` and
+`export-command.txt` beside the frames and names them, and "Share the two files" and
+"Copy the command" get them off the phone. Those two wait for a recipe written while
+the page is open, so a stale one from before an edit is never what gets shared. The
+green screen is keyed by the recipe only; the video made on the phone keeps the green,
+and the page says so. Sharing the files goes through a FileProvider that can name
+files under the films folder and nothing else.
+
+- **Undo** and **Redo** at the top of Review walk one history of every edit to the
+  film: shots, reshoots and inserts, deletes, cuts, pastes, moves and drags, holds,
+  picture adjustments, labels and title cards. Fifty edits deep; the history is kept
+  with the film, so it is still there after the app is closed, and a line over the foot
+  of the picture says what the last Undo or Redo did. A deleted frame, or the take a reshoot
+  replaced, waits in the history with its raw until the edit falls off the end. The
+  camera's **Undo shot** is the same Undo, when the last edit was a shot. A frame
+  deleted before the history existed (left in `.trash/` by 0.27.0) is taken into it
+  the first time the film is opened, so Undo still brings it back. (Exposure
+  match has its own Restore, and is not in the history.)
+- Delete also offers **Undo** on screen for a few seconds; move, reshoot in place,
+  insert mid-film
+- **Drag to reorder**: hold a frame in the strip to lift it, drag it along (the strip
+  scrolls when the finger is held at an edge), and let go where the marker says it
+  will land ("frame 12 goes after 13"). A frame let go over "Drop here to delete" is
+  deleted, with the same Undo. Move also has "Move to…" for a frame number. Both end
+  in one function that hands an order to the journaled reorder (`Reorder.kt`), the
+  same one a range move uses, with the holds and per-frame data in that order; a frame
+  dropped where it already is writes nothing. If the move cannot be finished the film
+  is put back and the line says so. The arithmetic (order, gap under the finger,
+  landing, edge scrolling) is `StripDrag.kt`, with tests
+- **Match exposure to neighbors** for a frame that came out wrong, adjusting the real
+  frame rather than blending the two either side — a blend ghosts wherever the rig
+  shifted and reads as a morph
+- **Frame ranges**: mark a run and copy, cut, paste or move it, within a film or
+  between two. The clipboard is real files rather than remembered positions, because
+  an index into a film goes stale the moment anything renumbers. A paste refuses a
+  clipboard of a different frame size for the same reason the resolution is fixed per
+  film. A range edit writes its intended order down before it moves a file and takes
+  every frame out to a name carrying the position it came *from*, so it can always be
+  finished exactly or rolled back exactly — and it counts what it placed against what
+  it planned rather than trusting that no rename quietly failed
+- Per-frame holds on SMS's model: one project rate plus integer hold counts
+- **Timing is a panel that stays open**, because timing is worked in runs — rate, hold,
+  play, hold again — rather than set once. The rate is a row of chips (8, 10, 12, 15, 24
+  and the film's own, with "other…" for the rest); a tap changes the rate and nothing
+  else, and while the film plays the new speed is heard at once. The frame's hold is a
+  row of beats: tap the third to hold for three, + for longer. A line says the film's
+  frames, beats and length as they change, and under it the whole film lies as a ruler,
+  a block to a frame as wide as its hold, the frame on screen marked and title cards
+  hollow; a tap on a block goes to its frame. "More timing" keeps how Play runs, what a
+  hold applies to and the marks. Tapping Timing again, or Back, puts it away
+- **Frames** is the whole film as a sheet of numbered thumbnails, with each frame's hold
+  and its title cards marked. A tap on a frame opens it in Review. Holding one starts a
+  selection: taps add and remove frames, next to each other or not, and a finger dragged
+  on from the hold selects the run it crosses. The selection can be copied, cut, moved,
+  deleted or held together. After Copy, Cut or Move the sheet waits for a place: a tap on
+  the left or right half of a frame puts the marker before or after it, and "Paste 4
+  here" puts them there. "Paste into another film" lists the films: paste at the end of
+  one, or open it and choose the place. Each of these is one journaled reorder and one
+  step of the history of the film it changes, whatever was selected (`FramePick.kt`,
+  with tests that kill each at every step). The sheet decodes only the thumbnails on
+  screen, off the main thread, into a cache of a fixed size
+- Playback at the real timing, over the marked range when there is one
+
+- **Title cards**: words on a white-on-black or black-on-white card, drawn at the film's
+  frame size and placed after the current frame for a length you choose. Edit it again
+  from the same menu
+- **Adjust picture**: brightness, contrast and color for one frame or a marked run. It is
+  stored beside the frame and applied at export, on the phone and in the ffmpeg recipe;
+  the photographs are never changed, and Reset takes it off
+- **Flicker report**: measures every frame's brightness, lists the ones that stand out
+  from their neighbors, and can match them. Matching stores an Adjust correction rather
+  than editing the photos, and Undo match puts it back. Title cards are left out of the
+  measurement
+- **Sound track and dope sheet**: add a sound file (kept as it came, or converted to AAC)
+  and it is cut at the film's end in the export. The dope sheet lays the film against the
+  waveform, with a ruler and a cell for each frame; you can mark beats and write a label
+  of up to twelve characters, such as a mouth shape, on a frame. Frames not shot yet can
+  carry planning labels, and the sheet says "not shot yet" for them
+
+Settings are arranged by the moment they are wanted, in three short places:
+
+- **Tools**, one tap from the shown controls (Controls, then Tools, from the hidden
+  ones): what is switched while shooting, as a sheet over the live picture, so guides,
+  the level, the histogram, focus peaking and the marks show the moment they are
+  switched. It stands along the bottom of a phone held upright and down the right-hand
+  side of one on its side, and never takes more than half of the picture. Each tool is
+  one chip that carries its name and its state together ("Level · On", "Interval · 2s"),
+  moss while it is on. Self-timer, interval and test shots; manual controls, focus lock,
+  focus peaking, histogram and focus pull; guides, level, the reference picture and drawn
+  marks with their path increments. Back, a tap on the picture, or its Close puts it
+  away; Settings is a quiet link at its foot.
+- **Film**, opened by the film's name in Review and on Export (and from Settings): the
+  film's name, typed in place, its note, its sound track, importing pictures, the
+  delivery aspect and green screen, then every film as a poster card.
+- **Settings**: how the camera and the app behave, set once and left. Resolution, raw,
+  shutter sound and the camera-movement warning; rotate preview; the onion skin's look,
+  the Play chip (how many frames, and how it plays them) and resting the screen;
+  gestures and About.
+
+How many onion-skin frames to show is the camera's own Onion button (1, 2, 3, off).
+Rows that help another (calibrate the level, undo or clear marks, tune the green
+screen, the live matte, restore the previous lock) appear under it only while they
+can do something.
+
+On the Film page each film shows its first frame, its length and its rate, with the open
+one outlined. A name says when a thing was shot and nothing about what it is. Whole films
+are handled from each card's ⋯ menu (Rename, Duplicate, Delete). Delete's confirmation
+names the frame count — a name is a name, but "104 frames" is an afternoon — and the
+film then waits in **Recently deleted**, a quiet entry at the foot of the films, for 30
+days, with Restore and Delete now; after that it is removed for good. Restore brings it
+back whole, its Undo history included. Duplicate copies everything except the derived
+and the discarded, checks there is room, and refuses rather than half-copying onto a
+full card.
