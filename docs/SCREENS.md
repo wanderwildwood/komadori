@@ -93,7 +93,7 @@ E Ink screen too.
   over the live view at the film's own timing, in a loop until it is stopped. While it
   plays the chip reads Stop; the shutter stops it too, and takes its frame with the same
   press. Settings can have it go back and forth instead, or play once
-- **Reference picture** held faintly over the live view, with its strength set in Tools.
+- **Reference pictures** held faintly over the live view: up to three layers, each with its own strength and its own shown or hidden, set in Tools.
   It belongs to the film and is never part of a frame or an export
 - **Shoot-day safeguards.** Before an interval run the app estimates how long the battery
   and the card will last and warns when either would run out within six hours; the

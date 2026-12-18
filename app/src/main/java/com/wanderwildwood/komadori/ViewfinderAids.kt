@@ -10,13 +10,14 @@ import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import java.io.File
 
 /**
  * The viewfinder's three aids, kept out of CaptureActivity: the Play chip (quick play
- * of the last few frames), live punch-in zoom, and the reference still.
+ * of the last few frames), live punch-in zoom, and the reference layers.
  *
  * What the activity gives it is [Host]; what it gives back is a [layer] that holds
  * every picture-anchored view, a [playChip] for the bar and a [zoomChip] to place.
@@ -194,32 +195,41 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
         return maxOf(dm.widthPixels, dm.heightPixels)
     }
 
-    /** Show (or clear) the open film's reference still. Called whenever a film is opened. */
+    /** Show (or clear) the open film's reference layers. Called whenever a film is opened. */
     fun loadReference() {
         val dir = host.projectDir()
         val mine = ++refGen
-        if (!ReferenceStill.has(dir)) { refView.setPicture(null); return }
-        val d = dir!!
-        val strength = ReferenceStill.readStrength(d)
+        val slots = ReferenceStill.slots(dir)
+        for (slot in 0 until ReferenceStill.SLOTS) if (slot !in slots) refView.setPicture(slot, null)
+        if (dir == null || slots.isEmpty()) return
+        val states = slots.associateWith { ReferenceStill.readLayer(dir, it) }
         Thread {
-            val bmp = ReferenceStill.load(d, targetPx(), targetPx())
-            host.runOnUi {
-                if (mine != refGen) { bmp?.recycle(); return@runOnUi }
-                refView.strength = strength
-                refView.setPicture(bmp)
+            for (slot in slots) {
+                val bmp = runCatching { ReferenceStill.load(dir, slot, targetPx(), targetPx()) }.getOrNull()
+                host.runOnUi {
+                    if (mine != refGen) { bmp?.recycle(); return@runOnUi }
+                    refView.setLayer(slot, states.getValue(slot))
+                    refView.setPicture(slot, bmp)
+                }
             }
         }.start()
     }
 
-    /** The picker's answer: copy it into the film, then show it. */
+    /** The slot the picker was opened for; none means the first free one. */
+    private var pickSlot = -1
+
+    /** The picker's answer: copy it into the film as a layer, then show it. */
     fun onPicked(uri: Uri) {
         val dir = host.requireProjectDir()
+        val slot = pickSlot.takeIf { it in 0 until ReferenceStill.SLOTS }
+            ?: ReferenceStill.firstFree(ReferenceStill.slots(dir)) ?: 0
+        pickSlot = -1
         Thread {
-            val ok = ReferenceStill.import(ctx, uri, dir, targetPx(), targetPx())
+            val ok = ReferenceStill.import(ctx, uri, dir, slot, targetPx(), targetPx())
             host.runOnUi {
                 if (ok) {
-                    // A new picture starts at the default; the old strength was for the old one.
-                    ReferenceStill.writeStrength(dir, ReferenceStill.DEFAULT_STRENGTH)
+                    // A new picture starts shown at the default; the old strength was for the old one.
+                    ReferenceStill.writeLayer(dir, slot, ReferenceStill.Layer())
                     loadReference()
                     host.say(ctx.getString(R.string.ref_set))
                 } else host.say(ctx.getString(R.string.ref_failed))
@@ -227,61 +237,93 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
         }.start()
     }
 
-    /** Settings, Framing, Reference picture: pick, strength, remove. */
+    private fun pickFor(slot: Int) {
+        pickSlot = slot
+        host.startPicker(ReferenceStill.pickIntent(), ReferenceStill.REQUEST)
+    }
+
+    /** Tools, Framing, Reference pictures: each layer's shown, strength, change and remove; add. */
     fun openReferenceDialog() {
         val dir = host.projectDir()
-        val has = ReferenceStill.has(dir)
+        val slots = ReferenceStill.slots(dir)
         val col = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20f), dp(8f), dp(20f), dp(4f))
         }
         val dialog = arrayOfNulls<AlertDialog>(1)
         col.addView(TextView(ctx).apply {
-            text = ctx.getString(if (has) R.string.ref_have else R.string.ref_none)
+            text = ctx.getString(if (slots.isEmpty()) R.string.ref_none else R.string.ref_have)
             setTextColor(Earth.TEXT)
             textSize = 14f
         })
-        col.addView(Button(ctx).apply {
-            text = ctx.getString(R.string.ref_pick)
-            setOnClickListener {
-                dialog[0]?.dismiss()
-                host.startPicker(ReferenceStill.pickIntent(), ReferenceStill.REQUEST)
+        if (dir != null) slots.forEachIndexed { n, slot ->
+            var state = ReferenceStill.readLayer(dir, slot)
+            val label = TextView(ctx).apply {
+                setTextColor(Earth.TEXT); textSize = 14f
+                setPadding(0, dp(12f), 0, 0)
             }
-        })
-        if (has && dir != null) {
-            val label = TextView(ctx).apply { setTextColor(Earth.TEXT); textSize = 14f }
-            fun paint(p: Int) { label.text = ctx.getString(R.string.ref_strength, p) }
-            val start = ReferenceStill.readStrength(dir)
-            paint(start)
+            fun paint() {
+                label.text = ctx.getString(
+                    if (state.shown) R.string.ref_layer else R.string.ref_layer_hidden, n + 1, state.strength)
+            }
+            fun apply(next: ReferenceStill.Layer, save: Boolean) {
+                state = next
+                paint()
+                refView.setLayer(slot, next)
+                if (save) ReferenceStill.writeLayer(dir, slot, next)
+            }
+            paint()
             col.addView(label)
             col.addView(SeekBar(ctx).apply {
                 max = 100
-                progress = start
+                progress = state.strength
                 setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
                     override fun onProgressChanged(sb: SeekBar?, v: Int, fromUser: Boolean) {
-                        paint(v); refView.strength = v
+                        if (fromUser) apply(state.copy(strength = v), save = false)
                     }
                     override fun onStartTrackingTouch(sb: SeekBar?) {}
                     override fun onStopTrackingTouch(sb: SeekBar?) {
-                        ReferenceStill.writeStrength(dir, refView.strength)
+                        ReferenceStill.writeLayer(dir, slot, state)
                     }
                 })
             })
+            val row = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+            fun button(textId: Int, onTap: (Button) -> Unit) = Button(ctx).apply {
+                isAllCaps = false
+                text = ctx.getString(textId)
+                setOnClickListener { onTap(this) }
+                row.addView(this, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            }
+            button(if (state.shown) R.string.ref_hide else R.string.ref_show) { b ->
+                apply(state.copy(shown = !state.shown), save = true)
+                b.text = ctx.getString(if (state.shown) R.string.ref_hide else R.string.ref_show)
+            }
+            button(R.string.ref_change) {
+                dialog[0]?.dismiss()
+                pickFor(slot)
+            }
+            button(R.string.ref_remove) {
+                ReferenceStill.remove(dir, slot)
+                // Clears this slot at once and cancels any load still on its way to it.
+                loadReference()
+                dialog[0]?.dismiss()
+                host.say(ctx.getString(R.string.ref_removed))
+            }
+            col.addView(row)
+        }
+        ReferenceStill.firstFree(slots)?.let { free ->
             col.addView(Button(ctx).apply {
                 isAllCaps = false
-                text = ctx.getString(R.string.ref_remove)
+                text = ctx.getString(if (slots.isEmpty()) R.string.ref_pick else R.string.ref_add)
                 setOnClickListener {
-                    ReferenceStill.remove(dir)
-                    refGen++
-                    refView.setPicture(null)
                     dialog[0]?.dismiss()
-                    host.say(ctx.getString(R.string.ref_removed))
+                    pickFor(free)
                 }
             })
         }
         dialog[0] = host.show(AlertDialog.Builder(ctx)
             .setTitle(ctx.getString(R.string.ref_title))
-            .setView(col)
+            .setView(ScrollView(ctx).apply { addView(col) })
             .setNegativeButton(ctx.getString(R.string.bar_close), null))
     }
 

@@ -3036,7 +3036,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 495
+        val EXPECTED_CHECKS = 500
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -4500,6 +4500,59 @@ class CaptureActivity : Activity() {
                 "${ReferenceVideo.has(refVideoDir)} ${refVideo.box.visibility}")
             movieFile?.delete()
             if (refVideoFromReview) openReview()
+        })
+        // ---- Reference layers (12-18): the film's own first frame, copied in three times
+        // as its three layers. Five checks, all unconditional; the film ends with none.
+        var layersDir: File? = null
+        steps.add("reference layers: three pictures copied into the film" to {
+            layersDir = requireProjectDir()
+            val dir = layersDir!!
+            val src = frames().firstOrNull()
+            val px = maxOf(resources.displayMetrics.widthPixels, resources.displayMetrics.heightPixels)
+            busy = true
+            Thread {
+                if (src != null) for (slot in 0 until ReferenceStill.SLOTS) {
+                    ReferenceStill.import(this, android.net.Uri.fromFile(src), dir, slot, px, px)
+                }
+                ReferenceStill.writeLayer(dir, 1, ReferenceStill.Layer(70, false))
+                runOnUiThread { aids.loadReference() }
+                // The pictures are decoded off the main thread: wait for all three, not for ever.
+                val until = SystemClock.uptimeMillis() + 8000
+                while (aids.refView.pictureCount < ReferenceStill.SLOTS && SystemClock.uptimeMillis() < until) Thread.sleep(50)
+                runOnUiThread { busy = false }
+            }.start()
+        })
+        steps.add("reference layers: each has its own strength and its own shown or hidden" to {
+            val dir = layersDir!!
+            check("layers: three copied into the film and all three held over the picture",
+                ReferenceStill.slots(dir) == listOf(0, 1, 2) && aids.refView.pictureCount == 3,
+                "${ReferenceStill.slots(dir)} ${aids.refView.pictureCount}")
+            check("layers: the second is hidden at its own strength, the others shown at the default",
+                aids.refView.layer(1) == ReferenceStill.Layer(70, false) &&
+                    aids.refView.layer(0) == ReferenceStill.Layer() && aids.refView.layer(2) == ReferenceStill.Layer(),
+                "${aids.refView.layer(0)} ${aids.refView.layer(1)} ${aids.refView.layer(2)}")
+            check("layers: Tools says two of three are shown",
+                settingRowState(SettingId.REFERENCE).value == getString(R.string.set_ref_count, 2, 3) &&
+                    toolActive(SettingId.REFERENCE),
+                settingRowState(SettingId.REFERENCE).value)
+            ReferenceStill.remove(dir, 0)
+            aids.loadReference()
+            check("layers: the first removed, the other two keep their places and the first place is free",
+                ReferenceStill.slots(dir) == listOf(1, 2) && !aids.refView.hasPicture(0) &&
+                    ReferenceStill.firstFree(ReferenceStill.slots(dir)) == 0 &&
+                    ReferenceStill.readLayer(dir, 1) == ReferenceStill.Layer(70, false),
+                "${ReferenceStill.slots(dir)} ${aids.refView.hasPicture(0)} ${ReferenceStill.readLayer(dir, 1)}")
+        })
+        steps.add("reference layers: removed, the film is as it began" to {
+            val dir = layersDir!!
+            for (slot in 0 until ReferenceStill.SLOTS) ReferenceStill.remove(dir, slot)
+            aids.loadReference()
+            val left = dir.list()?.filter { it.startsWith("reference") && !it.startsWith("reference_video") }.orEmpty()
+            check("layers: all removed, nothing left in the film, nothing shown and Tools says none",
+                left.isEmpty() && !aids.refView.hasPicture && aids.refView.visibility == View.GONE &&
+                    settingRowState(SettingId.REFERENCE).value == getString(R.string.set_none) &&
+                    !toolActive(SettingId.REFERENCE),
+                "$left ${aids.refView.hasPicture} ${settingRowState(SettingId.REFERENCE).value}")
         })
         // ---- Monitor (12-15): a private presentation display, made here, stands in for
         // a USB-C monitor. Nine checks, all unconditional; the display is gone at the end
@@ -7204,6 +7257,17 @@ class CaptureActivity : Activity() {
         override fun openSettings() = this@CaptureActivity.openSettings()
     }
 
+    /** The Reference pictures row's value: none, set, hidden, or how many of them show. */
+    private fun referenceSummary(): String {
+        val have = ReferenceStill.slots(projectDir).size
+        val shown = ReferenceStill.shownCount(projectDir)
+        return when {
+            have == 0 -> getString(R.string.set_none)
+            have == 1 -> getString(if (shown == 1) R.string.set_ref_has else R.string.set_ref_hidden)
+            else -> getString(R.string.set_ref_count, shown, have)
+        }
+    }
+
     /**
      * Whether what a Tools chip sets is doing something now, for the chips that are not
      * plain switches: lit like a switch that is on, so the sheet shows at a glance what
@@ -7218,7 +7282,7 @@ class CaptureActivity : Activity() {
         SettingId.FOCUS_LOCK -> focusLockedAt != null
         SettingId.FOCUS_PULL -> pullActive
         SettingId.GUIDES -> guides.mode != GuideView.Mode.NONE
-        SettingId.REFERENCE -> projectDir?.let { ReferenceStill.has(it) } == true
+        SettingId.REFERENCE -> ReferenceStill.shownCount(projectDir) > 0
         SettingId.REFERENCE_VIDEO -> projectDir?.let { ReferenceVideo.has(it) } == true
         SettingId.PATH_INCREMENTS -> ::marks.isInitialized && marks.incrementCount > 1
         else -> false
@@ -7319,9 +7383,7 @@ class CaptureActivity : Activity() {
             SettingId.CALIBRATE_LEVEL -> SettingRow(id)
             SettingId.CLEAR_CALIBRATION -> SettingRow(id)
             SettingId.ROTATE_PREVIEW -> SettingRow(id, value = SettingsFormat.degrees(rotationNudge))
-            SettingId.REFERENCE -> SettingRow(id, value = getString(
-                if (projectDir?.let { ReferenceStill.has(it) } == true) R.string.set_ref_has
-                else R.string.set_none))
+            SettingId.REFERENCE -> SettingRow(id, value = referenceSummary())
             SettingId.REFERENCE_VIDEO -> SettingRow(id, value = getString(
                 if (projectDir?.let { ReferenceVideo.has(it) } == true) R.string.set_ref_has
                 else R.string.set_none))
