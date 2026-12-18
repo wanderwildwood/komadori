@@ -42,12 +42,17 @@ data class ExportOptions(
     val fadeIn: FadeTo = FadeTo.NONE,
     val fadeOut: FadeTo = FadeTo.NONE,
     val length: FadeLength = FadeLength.ONE,
+    /** How loud the narration and the film's own sound are in the movie, in percent ([Narration.LEVELS]). */
+    val voiceLevel: Int = Narration.DEFAULT_LEVEL,
+    val soundLevel: Int = Narration.DEFAULT_LEVEL,
 ) {
     val hasFades get() = fadeIn != FadeTo.NONE || fadeOut != FadeTo.NONE
 
-    /** The lines written into timing.txt. */
+    /** The lines written into timing.txt. A loudness is written only when it is not the usual one. */
     fun encode(): String =
-        "make=${make.key}\nfadein=${fadeIn.key}\nfadeout=${fadeOut.key}\nfadelen=${length.key}\n"
+        "make=${make.key}\nfadein=${fadeIn.key}\nfadeout=${fadeOut.key}\nfadelen=${length.key}\n" +
+            (if (voiceLevel != Narration.DEFAULT_LEVEL) "voicelevel=$voiceLevel\n" else "") +
+            (if (soundLevel != Narration.DEFAULT_LEVEL) "soundlevel=$soundLevel\n" else "")
 
     /** One line of timing.txt applied to these options; the same options if it is not one of theirs. */
     fun withLine(line: String): ExportOptions = when {
@@ -55,6 +60,8 @@ data class ExportOptions(
         line.startsWith("fadein=") -> copy(fadeIn = FadeTo.of(line.removePrefix("fadein=")))
         line.startsWith("fadeout=") -> copy(fadeOut = FadeTo.of(line.removePrefix("fadeout=")))
         line.startsWith("fadelen=") -> copy(length = FadeLength.of(line.removePrefix("fadelen=")))
+        line.startsWith("voicelevel=") -> copy(voiceLevel = Narration.level(line.removePrefix("voicelevel=").trim().toIntOrNull()))
+        line.startsWith("soundlevel=") -> copy(soundLevel = Narration.level(line.removePrefix("soundlevel=").trim().toIntOrNull()))
         else -> this
     }
 }

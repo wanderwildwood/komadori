@@ -72,6 +72,14 @@ class Mp4Encoder(private val job: Job) : FilmEncoder {
         val options: ExportOptions = ExportOptions(),
         /** Where in [sound] these frames start, when they are one scene of a longer film. */
         val soundStartUs: Long = 0L,
+        /**
+         * Makes the track to carry in place of [sound]: the film's sound and its
+         * narration mixed ([NarrationMix]). Run on the worker, before the first
+         * picture; it starts with the movie's first frame, so [soundStartUs] is not
+         * applied to it. A mix that fails fails the export: a movie that has quietly
+         * lost its narration is worse than no movie.
+         */
+        val mix: ((cancelled: () -> Boolean) -> File)? = null,
     )
 
     sealed class Result {
@@ -96,9 +104,14 @@ class Mp4Encoder(private val job: Job) : FilmEncoder {
         var input: Surface? = null
         var egl: EglInput? = null
         var muxer: MediaMuxer? = null
-        val audio = job.sound?.let { AudioPassthrough.open(it, job.soundStartUs) }
+        var audio: AudioPassthrough? = null
+        var mixed: File? = null
         var wroteAny = false
         try {
+            mixed = job.mix?.invoke { cancelled }
+            if (cancelled) return Result.Cancelled
+            audio = mixed?.let { AudioPassthrough.open(it) ?: error("the mixed sound could not be read") }
+                ?: job.sound?.let { AudioPassthrough.open(it, job.soundStartUs) }
             val fmt = MediaFormat.createVideoFormat(MIME, size.w, size.h).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT,
                     MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
@@ -172,6 +185,8 @@ class Mp4Encoder(private val job: Job) : FilmEncoder {
             if (!drain.started) return Result.Failed("the encoder produced nothing")
             mux.stop()
             return Result.Done(size, job.target.length(), audio != null)
+        } catch (_: SoundCodecs.Cancelled) {
+            return Result.Cancelled
         } catch (t: Throwable) {
             android.util.Log.e("komadori", "mp4 export failed", t)
             return Result.Failed(t.message ?: t.javaClass.simpleName)
@@ -184,6 +199,7 @@ class Mp4Encoder(private val job: Job) : FilmEncoder {
             // above must not be stopped twice; release covers both.
             runCatching { muxer?.release() }
             runCatching { audio?.close() }
+            runCatching { mixed?.delete() }
             if (!wroteAny || cancelled) runCatching { job.target.delete() }
         }
     }

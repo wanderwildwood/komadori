@@ -54,7 +54,7 @@
     <string name="about_links_head">Links</string>
 
     <string name="about_privacy_head">Privacy</string>
-    <string name="about_privacy">komadori sends nothing anywhere: it has no permission to use the internet. The camera is used only to take your pictures, and the vibration only to confirm a focus lock. Your films stay on this phone, in the app\'s own folder, until you export or delete them.</string>
+    <string name="about_privacy">komadori sends nothing anywhere: it has no permission to use the internet. The camera is used only to take your pictures, the microphone only while you record a line of narration, and the vibration only to confirm a focus lock. Your films stay on this phone, in the app\'s own folder, until you export or delete them.</string>
     <string name="about_terms_head">Terms</string>
     <string name="about_terms">komadori is provided as it is, without any warranty of any kind, as the GNU General Public License says, and you use it at your own risk. Keep a copy of anything you cannot do again.</string>
     <string name="about_credits_head">Credits</string>
@@ -607,6 +607,7 @@
     <string name="history_card_edit">changed the title card at frame %1$d</string>
     <string name="history_label">labeled frame %1$d</string>
     <string name="history_scene">changed the scene at frame %1$d</string>
+    <string name="history_voice">changed the narration at frame %1$d</string>
     <plurals name="history_flicker">
         <item quantity="one">evened out flicker on %1$d frame</item>
         <item quantity="other">evened out flicker on %1$d frames</item>
@@ -617,6 +618,30 @@
     </plurals>
     <string name="review_range">Range: copy, cut, paste, move…</string>
     <string name="review_scenes">Scenes…</string>
+    <string name="review_narration">Narration…</string>
+    <string name="voice_title_none">Narration  ·  no lines yet</string>
+    <plurals name="voice_title">
+        <item quantity="one">Narration  ·  %1$d line</item>
+        <item quantity="other">Narration  ·  %1$d lines</item>
+    </plurals>
+    <string name="voice_record">Record a line from frame %1$d</string>
+    <string name="voice_record_again">Record again from frame %1$d</string>
+    <string name="voice_line">Line at frame %1$d  ·  %2$s</string>
+    <string name="voice_level">Narration loudness: %1$d%%</string>
+    <string name="voice_sound_level">Film sound loudness: %1$d%%</string>
+    <string name="voice_hear">Hear it</string>
+    <string name="voice_delete">Delete this line</string>
+    <string name="voice_back">← Back to Narration</string>
+    <string name="voice_busy">record a line</string>
+    <string name="voice_recording">Recording. Speak now: Stop ends the line</string>
+    <string name="voice_recorded">Line recorded at frame %1$d  ·  %2$s</string>
+    <string name="voice_recorded_plain">Line put at frame %1$d</string>
+    <string name="voice_deleted">Line at frame %1$d deleted. Undo brings it back</string>
+    <string name="voice_nothing">Nothing was recorded</string>
+    <string name="voice_not_kept">The recording could not be kept</string>
+    <string name="voice_no_mic">The microphone could not be opened</string>
+    <string name="voice_allowed">The microphone is allowed. Record the line again</string>
+    <string name="voice_refused">Narration needs the microphone. Android\'s settings for komadori can allow it</string>
     <string name="scene_title_none">Scenes  ·  none yet</string>
     <plurals name="scene_title">
         <item quantity="one">Scenes  ·  %1$d</item>

@@ -8,6 +8,10 @@
     <!-- Do Not Disturb while shooting (Tools): the owner allows it in the system's own
          list first; nothing is changed until the switch is on. -->
     <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- Narration (Review, More): asked for the first time a line is recorded, and the
+         microphone is open only while one is. The recording stays in the film's folder. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="true" />
 
     <queries>

@@ -6,12 +6,18 @@ That is the whole policy. The rest of this page is the evidence for it.
 
 ## What it asks for, and why
 
-`app/src/main/AndroidManifest.xml` declares two permissions, and `INTERNET` is not among them.
+`app/src/main/AndroidManifest.xml` declares four permissions, and `INTERNET` is not among them.
 
 - **Camera** (`CAMERA`): to take your pictures. The live picture is drawn on the screen and the
   frames you shoot are saved; nothing else is kept.
+- **Microphone** (`RECORD_AUDIO`): to record a line of narration, when you ask for one in
+  Review. Android asks you the first time. The microphone is open only while a line is being
+  recorded, and the recording is a file in the film's own folder, like its frames.
 - **Vibration** (`VIBRATE`): one short tick that confirms a focus lock, so it can be felt
   without looking up from the puppet.
+- **Do Not Disturb** (`ACCESS_NOTIFICATION_POLICY`): for the Tools switch that keeps the phone
+  quiet while you shoot. Nothing changes until you turn the switch on and allow it in Android's
+  own list, and the phone is put back as it was when you leave the app.
 
 ## Where your films are
 

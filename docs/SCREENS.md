@@ -118,7 +118,7 @@ and reads Stop while the film runs; hold Prev or Next for the first or last fram
 then two labeled groups of four, one tap each: **Frame 12** (Reshoot, Insert, Move, Delete)
 for the frame on screen, and **Film** (Timing, Frames, Export, More). Everything else that
 can be done to a frame is under More: Hold, Copy, Cut, Paste, Adjust picture, the title
-card, the flicker report, the dope sheet, Range and the exposure and movement checks. No
+card, the flicker report, the dope sheet, Range, Scenes, Narration and the exposure and movement checks. No
 button on these lines is less than 48dp high. Each keeps its word, with its line-drawn
 icon over it; Timing, whose name has the film's rate under it, has its icon beside the two
 lines, and where a button has room for only one of the two, the word stays. On a phone on its side everything but the picture is a
@@ -254,3 +254,25 @@ days, with Restore and Delete now; after that it is removed for good. Restore br
 back whole, its Undo history included. Duplicate copies everything except the derived
 and the discarded, checks there is room, and refuses rather than half-copying onto a
 full card.
+
+### Scenes
+
+A scene is a name on the frame it starts at, and it runs to the frame before the next
+name. The name is part of the frame's own record, so the scene's start goes wherever the
+frame goes. More › Scenes starts one at the frame on screen and lists the film's scenes
+(name, frames, length); a scene can be gone to, renamed, moved earlier or later as one
+undoable reorder, joined to the scene before, or exported alone as a movie or a GIF with
+the part of the film's sound that plays under it. Review's status line names the scene
+the frame is in. The command list for a computer and the exposure-pass movies are still
+made of the whole film.
+
+### Narration
+
+More › Narration records a line: the microphone opens and the film plays once from the
+frame on screen to its end; Stop ends the line. A line is a sound file in the film's
+folder and a number on the frame it starts at, so it starts where its frame is after any
+edit, and each line is heard, recorded again or deleted alone (Undo brings a deleted line
+back). Review plays a line when playback reaches its frame. The movie Export makes mixes
+the film's sound and the lines, each at its own loudness (25% to 200%, set in the same
+menu). The command list for a computer carries the film's sound only.
+

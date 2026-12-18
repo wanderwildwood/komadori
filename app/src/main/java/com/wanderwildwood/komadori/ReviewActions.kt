@@ -60,6 +60,8 @@ enum class ReviewAction(val place: Place) {
     RANGE(Place.MORE),
     // Scenes (12-18): name where a scene starts, jump between scenes, move or export one.
     SCENES(Place.MORE),
+    // Narration (12-18): record a line while the film plays, hear, redo or delete one, set the loudness.
+    NARRATION(Place.MORE),
     // Takes (12-15): shoot the frame or the marked stretch again, keeping what was there;
     // and swap between the takes of a stretch.
     RETAKE(Place.MORE),

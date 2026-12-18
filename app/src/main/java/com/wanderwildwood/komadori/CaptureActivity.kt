@@ -642,6 +642,7 @@ class CaptureActivity : Activity() {
         // The resumed sequence may carry marks; they belong to it, not to the session.
         loadMarks()
         aids.loadReference()
+        projectDir?.let { clearOldVoices(it) }
         refVideo.load()
         refreshToggles()
 
@@ -653,6 +654,11 @@ class CaptureActivity : Activity() {
     }
 
     override fun onRequestPermissionsResult(rc: Int, p: Array<out String>, r: IntArray) {
+        if (rc == REQ_MICROPHONE) {
+            say(getString(if (r.isNotEmpty() && r[0] == PackageManager.PERMISSION_GRANTED)
+                R.string.voice_allowed else R.string.voice_refused))
+            return
+        }
         if (r.isNotEmpty() && r[0] == PackageManager.PERMISSION_GRANTED) begin()
         else status.text = "Camera permission is required."
     }
@@ -3036,7 +3042,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 506
+        val EXPECTED_CHECKS = 513
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -4593,6 +4599,81 @@ class CaptureActivity : Activity() {
                 scenes().isEmpty() && !timing().contains("scene=") && frames().map { md5(it) } == before,
                 "${scenes()}")
             if (!wasOpen) closeReview()
+        })
+        // ---- Narration (12-18): a tone stands in for a voice. Seven checks, all
+        // unconditional; the film ends with no line and no line's file.
+        var voiceId = 0
+        var voiceMixMs = -1L
+        var voicePcm = ShortArray(0)
+        var voiceRate = 0
+        var voiceErr = ""
+        steps.add("narration: a line is made, and mixed half a second into two seconds of silence" to {
+            val dir = requireProjectDir()
+            FrameData.fit(frameMeta, holds.size)
+            voiceId = Narration.nextId(dir.list()?.toList().orEmpty(), frameMeta)
+            val line = File(dir, Narration.fileName(voiceId))
+            val scratch = externalCacheDir ?: cacheDir
+            busy = true
+            Thread {
+                runCatching {
+                    val w = SoundCodecs.AacWriter(line, PcmMix.RATE, 1)
+                    val tone = ShortArray(PcmMix.RATE) {
+                        (Math.sin(it * 2 * Math.PI * 440 / PcmMix.RATE) * 12000).toInt().toShort() }
+                    try { w.write(tone, tone.size); w.finish() } finally { w.release() }
+                    val mixed = NarrationMix(scratch).run(NarrationMix.Job(null, 0L, 100,
+                        listOf(line to 500_000L), 100, 2_000_000L))
+                    voiceMixMs = android.media.MediaMetadataRetriever().let { r ->
+                        try {
+                            r.setDataSource(mixed.path)
+                            r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong() ?: -1L
+                        } finally { r.release() }
+                    }
+                    val got = ArrayList<Short>()
+                    SoundCodecs.decode(mixed, { false }, { rate, _ -> voiceRate = rate },
+                        { pcm, n -> for (k in 0 until n) got.add(pcm[k]) })
+                    voicePcm = got.toShortArray()
+                    mixed.delete()
+                }.onFailure { voiceErr = "$it" }
+                runOnUiThread { busy = false }
+            }.start()
+        })
+        steps.add("narration: the line sits on its frame, is heard where it was placed, and comes back after a delete" to {
+            val dir = requireProjectDir()
+            fun timing() = runCatching { File(dir, "timing.txt").readText() }.getOrDefault("")
+            fun peak(fromMs: Int, toMs: Int): Int {
+                val a = (fromMs.toLong() * voiceRate / 1000).toInt().coerceIn(0, voicePcm.size)
+                val b = (toMs.toLong() * voiceRate / 1000).toInt().coerceIn(a, voicePcm.size)
+                var m = 0
+                for (k in a until b) m = maxOf(m, Math.abs(voicePcm[k].toInt()))
+                return m
+            }
+            check("narration: the mix is a track as long as the movie",
+                voiceErr.isEmpty() && voiceMixMs in 1900..2150, "$voiceMixMs ms $voiceErr")
+            check("narration: silence, then the line from half a second in for its second, then silence",
+                voiceRate == PcmMix.RATE && peak(0, 400) < 600 && peak(700, 1400) > 6000 && peak(1700, 2000) < 600,
+                "rate $voiceRate, peaks ${peak(0, 400)} ${peak(700, 1400)} ${peak(1700, 2000)} of ${voicePcm.size}")
+            setVoice(1, voiceId, quiet = true)
+            check("narration: the line is on frame 2, with its sound, and in the film's timing",
+                voiceLines() == listOf(Narration.Line(1, voiceId)) && timing().contains("voice=$voiceId"),
+                "${voiceLines()}")
+            check("narration: Export mixes a film that has a line, and carries a film without one as it is",
+                voiceMixFor(frames().indices, null, 0L, baseFps) != null &&
+                    voiceMixFor(0..0, null, 0L, baseFps) == null, "")
+            setVoice(1, 0, quiet = true)
+            val line = File(dir, Narration.fileName(voiceId))
+            val gone = File(dir, line.name + Narration.GONE)
+            check("narration: deleted, the line is off its frame and its sound is set aside, not gone",
+                voiceLines().isEmpty() && !line.exists() && gone.isFile && !timing().contains("voice="),
+                "${voiceLines()} ${line.exists()} ${gone.isFile}")
+            setVoice(1, voiceId, quiet = true)
+            check("narration: put back on its frame, its sound comes back with it",
+                voiceLines() == listOf(Narration.Line(1, voiceId)) && line.isFile && !gone.exists(),
+                "${voiceLines()} ${line.isFile} ${gone.exists()}")
+            setVoice(1, 0, quiet = true)
+            gone.delete(); line.delete()
+            check("narration: and taken away for good, the film has no line and no line's file",
+                voiceLines().isEmpty() && dir.list().orEmpty().none { Narration.idOf(it) != null } &&
+                    !timing().contains("voice="), "${dir.list()?.filter { Narration.idOf(it) != null }}")
         })
         // ---- Monitor (12-15): a private presentation display, made here, stands in for
         // a USB-C monitor. Nine checks, all unconditional; the display is gone at the end
@@ -10119,8 +10200,9 @@ class CaptureActivity : Activity() {
             mp4Flow.start({ out -> GifEncoder(GifEncoder.Job(fs, holdList, fps, size, out, filter, options)) },
                 "gif", target)
         } else {
+            val mix = voiceMixFor(part, sound, soundStartUs, fps)
             mp4Flow.start({ out -> Mp4Encoder(Mp4Encoder.Job(fs, holdList, fps, size, out, filter, sound, options,
-                soundStartUs)) }, "mp4", target)
+                soundStartUs, mix)) }, "mp4", target)
         }
     }
 
@@ -11468,6 +11550,10 @@ class CaptureActivity : Activity() {
         // the current frame instead of advancing.
         playJustStarted = false
         ui.removeCallbacks(playTick)
+        // A line being recorded ends with the playback it was spoken over, and a line
+        // being heard stops with it.
+        endVoiceRecording()
+        stopVoice()
     }
 
     private fun togglePlay() {
@@ -11526,7 +11612,9 @@ class CaptureActivity : Activity() {
 
         // Play only the marked range when one is set: judging a two-second beat by
         // watching the whole film round again is most of why nobody does it.
-        val span = playSpan(fs.size)
+        // A line is recorded over the film as it runs from its frame to the end, once,
+        // whatever is marked.
+        val span = if (voiceRec != null) fs.indices else playSpan(fs.size)
         val lo = span.first
         val hi = span.last
 
@@ -11538,11 +11626,15 @@ class CaptureActivity : Activity() {
             reviewImage.setImageBitmap(small(fs[reviewIndex]))
             updateReviewLabel(fs)
             followStrip()
+            hearVoiceAt(reviewIndex)
             ui.removeCallbacks(playTick)
             ui.postDelayed(playTick, (1000L * holdAt(reviewIndex)) / baseFps)
             return
         }
+        // The film's last frame has been held its time: the line ends there.
+        if (voiceRec != null && reviewIndex >= hi) { togglePlay(); return }
         reviewIndex = when {
+            voiceRec != null -> reviewIndex + 1
             playMode == PlayMode.LOOP -> if (reviewIndex >= hi) lo else reviewIndex + 1
             playForward && reviewIndex >= hi -> { playForward = false; (hi - 1).coerceAtLeast(lo) }
             !playForward && reviewIndex <= lo -> { playForward = true; (lo + 1).coerceAtMost(hi) }
@@ -11552,6 +11644,7 @@ class CaptureActivity : Activity() {
         reviewImage.setImageBitmap(small(fs[reviewIndex]))
         updateReviewLabel(fs)
         followStrip()
+        if (playForward) hearVoiceAt(reviewIndex)
         // Each frame is held for its own duration, so playback shows the real timing.
         // Removed before posting. Nine places set playing = false without removing a
         // queued tick, so pausing and playing again left the old chain queued and
@@ -12258,6 +12351,254 @@ class CaptureActivity : Activity() {
         }
     }
 
+    // ------------------------------------------------------- narration (12-18)
+
+    private val REQ_MICROPHONE = 2
+
+    /** A line being recorded: the recorder, the file it writes, the frame it starts at, and when it began. */
+    private class VoiceRec(val recorder: android.media.MediaRecorder, val file: File, val frame: Int, val dir: File,
+        val startedAt: Long)
+    private var voiceRec: VoiceRec? = null
+    private var voicePlayer: android.media.MediaPlayer? = null
+    private val voiceLengths = HashMap<String, Long>()
+
+    private fun voiceFile(dir: File, id: Int) = File(dir, Narration.fileName(id))
+
+    /**
+     * A line's file, brought back from its set-aside name when Undo has put the line
+     * back on its frame; null when the film has no such file (a frame pasted from
+     * another film carries a number and no sound).
+     */
+    private fun voiceFileOrNull(dir: File?, id: Int): File? {
+        if (dir == null || id <= 0) return null
+        val f = voiceFile(dir, id)
+        if (f.isFile) return f
+        val gone = File(dir, f.name + Narration.GONE)
+        return if (gone.isFile && gone.renameTo(f)) f else null
+    }
+
+    /** The film's lines that have their sound, in the order they start. */
+    private fun voiceLines(): List<Narration.Line> {
+        FrameData.fit(frameMeta, holds.size)
+        val dir = projectDir
+        return Narration.lines(frameMeta, frames().size).filter { voiceFileOrNull(dir, it.id) != null }
+    }
+
+    private fun voiceMillis(f: File): Long = voiceLengths.getOrPut("${f.path}:${f.length()}") {
+        runCatching {
+            android.media.MediaMetadataRetriever().let { r ->
+                try {
+                    r.setDataSource(f.path)
+                    r.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLong()
+                } finally { r.release() }
+            }
+        }.getOrNull() ?: 0L
+    }
+
+    private fun voiceLine(l: Narration.Line): String {
+        val f = voiceFileOrNull(projectDir, l.id)
+        return getString(R.string.voice_line, l.frame + 1, Length.ofMicros((f?.let { voiceMillis(it) } ?: 0L) * 1000))
+    }
+
+    /** More › Narration: record from this frame, the lines there are, and how loud each track is. */
+    private fun openNarrationMenu() {
+        haltPlayback()
+        val n = frames().size
+        if (n == 0) { say(getString(R.string.scene_no_frames)); return }
+        val here = reviewIndex.coerceIn(0, n - 1)
+        val lines = voiceLines()
+        val acts = mutableListOf<MenuItem>()
+        acts += MenuItem(getString(
+            if (lines.any { it.frame == here }) R.string.voice_record_again else R.string.voice_record, here + 1)) {
+            startVoiceRecording(here)
+        }
+        for (l in lines) acts += MenuItem(voiceLine(l)) {
+            reviewIndex = l.frame
+            showReviewFrame()
+            openVoiceLineMenu(l)
+        }
+        acts += MenuItem(getString(R.string.voice_level, exportOptions.voiceLevel)) {
+            exportOptions = exportOptions.copy(voiceLevel = Narration.nextLevel(exportOptions.voiceLevel))
+            saveTimings()
+            openNarrationMenu()
+        }
+        if (projectDir?.let { Soundtrack.find(it) } != null)
+            acts += MenuItem(getString(R.string.voice_sound_level, exportOptions.soundLevel)) {
+                exportOptions = exportOptions.copy(soundLevel = Narration.nextLevel(exportOptions.soundLevel))
+                saveTimings()
+                openNarrationMenu()
+            }
+        acts += MenuItem(getString(R.string.review_back_to_more)) { openFrameMenu() }
+        showMenuInBar(
+            if (lines.isEmpty()) getString(R.string.voice_title_none)
+            else resources.getQuantityString(R.plurals.voice_title, lines.size, lines.size), acts)
+    }
+
+    private fun openVoiceLineMenu(l: Narration.Line) {
+        val acts = mutableListOf<MenuItem>()
+        acts += MenuItem(getString(R.string.voice_hear)) { hearVoice(l.id); openVoiceLineMenu(l) }
+        acts += MenuItem(getString(R.string.voice_record_again, l.frame + 1)) { startVoiceRecording(l.frame) }
+        acts += MenuItem(getString(R.string.voice_delete)) { if (setVoice(l.frame, 0)) openNarrationMenu() }
+        acts += MenuItem(getString(R.string.voice_back)) { stopVoice(); openNarrationMenu() }
+        showMenuInBar(voiceLine(l), acts)
+    }
+
+    /** Play one line by itself, at the narration's loudness as far as the phone's player goes. */
+    private fun hearVoice(id: Int) {
+        stopVoice()
+        val f = voiceFileOrNull(projectDir, id) ?: return
+        runCatching {
+            val mp = android.media.MediaPlayer()
+            voicePlayer = mp
+            mp.setDataSource(f.path)
+            val v = PcmMix.gain(exportOptions.voiceLevel).coerceAtMost(1f)
+            mp.setVolume(v, v)
+            mp.setOnCompletionListener { if (voicePlayer === it) stopVoice() }
+            mp.prepare()
+            mp.start()
+        }.onFailure { stopVoice() }
+    }
+
+    /** Playback has reached frame [i]: a line that starts there is heard, unless one is being recorded. */
+    private fun hearVoiceAt(i: Int) {
+        if (voiceRec != null) return
+        val id = metaAt(i).voice
+        if (id > 0) hearVoice(id)
+    }
+
+    private fun stopVoice() {
+        val mp = voicePlayer ?: return
+        voicePlayer = null
+        runCatching { mp.stop() }
+        runCatching { mp.release() }
+    }
+
+    /**
+     * Record a line from [frame]: the microphone opens, and the film plays once from
+     * that frame to its end while it listens. Stop, or the film's end, ends the line.
+     */
+    private fun startVoiceRecording(frame: Int) {
+        haltPlayback()
+        stopVoice()
+        if (blockedByWork(getString(R.string.voice_busy))) return
+        val dir = projectDir ?: return
+        val n = frames().size
+        if (frame !in 0 until n) return
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MICROPHONE)
+            return
+        }
+        val file = File(dir, ".voice-recording.m4a")
+        file.delete()
+        @Suppress("DEPRECATION")
+        val rec = if (android.os.Build.VERSION.SDK_INT >= 31) android.media.MediaRecorder(this)
+            else android.media.MediaRecorder()
+        // A recorder that nothing stopped still closes the microphone by itself. Twice
+        // the film from here and five seconds, not the film's own length: a slow phone
+        // plays slower than the film runs (the test Kompakt took 1.1 s over 0.6 s of
+        // film), and the line ends when the playback does, not when a clock says so.
+        val leftMs = Mp4Plan.durationUs((frame until n).map { holdAt(it) }, baseFps) / 1000 * 2 + 5000
+        val ok = runCatching {
+            rec.setAudioSource(android.media.MediaRecorder.AudioSource.MIC)
+            rec.setOutputFormat(android.media.MediaRecorder.OutputFormat.MPEG_4)
+            rec.setAudioEncoder(android.media.MediaRecorder.AudioEncoder.AAC)
+            rec.setAudioSamplingRate(PcmMix.RATE)
+            rec.setAudioChannels(1)
+            rec.setAudioEncodingBitRate(128_000)
+            rec.setMaxDuration(leftMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
+            rec.setOutputFile(file.path)
+            rec.setOnInfoListener { _, what, _ ->
+                if (what == android.media.MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED)
+                    runOnUiThread { if (playing) togglePlay() else endVoiceRecording() }
+            }
+            rec.prepare()
+            rec.start()
+        }.isSuccess
+        if (!ok) {
+            runCatching { rec.release() }
+            file.delete()
+            say(getString(R.string.voice_no_mic), warn = true)
+            return
+        }
+        voiceRec = VoiceRec(rec, file, frame, dir, SystemClock.uptimeMillis())
+        closeInBar()
+        reviewIndex = frame
+        playing = true
+        stripCompactByHand = stripCompact
+        setStripCompact(true)
+        playForward = true
+        playJustStarted = true
+        setPlayingChrome(true)
+        say(getString(R.string.voice_recording))
+        playLoop()
+    }
+
+    /** Close the microphone and keep what it heard as the line on its frame. Nothing happens when none is open. */
+    private fun endVoiceRecording() {
+        val r = voiceRec ?: return
+        voiceRec = null
+        val whole = runCatching { r.recorder.stop() }.isSuccess
+        runCatching { r.recorder.release() }
+        val tooShort = SystemClock.uptimeMillis() - r.startedAt < 300
+        if (!whole || tooShort || r.file.length() == 0L || projectDir != r.dir || r.frame !in holds.indices) {
+            android.util.Log.i("komadori.voice", "nothing kept: stopped whole=$whole, too short=$tooShort, ${r.file.length()} bytes")
+            r.file.delete()
+            say(getString(R.string.voice_nothing))
+            return
+        }
+        FrameData.fit(frameMeta, holds.size)
+        val id = Narration.nextId(r.dir.list()?.toList().orEmpty(), frameMeta)
+        val target = voiceFile(r.dir, id)
+        if (!r.file.renameTo(target)) { r.file.delete(); say(getString(R.string.voice_not_kept), warn = true); return }
+        if (!setVoice(r.frame, id, quiet = true)) { target.delete(); return }
+        android.util.Log.i("komadori.voice", "line $id at frame ${r.frame + 1}: ${voiceMillis(target)} ms, ${target.length()} bytes")
+        say(getString(R.string.voice_recorded, r.frame + 1, Length.ofMicros(voiceMillis(target) * 1000)))
+    }
+
+    /**
+     * Put line [id] on [frame], or with 0 take its line away. The line that was there
+     * is set aside under its `.gone` name, where Undo finds it. One step of history.
+     */
+    private fun setVoice(frame: Int, id: Int, quiet: Boolean = false): Boolean {
+        val dir = projectDir ?: return false
+        if (frame !in holds.indices) return false
+        FrameData.fit(frameMeta, holds.size)
+        val was = frameMeta[frame].voice
+        if (was == id) return true
+        val next = frameMeta.toMutableList()
+        next[frame] = next[frame].copy(voice = id)
+        if (!editMeta(holds.toList(), next, History.What(History.Kind.VOICE, listOf(frame + 1)))) return false
+        // Only when no other frame still speaks it: a copied frame carries the same line.
+        if (was > 0 && next.none { it.voice == was })
+            voiceFile(dir, was).let { f -> if (f.isFile) f.renameTo(File(dir, f.name + Narration.GONE)) }
+        if (!quiet) say(getString(if (id == 0) R.string.voice_deleted else R.string.voice_recorded_plain, frame + 1))
+        return true
+    }
+
+    /** Set-aside lines older than [Narration.KEEP_GONE_DAYS] are let go when their film is opened. */
+    private fun clearOldVoices(dir: File) {
+        val cutoff = System.currentTimeMillis() - Narration.KEEP_GONE_DAYS * 86_400_000L
+        dir.listFiles { f: File -> f.isFile && f.name.endsWith(Narration.GONE) && Narration.idOf(f.name) != null &&
+            f.lastModified() < cutoff }?.forEach { it.delete() }
+        File(dir, ".voice-recording.m4a").delete()
+    }
+
+    /**
+     * What Export mixes for the frames of [part]: null when the film's sound can be
+     * carried across as it is (no line starts in these frames and its loudness is the usual one).
+     */
+    private fun voiceMixFor(part: IntRange, sound: File?, soundStartUs: Long, fps: Int): ((() -> Boolean) -> File)? {
+        val dir = projectDir ?: return null
+        val placed = Narration.placed(voiceLines(), ::holdAt, fps, part)
+            .mapNotNull { p -> voiceFileOrNull(dir, p.id)?.let { it to p.startUs } }
+        if (!Narration.needsMix(sound != null, exportOptions.soundLevel,
+                placed.map { Narration.Placed(0, it.second) })) return null
+        val job = NarrationMix.Job(sound, soundStartUs, exportOptions.soundLevel, placed, exportOptions.voiceLevel,
+            Mp4Plan.durationUs(part.map { holdAt(it) }, fps))
+        val scratch = externalCacheDir ?: cacheDir
+        return { cancelled -> NarrationMix(scratch).run(job, cancelled) }
+    }
+
     // ------------------------------------------------------- scenes (12-18)
 
     /** The film's scenes as it stands; empty when no frame starts one. */
@@ -12616,6 +12957,7 @@ class CaptureActivity : Activity() {
         ReviewAction.MOVE_TO -> named(R.string.review_move_to) { askMoveTo() }
         ReviewAction.RANGE -> named(R.string.review_range) { openRangeMenu() }
         ReviewAction.SCENES -> named(R.string.review_scenes) { openScenesMenu() }
+        ReviewAction.NARRATION -> named(R.string.review_narration) { openNarrationMenu() }
         ReviewAction.MATCH_EXPOSURE -> named(R.string.review_match) { matchNeighbours() }
         ReviewAction.RESTORE_EXPOSURE -> named(R.string.review_restore) { restoreOriginal() }
         ReviewAction.CHECK_DRIFT -> named(R.string.review_drift) { reportDrift() }
@@ -13134,6 +13476,7 @@ class CaptureActivity : Activity() {
             History.Kind.TAKE_OUT -> getString(R.string.history_take_out, n(0) + 1, n(0) + n(1))
             History.Kind.TAKE_SWAP -> getString(R.string.history_take_swap, n(0) + 1)
             History.Kind.SCENE -> getString(R.string.history_scene, n(0))
+            History.Kind.VOICE -> getString(R.string.history_voice, n(0))
             History.Kind.REVERSE -> getString(R.string.history_reverse, n(0), n(1))
             History.Kind.REVERSE_SET -> resources.getQuantityString(R.plurals.history_reverse_set, n(1), n(1))
             History.Kind.REVERSE_COPY -> getString(R.string.history_reverse_copy, n(0), n(1))
@@ -14222,6 +14565,7 @@ class CaptureActivity : Activity() {
         applyAspect()
         loadMarks()
         aids.loadReference()
+        projectDir?.let { clearOldVoices(it) }
         refVideo.load()
         markIn = null; markOut = null
         refreshOnion()
@@ -16215,6 +16559,10 @@ class CaptureActivity : Activity() {
     override fun onPause() {
         super.onPause()
         inFront = false
+        // The microphone is never left open behind another app.
+        if (voiceRec != null) haltPlayback()
+        endVoiceRecording()
+        stopVoice()
         // The camera, and its light, are let go below; no timer is left behind.
         bash.stop()
         quietSet(quiet.leave(quietGranted(), quietNow()))
@@ -16531,6 +16879,20 @@ class CaptureActivity : Activity() {
                 // invisibly cannot be proved dead.
                 android.util.Log.i("komadori.selftest",
                     "lock hook: ${if (controller.locked != null) "locked" else "did not lock"}")
+            }, 3500)
+        }
+        // --ei voice N opens Review and records a narration line from frame N with the
+        // real microphone, so the recorder can be tried on a phone that takes no taps.
+        // Said out loud, like every other hook; the line's own outcome is logged by
+        // endVoiceRecording under komadori.voice.
+        val voiceFrom = intent?.getIntExtra("voice", 0) ?: 0
+        if (voiceFrom > 0) {
+            intent?.removeExtra("voice")
+            ui.postDelayed({
+                if (!reviewOpen()) openReview()
+                startVoiceRecording(voiceFrom - 1)
+                android.util.Log.i("komadori.selftest",
+                    "voice hook: ${if (voiceRec != null) "recording from frame $voiceFrom" else "did not start"}")
             }, 3500)
         }
         selfTestCancelled = false

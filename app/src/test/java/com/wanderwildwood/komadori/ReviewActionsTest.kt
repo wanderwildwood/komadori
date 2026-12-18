@@ -107,12 +107,12 @@ class ReviewActionsTest {
         // Cut back (in the frame's group) and Kept cuts came with Cut back, 12-14; Kept cuts
         // moved from More to the film's group as Cuts on 12-15, shown while a cut is kept.
         // Retake and Takes came with Takes, 12-15, in More after Range.
-        // Scenes came 12-18, in More straight after Range.
+        // Scenes came 12-18, in More straight after Range, and Narration after it.
         assertEquals(setOf(ReviewAction.MOVE, ReviewAction.MORE, ReviewAction.MOVE_TO,
             ReviewAction.TIMING, ReviewAction.FRAMES,
             ReviewAction.HOLD, ReviewAction.COPY, ReviewAction.CUT, ReviewAction.PASTE,
             ReviewAction.CUT_BACK, ReviewAction.KEPT_CUTS,
-            ReviewAction.RETAKE, ReviewAction.TAKES, ReviewAction.SCENES), added)
+            ReviewAction.RETAKE, ReviewAction.TAKES, ReviewAction.SCENES, ReviewAction.NARRATION), added)
         assertEquals(2, ReviewActions.taps(ReviewAction.MOVE_TO))
         assertEquals("the old list had eighteen entries, one of them now the Undo button", 17, former.size)
         // Only the two exports share an action, and they share it on purpose.

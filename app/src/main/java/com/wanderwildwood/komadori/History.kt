@@ -87,7 +87,9 @@ object History {
          */
         TAKE_SWAP,
         /** Scenes (12-18): a scene named, renamed or joined to the one before, at frame N. args: N. */
-        SCENE;
+        SCENE,
+        /** Narration (12-18): a line recorded, recorded again or deleted at frame N. args: N. */
+        VOICE;
 
         /** Whether what a done step of this kind took out is a kept cut, not only Undo's. */
         val keepsCut get() = this == CUT_BACK || this == CUT_SWAP || isTake
