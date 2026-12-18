@@ -144,7 +144,7 @@ For updates, add this repository to [Obtainium](https://github.com/ImranR98/Obta
 
 Tested on the Xiaomi 17 Ultra, Pixel 4a and Mudita Kompakt.
 
-How it works, with pictures: <https://wanderthe.dev/stop-motion/>
+How it works, with pictures: <https://wanderthe.dev/komadori/>
 
 ## Build
 
