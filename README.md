@@ -140,7 +140,9 @@ Download [komadori.apk](https://github.com/wanderwildwood/komadori/releases/late
 and open it on the phone. Android 12 or later. That link always points at the newest
 release, and each release has a `.sha256` beside the APK.
 
-For updates, add this repository to [Obtainium](https://github.com/ImranR98/Obtainium).
+For updates, use [Obtainium](https://github.com/ImranR98/Obtainium): on the phone,
+[add komadori to Obtainium](https://apps.obtainium.imranr.dev/redirect?r=obtainium://add/https://github.com/wanderwildwood/komadori) in one tap,
+or paste this repository's address into it.
 
 Tested on the Xiaomi 17 Ultra, Pixel 4a and Mudita Kompakt.
 
