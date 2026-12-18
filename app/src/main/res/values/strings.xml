@@ -606,6 +606,7 @@
     <string name="history_card_add">added a title card as frame %1$d</string>
     <string name="history_card_edit">changed the title card at frame %1$d</string>
     <string name="history_label">labeled frame %1$d</string>
+    <string name="history_scene">changed the scene at frame %1$d</string>
     <plurals name="history_flicker">
         <item quantity="one">evened out flicker on %1$d frame</item>
         <item quantity="other">evened out flicker on %1$d frames</item>
@@ -615,6 +616,36 @@
         <item quantity="other">put back the flicker adjustments of %1$d frames</item>
     </plurals>
     <string name="review_range">Range: copy, cut, paste, move…</string>
+    <string name="review_scenes">Scenes…</string>
+    <string name="scene_title_none">Scenes  ·  none yet</string>
+    <plurals name="scene_title">
+        <item quantity="one">Scenes  ·  %1$d</item>
+        <item quantity="other">Scenes  ·  %1$d</item>
+    </plurals>
+    <string name="scene_no_frames">No frames yet.</string>
+    <string name="scene_start_here">Start a scene at frame %1$d…</string>
+    <string name="scene_line">%1$s  ·  %2$d-%3$d  ·  %4$s</string>
+    <string name="scene_opening">Opening</string>
+    <string name="scene_default">Scene %1$d</string>
+    <string name="scene_name_title">Scene starting at frame %1$d</string>
+    <string name="scene_name_hint">A name for this scene</string>
+    <string name="scene_name_ok">Name it</string>
+    <string name="scene_name_empty">A scene needs a name</string>
+    <string name="scene_name_it">Name it…</string>
+    <string name="scene_rename">Rename…</string>
+    <string name="scene_move_earlier">Move earlier</string>
+    <string name="scene_move_later">Move later</string>
+    <string name="scene_export">Export this scene</string>
+    <string name="scene_join">Join to the scene before</string>
+    <string name="scene_unname">Take its name away</string>
+    <string name="scene_back">← Back to Scenes</string>
+    <string name="scene_busy">change the scenes</string>
+    <string name="scene_started">Scene “%1$s” starts at frame %2$d</string>
+    <string name="scene_renamed">Scene renamed “%1$s”</string>
+    <string name="scene_removed">“%1$s” no longer starts a scene. Its frames are where they were</string>
+    <string name="scene_moved_earlier">“%1$s” moved earlier</string>
+    <string name="scene_moved_later">“%1$s” moved later</string>
+    <string name="scene_export_changed">The film changed while the file was being chosen. Nothing was exported: ask for the scene again</string>
     <string name="review_match">Match exposure to neighbors</string>
     <string name="review_restore">Restore original exposure</string>
     <string name="review_drift">Check drift across the film</string>

@@ -223,7 +223,12 @@ object SoundCodecs {
  * re-encode, no loss. Cut at the film's end; a track shorter than the film leaves
  * the rest silent.
  */
-class AudioPassthrough private constructor(private val ex: MediaExtractor, private val format: MediaFormat) {
+class AudioPassthrough private constructor(
+    private val ex: MediaExtractor,
+    private val format: MediaFormat,
+    /** Where in the track the film being made starts: one scene of a film starts part-way in. */
+    private val fromUs: Long = 0L,
+) {
 
     private var track = -1
     private var done = false
@@ -244,9 +249,14 @@ class AudioPassthrough private constructor(private val ex: MediaExtractor, priva
     fun writeUpTo(muxer: MediaMuxer, uptoUs: Long, endUs: Long, offsetUs: Long = 0L) {
         if (track < 0) return
         while (!done) {
-            // The film's clock: the sample's own time, moved later by [offsetUs].
-            val t = ex.sampleTime
-            if (t < 0 || t + offsetUs >= endUs) { done = true; return }
+            // The film's clock: the sample's own time, counted from where this film
+            // starts in the track, moved later by [offsetUs].
+            val own = ex.sampleTime
+            if (own < 0) { done = true; return }
+            // Sound from before this film's start (the seek lands on or before it).
+            if (own < fromUs) { ex.advance(); continue }
+            val t = own - fromUs
+            if (t + offsetUs >= endUs) { done = true; return }
             if (t + offsetUs > uptoUs) return
             buf.clear()
             val n = ex.readSampleData(buf, 0)
@@ -261,8 +271,8 @@ class AudioPassthrough private constructor(private val ex: MediaExtractor, priva
     fun close() = ex.release()
 
     companion object {
-        /** Null when [file] holds no AAC track to carry. */
-        fun open(file: File): AudioPassthrough? {
+        /** Null when [file] holds no AAC track to carry. [fromUs]: where in it the film starts. */
+        fun open(file: File, fromUs: Long = 0L): AudioPassthrough? {
             val ex = MediaExtractor()
             return try {
                 ex.setDataSource(file.path)
@@ -272,7 +282,8 @@ class AudioPassthrough private constructor(private val ex: MediaExtractor, priva
                     ex.release(); null
                 } else {
                     ex.selectTrack(t)
-                    AudioPassthrough(ex, fmt)
+                    if (fromUs > 0L) ex.seekTo(fromUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    AudioPassthrough(ex, fmt, fromUs.coerceAtLeast(0L))
                 }
             } catch (_: Throwable) {
                 ex.release(); null

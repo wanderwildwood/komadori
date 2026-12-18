@@ -58,6 +58,8 @@ enum class ReviewAction(val place: Place) {
     FLICKER(Place.MORE),
     DOPE_SHEET(Place.MORE),
     RANGE(Place.MORE),
+    // Scenes (12-18): name where a scene starts, jump between scenes, move or export one.
+    SCENES(Place.MORE),
     // Takes (12-15): shoot the frame or the marked stretch again, keeping what was there;
     // and swap between the takes of a stretch.
     RETAKE(Place.MORE),

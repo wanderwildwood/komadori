@@ -38,6 +38,16 @@ data class FrameMeta(
      * stretch can be found again wherever it has gone.
      */
     val take: TakeTag? = null,
+    /**
+     * The name of the scene that starts on this frame, or empty when none does
+     * ([Scenes], 12-18). On the frame, so the scene's start goes where the frame goes.
+     */
+    val scene: String = "",
+    /**
+     * The number of the narration line that starts on this frame, or 0 for none
+     * ([Narration], 12-18). On the frame, so the line starts where the frame is.
+     */
+    val voice: Int = 0,
 ) {
     val isDefault get() = this == NONE
 
@@ -72,6 +82,8 @@ object FrameData {
         m.card?.let { parts += "card=" + (if (it.dark) "d:" else "l:") + enc(it.text) }
         if (m.label.isNotEmpty()) parts += "label=" + enc(m.label)
         m.take?.let { parts += "take=${it.group}.${it.number}" }
+        if (m.scene.isNotEmpty()) parts += "scene=" + enc(m.scene)
+        if (m.voice > 0) parts += "voice=${m.voice}"
         if (!m.adjust.isIdentity) parts += "adj=" + listOf(
             m.adjust.brightness, m.adjust.contrast, m.adjust.saturation,
         ).joinToString(",") { java.lang.String.format(java.util.Locale.US, "%.3f", it) }
@@ -108,6 +120,8 @@ object FrameData {
                     m = m.copy(card = Card(text, dark))
                 }
                 "label" -> m = m.copy(label = dec(v) ?: return null)
+                "scene" -> m = m.copy(scene = dec(v) ?: return null)
+                "voice" -> m = m.copy(voice = v.toIntOrNull()?.takeIf { it > 0 } ?: return null)
                 "adj" -> {
                     // Parsed with toFloatOrNull, which reads only a point, and written
                     // in Locale.US for the same reason the export durations are.

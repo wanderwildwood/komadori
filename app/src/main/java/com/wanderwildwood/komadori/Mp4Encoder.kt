@@ -70,6 +70,8 @@ class Mp4Encoder(private val job: Job) : FilmEncoder {
         val sound: File? = null,
         /** Fades: extra pictures before and after the film, and the sound waits for the first. */
         val options: ExportOptions = ExportOptions(),
+        /** Where in [sound] these frames start, when they are one scene of a longer film. */
+        val soundStartUs: Long = 0L,
     )
 
     sealed class Result {
@@ -94,7 +96,7 @@ class Mp4Encoder(private val job: Job) : FilmEncoder {
         var input: Surface? = null
         var egl: EglInput? = null
         var muxer: MediaMuxer? = null
-        val audio = job.sound?.let { AudioPassthrough.open(it) }
+        val audio = job.sound?.let { AudioPassthrough.open(it, job.soundStartUs) }
         var wroteAny = false
         try {
             val fmt = MediaFormat.createVideoFormat(MIME, size.w, size.h).apply {

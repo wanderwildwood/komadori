@@ -3036,7 +3036,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 500
+        val EXPECTED_CHECKS = 506
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -4553,6 +4553,46 @@ class CaptureActivity : Activity() {
                     settingRowState(SettingId.REFERENCE).value == getString(R.string.set_none) &&
                     !toolActive(SettingId.REFERENCE),
                 "$left ${aids.refView.hasPicture} ${settingRowState(SettingId.REFERENCE).value}")
+        })
+        // ---- Scenes (12-18): a scene named at the film's second frame, moved to the
+        // front and back again, then unnamed. Six checks, all unconditional; the film
+        // ends with its frames in the order it began and no scene.
+        steps.add("scenes: named, moved first, moved back and taken away" to {
+            val wasOpen = reviewOpen()
+            if (!wasOpen) openReview()
+            val dir = requireProjectDir()
+            val n = frames().size
+            fun md5(f: File): String = java.security.MessageDigest.getInstance("MD5")
+                .digest(f.readBytes()).joinToString("") { "%02x".format(it) }
+            val before = frames().map { md5(it) }
+            fun timing() = runCatching { File(dir, "timing.txt").readText() }.getOrDefault("")
+            check("scenes: a film with no named frame has none, and Review names none",
+                scenes().isEmpty() && sceneWord().isEmpty(), "${scenes()} '${sceneWord()}'")
+            setScene(1, "Two")
+            check("scenes: a name on frame 2 makes two scenes, and it is in the film's timing",
+                scenes() == listOf(Scenes.Scene("", 0, 0), Scenes.Scene("Two", 1, n - 1)) &&
+                    timing().contains("scene=Two"), "${scenes()}")
+            reviewIndex = 0; showReviewFrame()
+            val first = reviewLabel.text.toString()
+            reviewIndex = 1; showReviewFrame()
+            val second = reviewLabel.text.toString()
+            check("scenes: Review's line says which scene the frame is in",
+                first.contains(getString(R.string.scene_opening)) && second.contains("Two") && !first.contains("Two"),
+                "'$first' '$second'")
+            moveScene(1, earlier = true)
+            check("scenes: moved earlier, its frames come first and the opening is named",
+                frames().map { md5(it) } == before.drop(1) + before.take(1) &&
+                    scenes() == listOf(Scenes.Scene("Two", 0, n - 2),
+                        Scenes.Scene(getString(R.string.scene_opening), n - 1, n - 1)),
+                "${scenes()}")
+            moveScene(1, earlier = true)
+            check("scenes: moved back, every frame is where it began",
+                frames().map { md5(it) } == before && scenes().map { it.first } == listOf(0, 1), "${scenes()}")
+            setScene(0, ""); setScene(1, "")
+            check("scenes: both names taken away, no scene is left and no frame has moved",
+                scenes().isEmpty() && !timing().contains("scene=") && frames().map { md5(it) } == before,
+                "${scenes()}")
+            if (!wasOpen) closeReview()
         })
         // ---- Monitor (12-15): a private presentation display, made here, stands in for
         // a USB-C monitor. Nine checks, all unconditional; the display is gone at the end
@@ -9966,6 +10006,9 @@ class CaptureActivity : Activity() {
      */
     private var exportWritten = false
 
+    /** The preference that holds a scene export across the file picker ([Scenes.remembered]). */
+    private val SCENE_EXPORT_KEY = "sceneExport"
+
     // ------------------------------------------------------- MP4 on the phone
 
     private val mp4Flow by lazy {
@@ -9976,17 +10019,44 @@ class CaptureActivity : Activity() {
         }
     }
 
-    /** Ask where the film should go, as a movie or a GIF; the export itself starts when the picker answers. */
-    private fun startMp4Export() {
+    /**
+     * Ask where the film should go, as a movie or a GIF; the export itself starts when
+     * the picker answers. With [scene], only that scene's frames are made, under the
+     * film's name and the scene's.
+     */
+    private fun startMp4Export(scene: Scenes.Scene? = null) {
         playing = false
         if (blockedByWork("export it")) return
         val dir = projectDir
         if (dir == null || frames().isEmpty()) { say(getString(R.string.mp4_no_frames)); return }
+        // Which frames the answer is for, kept where a killed app would still find it:
+        // a whole film must never be written into a file named for one scene.
+        rememberText(SCENE_EXPORT_KEY, scene?.let { Scenes.remembered(it, frames().size) } ?: "")
+        val name = if (scene == null) dir.name else "${dir.name} - ${Scenes.fileWord(sceneName(scene))}"
         val gif = exportOptions.make == Make.GIF
         runCatching {
-            if (gif) startActivityForResult(Pickers.createGif("${dir.name}.gif"), Pickers.REQ_EXPORT_GIF)
-            else startActivityForResult(Pickers.createMp4("${dir.name}.mp4"), Pickers.REQ_EXPORT_MP4)
+            if (gif) startActivityForResult(Pickers.createGif("$name.gif"), Pickers.REQ_EXPORT_GIF)
+            else startActivityForResult(Pickers.createMp4("$name.mp4"), Pickers.REQ_EXPORT_MP4)
         }.onFailure { say(getString(R.string.no_picker)) }
+    }
+
+    /**
+     * The frames the export the picker has just answered is for: null for the whole
+     * film. Read once and forgotten. A scene asked for in a film that has since
+     * changed length is refused (the caller says so) rather than guessed at.
+     */
+    private fun takeSceneExport(): Pair<Boolean, IntRange?> {
+        val text = getPreferences(MODE_PRIVATE).getString(SCENE_EXPORT_KEY, "").orEmpty()
+        rememberText(SCENE_EXPORT_KEY, "")
+        if (text.isEmpty()) return true to null
+        val r = Scenes.recall(text, frames().size)
+        return (r != null) to r
+    }
+
+    private fun exportPicked(uri: android.net.Uri, make: Make) {
+        val (ok, range) = takeSceneExport()
+        if (!ok) { say(getString(R.string.scene_export_changed), warn = true); return }
+        runMp4Export(uri, make, range)
     }
 
     /** The answers from the pickers the newer features open. True when handled. */
@@ -9994,11 +10064,13 @@ class CaptureActivity : Activity() {
         when (requestCode) {
             Pickers.REQ_EXPORT_MP4 -> {
                 val uri = data?.data
-                if (resultCode == RESULT_OK && uri != null) runMp4Export(uri, Make.MOVIE)
+                if (resultCode == RESULT_OK && uri != null) exportPicked(uri, Make.MOVIE)
+                else rememberText(SCENE_EXPORT_KEY, "")
             }
             Pickers.REQ_EXPORT_GIF -> {
                 val uri = data?.data
-                if (resultCode == RESULT_OK && uri != null) runMp4Export(uri, Make.GIF)
+                if (resultCode == RESULT_OK && uri != null) exportPicked(uri, Make.GIF)
+                else rememberText(SCENE_EXPORT_KEY, "")
             }
             Pickers.REQ_SOUND -> {
                 val uri = data?.data
@@ -10019,30 +10091,36 @@ class CaptureActivity : Activity() {
      * The frames, holds and rate are copied now, and `busy` holds every edit off
      * until the export finishes, so the film cannot renumber under the worker.
      */
-    private fun runMp4Export(target: android.net.Uri, make: Make) {
+    private fun runMp4Export(target: android.net.Uri, make: Make, only: IntRange? = null) {
         if (blockedByWork("export it")) return
-        val fs = frames()
-        if (fs.isEmpty()) { say(getString(R.string.mp4_no_frames)); return }
+        val all = frames()
+        if (all.isEmpty()) { say(getString(R.string.mp4_no_frames)); return }
+        // One scene: its frames only. The size is still the whole film's, so every
+        // scene of a film comes out the same shape and they can be joined afterwards.
+        val part = only?.takeIf { it.first >= 0 && it.last < all.size && it.first <= it.last } ?: all.indices
+        val fs = part.map { all[it] }
         // The film's size, as the desktop export has it ([Export.fit]): frames from two
         // lenses differ by sixteen pixels, and the encoder crops each one to this
         // shape rather than squashing it; the smaller frames of an auto-shoot run are
         // the same shape, and the encoder scales each one up to it.
-        val common = Export.fit(fs.mapNotNull { frameSize(it) })?.size
+        val common = Export.fit(all.mapNotNull { frameSize(it) })?.size
             ?: run { say(getString(R.string.mp4_no_size), true); return }
         val ratio = ASPECTS.getOrElse(aspectIndex) { ASPECTS[0] }.second
         val size = Mp4Plan.deliverySize(Mp4Plan.Dims(common.w, common.h), ratio)
-        val holdList = fs.indices.map { holdAt(it) }
-        val adjusts = fs.indices.map { metaAt(it).adjust }
+        val holdList = part.map { holdAt(it) }
+        val adjusts = part.map { metaAt(it).adjust }
         val sound = projectDir?.let { Soundtrack.find(it) }
         val fps = baseFps
+        // The sound a scene carries is the part of the track that plays under it.
+        val soundStartUs = Mp4Plan.durationUs((0 until part.first).map { holdAt(it) }, fps)
         val options = exportOptions
         val filter = { i: Int -> ColorAdjust.colorFilter(adjusts.getOrElse(i) { Adjust.NONE }) }
         if (make == Make.GIF) {
             mp4Flow.start({ out -> GifEncoder(GifEncoder.Job(fs, holdList, fps, size, out, filter, options)) },
                 "gif", target)
         } else {
-            mp4Flow.start({ out -> Mp4Encoder(Mp4Encoder.Job(fs, holdList, fps, size, out, filter, sound, options)) },
-                "mp4", target)
+            mp4Flow.start({ out -> Mp4Encoder(Mp4Encoder.Job(fs, holdList, fps, size, out, filter, sound, options,
+                soundStartUs)) }, "mp4", target)
         }
     }
 
@@ -11333,7 +11411,7 @@ class CaptureActivity : Activity() {
         // counts, not to a line of settings at the other end of the screen. Moved
         // rather than duplicated -- two places showing one number is how they drift.
         val seconds = Length.text(totalSeconds())
-        reviewLabel.text = "${baseFps}fps$held  ·  $what$mark  ·  $seconds"
+        reviewLabel.text = "${baseFps}fps$held  ·  $what$mark${sceneWord()}  ·  $seconds"
         if (::reviewUi.isInitialized) {
             val name = projectDir?.let { Films.displayName(it.name, getString(R.string.films_untitled)) } ?: ""
             reviewUi.showSummary(Films.short(name, REVIEW_NAME_MAX),
@@ -12180,6 +12258,144 @@ class CaptureActivity : Activity() {
         }
     }
 
+    // ------------------------------------------------------- scenes (12-18)
+
+    /** The film's scenes as it stands; empty when no frame starts one. */
+    private fun scenes(): List<Scenes.Scene> {
+        FrameData.fit(frameMeta, holds.size)
+        return Scenes.list(frameMeta, frames().size)
+    }
+
+    private fun sceneName(s: Scenes.Scene): String = if (s.opening) getString(R.string.scene_opening) else s.name
+
+    /** "Kitchen · 12-40 · 1.2s": a scene as a menu line. */
+    private fun sceneLine(s: Scenes.Scene): String = getString(R.string.scene_line, sceneName(s),
+        s.first + 1, s.last + 1, Length.of(Scenes.beats(s, ::holdAt), baseFps))
+
+    /**
+     * Review's status line names the scene the frame is in, once the film has scenes.
+     * Read on every frame of playback, so it walks back to the nearest name and no further.
+     */
+    private fun sceneWord(): String {
+        var i = reviewIndex.coerceAtMost(frameMeta.lastIndex)
+        while (i >= 0) {
+            val name = frameMeta[i].scene
+            if (name.isNotEmpty()) return "  ·  $name"
+            i--
+        }
+        return if (frameMeta.any { it.scene.isNotEmpty() }) "  ·  " + getString(R.string.scene_opening) else ""
+    }
+
+    /** More › Scenes: start one at this frame, or pick one to go to and act on. */
+    private fun openScenesMenu() {
+        playing = false
+        val n = frames().size
+        if (n == 0) { say(getString(R.string.scene_no_frames)); return }
+        val here = reviewIndex.coerceIn(0, n - 1)
+        val list = scenes()
+        val acts = mutableListOf<MenuItem>()
+        if (metaAt(here).scene.isEmpty())
+            acts += MenuItem(getString(R.string.scene_start_here, here + 1)) { askSceneName(here) }
+        list.forEachIndexed { k, s ->
+            acts += MenuItem(sceneLine(s)) {
+                reviewIndex = s.first
+                showReviewFrame()
+                openSceneMenu(k)
+            }
+        }
+        acts += MenuItem(getString(R.string.review_back_to_more)) { openFrameMenu() }
+        showMenuInBar(
+            if (list.isEmpty()) getString(R.string.scene_title_none)
+            else resources.getQuantityString(R.plurals.scene_title, list.size, list.size), acts)
+    }
+
+    /** One scene: rename, move, export, join to the one before. */
+    private fun openSceneMenu(k: Int) {
+        val list = scenes()
+        val s = list.getOrNull(k) ?: run { openScenesMenu(); return }
+        val acts = mutableListOf<MenuItem>()
+        acts += MenuItem(getString(if (s.opening) R.string.scene_name_it else R.string.scene_rename)) {
+            askSceneName(s.first)
+        }
+        if (k > 0) acts += MenuItem(getString(R.string.scene_move_earlier)) { moveScene(k, earlier = true) }
+        if (k < list.lastIndex) acts += MenuItem(getString(R.string.scene_move_later)) { moveScene(k, earlier = false) }
+        acts += MenuItem(getString(R.string.scene_export)) { startMp4Export(s) }
+        if (!s.opening) acts += MenuItem(getString(
+            if (k > 0) R.string.scene_join else R.string.scene_unname)) { setScene(s.first, "") }
+        acts += MenuItem(getString(R.string.scene_back)) { openScenesMenu() }
+        showMenuInBar(sceneLine(s), acts)
+    }
+
+    /** Ask for the name of the scene that starts at [frame]; what is there already is offered to change. */
+    private fun askSceneName(frame: Int) {
+        if (blockedByWork(getString(R.string.scene_busy))) return
+        val n = frames().size
+        if (frame !in 0 until n) return
+        FrameData.fit(frameMeta, holds.size)
+        val input = android.widget.EditText(this).apply {
+            setText(metaAt(frame).scene.ifEmpty {
+                getString(R.string.scene_default, Scenes.numberFor(frameMeta, n, frame)) })
+            hint = getString(R.string.scene_name_hint)
+            setSelectAllOnFocus(true)
+            filters = arrayOf(android.text.InputFilter.LengthFilter(Scenes.NAME_MAX))
+        }
+        val d = AlertDialog.Builder(this)
+            .setTitle(getString(R.string.scene_name_title, frame + 1))
+            .setView(input)
+            .setPositiveButton(R.string.scene_name_ok) { _, _ ->
+                val name = Scenes.clean(input.text.toString())
+                if (name.isEmpty()) say(getString(R.string.scene_name_empty))
+                else if (setScene(frame, name)) openScenesMenu()
+            }
+            .setNegativeButton(R.string.cancel, null)
+            .let { show(it) }
+        Typing.reachable(d, input, getString(R.string.scene_name_ok))
+    }
+
+    /** Name the scene that starts at [frame], or with an empty [name] take its start away. One step of history. */
+    private fun setScene(frame: Int, name: String): Boolean {
+        if (blockedByWork(getString(R.string.scene_busy)) || frame !in holds.indices) return false
+        FrameData.fit(frameMeta, holds.size)
+        val was = frameMeta[frame].scene
+        if (was == name) return true
+        val next = frameMeta.toMutableList()
+        next[frame] = next[frame].copy(scene = name)
+        if (!editMeta(holds.toList(), next, History.What(History.Kind.SCENE, listOf(frame + 1)))) return false
+        say(when {
+            name.isEmpty() -> getString(R.string.scene_removed, was)
+            was.isEmpty() -> getString(R.string.scene_started, name, frame + 1)
+            else -> getString(R.string.scene_renamed, name)
+        })
+        if (reviewOpen()) showReviewFrame()
+        return true
+    }
+
+    /**
+     * Scene [k] changes places with its neighbour: one reorder, so every frame's hold,
+     * data, raw and backups go with it, and one step of history.
+     */
+    private fun moveScene(k: Int, earlier: Boolean): Boolean {
+        playing = false
+        if (blockedByWork(getString(R.string.scene_busy))) return false
+        val dir = projectDir ?: return false
+        val list = scenes()
+        val mv = Scenes.move(list, k, earlier) ?: return false
+        val n = frames().size
+        val order = PickOrders.move(n, mv.picked, mv.gap)
+        val meta = frameMeta.toMutableList()
+        // The unnamed opening leaves first place: it is named, or its frames would
+        // join whichever scene they land behind and stop being a scene at all.
+        if (Scenes.moveNamesOpening(list, k, earlier) && meta.isNotEmpty())
+            meta[0] = meta[0].copy(scene = getString(R.string.scene_opening))
+        if (!applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
+                FrameData.after(order, meta, emptyList()), fromClipboard = false,
+                what = PickOrders.whatMove(mv.picked, mv.gap))) return false
+        reviewIndex = PickOrders.landing(n, mv.picked, mv.gap).coerceIn(0, maxOf(0, n - 1))
+        showReviewFrame()
+        say(getString(if (earlier) R.string.scene_moved_earlier else R.string.scene_moved_later, sceneName(list[k])))
+        return true
+    }
+
     /**
      * The clump, as one menu.
      *
@@ -12399,6 +12615,7 @@ class CaptureActivity : Activity() {
         ReviewAction.MOVE_LATER -> named(R.string.review_move_later) { moveFrame(1) }
         ReviewAction.MOVE_TO -> named(R.string.review_move_to) { askMoveTo() }
         ReviewAction.RANGE -> named(R.string.review_range) { openRangeMenu() }
+        ReviewAction.SCENES -> named(R.string.review_scenes) { openScenesMenu() }
         ReviewAction.MATCH_EXPOSURE -> named(R.string.review_match) { matchNeighbours() }
         ReviewAction.RESTORE_EXPOSURE -> named(R.string.review_restore) { restoreOriginal() }
         ReviewAction.CHECK_DRIFT -> named(R.string.review_drift) { reportDrift() }
@@ -12916,6 +13133,7 @@ class CaptureActivity : Activity() {
             History.Kind.CUT_SWAP -> getString(R.string.history_cut_swap, n(0))
             History.Kind.TAKE_OUT -> getString(R.string.history_take_out, n(0) + 1, n(0) + n(1))
             History.Kind.TAKE_SWAP -> getString(R.string.history_take_swap, n(0) + 1)
+            History.Kind.SCENE -> getString(R.string.history_scene, n(0))
             History.Kind.REVERSE -> getString(R.string.history_reverse, n(0), n(1))
             History.Kind.REVERSE_SET -> resources.getQuantityString(R.plurals.history_reverse_set, n(1), n(1))
             History.Kind.REVERSE_COPY -> getString(R.string.history_reverse_copy, n(0), n(1))
