@@ -23,6 +23,9 @@ class DopeTimelineView(context: Context) : View(context) {
         set(v) { field = v; invalidate() }
     var peaks: Peaks? = null
         set(v) { field = v; invalidate() }
+    /** False for a film with no sound: the waveform's lane is closed up and the frames sit at the top. */
+    var hasSound = true
+        set(v) { if (field != v) { field = v; invalidate() } }
     /** The label of frame [i], shot or planned; empty for none. */
     var labelOf: (Int) -> String = { "" }
     /** A plan label that lies under shot frame [i] (a hold grew over it), drawn dimmed beneath its label. */
@@ -57,7 +60,7 @@ class DopeTimelineView(context: Context) : View(context) {
     }
 
     /** Takes what the fixed lanes leave, so a short window shrinks the waveform, not the rest. */
-    private val waveH get() = (height - dp(98f)).coerceIn(dp(36f), dp(140f))
+    private val waveH get() = if (!hasSound) dp(6f) else (height - dp(98f)).coerceIn(dp(36f), dp(140f))
     private val rulerH get() = dp(28f)
     private val cellsH get() = dp(40f)
     private val labelsH get() = dp(30f)
@@ -126,7 +129,11 @@ class DopeTimelineView(context: Context) : View(context) {
         }
 
         // Cells and labels.
-        for (cell in DopeLogic.cells(grid, from, to)) {
+        // A note is a sentence now, wider than its frame: it runs on over the frames
+        // after it until the next one that has a note of its own (12-18).
+        val shown = DopeLogic.cells(grid, from, to)
+        val noted = shown.filter { labelOf(it.index).isNotEmpty() }.map { DopeLogic.xOf(it.startUs, from, pps) }
+        for (cell in shown) {
             val x0 = DopeLogic.xOf(cell.startUs, from, pps)
             val x1 = DopeLogic.xOf(cell.endUs, from, pps)
             val top = cellsTop + dp(2f)
@@ -146,10 +153,13 @@ class DopeTimelineView(context: Context) : View(context) {
             val label = labelOf(cell.index)
             if (label.isNotEmpty()) {
                 text.color = if (cell.shot) Earth.TEXT else grey
+                val right = DopeLogic.noteRight(x0, x1, noted, width.toFloat(), dp(10f), dp(4f))
                 c.save()
-                c.clipRect(x0, labelsTop, max(x1, x0 + dp(10f)), labelsTop + labelsH)
+                c.clipRect(x0, labelsTop, right, labelsTop + labelsH)
                 c.drawText(label, x0 + dp(3f), labelsTop + labelsH / 2 - dp(1f), text)
                 c.restore()
+                // Where it runs on, a small mark says which frame it belongs to.
+                if (right > x1 + 1f) c.drawLine(x0, labelsTop, x0, labelsTop + labelsH / 2, outline)
             }
             val planned = if (cell.shot) plannedUnder(cell.index) else ""
             if (planned.isNotEmpty()) {
@@ -165,7 +175,7 @@ class DopeTimelineView(context: Context) : View(context) {
         text.color = Earth.TEXT
 
         val hx = DopeLogic.xOf(playheadUs, from, pps)
-        c.drawLine(hx, 0f, hx, height.toFloat(), head)
+        c.drawLine(hx, 0f, hx, if (hasSound) height.toFloat() else labelsTop + labelsH, head)
     }
 
     // --------------------------------------------------------------- touch

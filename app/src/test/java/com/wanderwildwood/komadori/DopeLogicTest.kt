@@ -255,9 +255,82 @@ class DopeLogicTest {
     }
 
     @Test
-    fun `labels are trimmed, held to twelve characters and free of control characters`() {
+    fun `labels are trimmed, held to a sentence and free of control characters`() {
         assertEquals("O", DopeLogic.cleanLabel("  O \n"))
-        assertEquals("abcdefghijkl", DopeLogic.cleanLabel("abcdefghijklmnop"))
+        assertEquals("hand reaches the cup", DopeLogic.cleanLabel("hand reaches the cup"))
+        assertEquals(DopeLogic.NOTE_MAX, DopeLogic.cleanLabel("x".repeat(200)).length)
         assertEquals("", DopeLogic.cleanLabel("   "))
+    }
+
+    @Test
+    fun `a film with no sound gets room after its end to plan in, and a sound film does not`() {
+        val silent = DopeGrid(listOf(1, 1, 1, 1), 12, 0, ahead = DopeLogic.aheadBeats(12, hasSound = false))
+        assertEquals(4L + 120L, silent.totalBeats)
+        assertEquals(4, silent.shot)
+        assertFalse(silent.isShot(4))
+        assertEquals(0L, DopeLogic.aheadBeats(24, hasSound = true))
+        val sound = DopeGrid(listOf(1, 1, 1, 1), 12, 1_000_000, ahead = DopeLogic.aheadBeats(12, hasSound = true))
+        assertEquals(12L, sound.totalBeats)
+    }
+
+    @Test
+    fun `the sheet reaches past its last note, whatever else is shorter`() {
+        // A note at beat 300 of a 4-frame film: the sheet shows it, with room after it.
+        val g = DopeGrid(listOf(1, 1, 1, 1), 12, 0, planEnd = 301, ahead = 120)
+        assertEquals(421L, g.totalBeats)
+        assertEquals(300L, DopePlan.beatOfPlanned(g.timeline, 4 + 296))
+        // And a sound shorter than the notes does not hide them.
+        assertEquals(301L, DopeGrid(listOf(1, 1, 1, 1), 12, 1_000_000, planEnd = 301).totalBeats)
+    }
+
+    @Test
+    fun `the camera counts down to a note in shots and says now on the frame itself`() {
+        val plan = mapOf(10L to "blink starts", 30L to "hand reaches the cup")
+        assertEquals(DopePlan.Cue(3, "blink starts"), DopePlan.cue(plan, 7, 1))
+        assertEquals(DopePlan.Cue(1, "blink starts"), DopePlan.cue(plan, 9, 1))
+        assertEquals(DopePlan.Cue(0, "blink starts"), DopePlan.cue(plan, 10, 1))
+        // Past it, the next one is far off: nothing is said until it is near.
+        assertNull(DopePlan.cue(plan, 11, 1))
+        assertEquals(DopePlan.Cue(DopeLogic.CUE_AHEAD, "hand reaches the cup"), DopePlan.cue(plan, 30L - DopeLogic.CUE_AHEAD, 1))
+        assertNull(DopePlan.cue(plan, 31, 1))
+        assertNull(DopePlan.cue(emptyMap(), 0, 1))
+    }
+
+    @Test
+    fun `on twos the countdown is in shots, and a note inside a hold lands on that frame`() {
+        val plan = mapOf(11L to "blink starts")
+        // Frames start on 6, 8, 10: the one from 10 holds beats 10 and 11.
+        assertEquals(DopePlan.Cue(2, "blink starts"), DopePlan.cue(plan, 6, 2))
+        assertEquals(DopePlan.Cue(1, "blink starts"), DopePlan.cue(plan, 8, 2))
+        assertEquals(DopePlan.Cue(0, "blink starts"), DopePlan.cue(plan, 10, 2))
+        val dir = Files.createTempDirectory("dope").toFile()
+        try {
+            assertTrue(DopePlan.write(dir, plan))
+            assertEquals(DopePlan.Cue(0, "blink starts"), DopePlan.nextCue(dir, List(10) { 1 }, 24, 2))
+            // Shot on twos it takes the note; shot on ones the same frame would not.
+            assertEquals("", DopePlan.takeFor(dir, List(10) { 1 }, 24).label)
+            assertEquals("blink starts", DopePlan.takeFor(dir, List(10) { 1 }, 24, hold = 2).label)
+            assertNull(DopePlan.nextCue(dir, List(10) { 1 } + 2, 24, 2))
+        } finally { dir.deleteRecursively() }
+    }
+
+    @Test
+    fun `a long note is cut for the status line and a short one is not`() {
+        assertEquals("blink starts", DopeLogic.cueText("blink starts"))
+        val cut = DopeLogic.cueText("x".repeat(DopeLogic.NOTE_MAX))
+        assertEquals(DopeLogic.CUE_CHARS, cut.length)
+        assertTrue(cut.endsWith("…"))
+    }
+
+    @Test
+    fun `a note runs on to the next note or the edge, and is never narrower than its frame`() {
+        // Alone: to the edge of the view.
+        assertEquals(400f, DopeLogic.noteRight(10f, 20f, listOf(10f), 400f, 10f, 4f), 0f)
+        // Another note at 100: stops just short of it.
+        assertEquals(96f, DopeLogic.noteRight(10f, 20f, listOf(10f, 100f, 200f), 400f, 10f, 4f), 0f)
+        // A note on the very next frame: its own frame's width still.
+        assertEquals(20f, DopeLogic.noteRight(10f, 20f, listOf(10f, 20f), 400f, 10f, 4f), 0f)
+        // A sliver of a frame keeps the least width.
+        assertEquals(20f, DopeLogic.noteRight(10f, 12f, listOf(10f, 12f), 400f, 10f, 4f), 0f)
     }
 }

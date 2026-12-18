@@ -12801,7 +12801,13 @@ class CaptureActivity : Activity() {
                 refreshHistory(said)
                 showReviewFrame()
                 refreshOnion()
-                if (reviewBar.visibility != View.VISIBLE) say(said)
+                if (reviewBar.visibility != View.VISIBLE) {
+                    // From the camera (Undo shot): its frame count and film length are
+                    // painted with the idle line, which say() does not write, so they
+                    // went on showing the film as it was before the step (12-18).
+                    current?.let { describe(it) }
+                    say(said)
+                }
                 return true
             }
         }
@@ -15056,8 +15062,13 @@ class CaptureActivity : Activity() {
                 ?: " · inserting after ${aimIndex + 1}"
             Aim.APPEND -> ""
         }
-        val planned = if (aim == Aim.APPEND) projectDir?.let { DopePlan.nextLabel(it, holds, baseFps) }
-            ?.let { " · " + getString(R.string.dope_next, frameCount + 1, it) } ?: "" else ""
+        // A note coming up is counted down to, so a move can be eased into (12-18).
+        val planned = if (aim == Aim.APPEND) projectDir?.let { DopePlan.nextCue(it, holds, baseFps, newHold) }
+            ?.let { cue ->
+                val note = DopeLogic.cueText(cue.note)
+                " · " + if (cue.shots == 0) getString(R.string.cue_now, note)
+                    else resources.getQuantityString(R.plurals.cue_in, cue.shots, cue.shots, note)
+            } ?: "" else ""
         val onionLens = onionOtherMm?.let { " · " + getString(R.string.onion_other_lens, it) } ?: ""
         return "${lens.label} · $lockPart$raw$fused$test$focus$pull$aimed$planned$onionLens$wrongSize$timingLost"
     }
@@ -15433,7 +15444,7 @@ class CaptureActivity : Activity() {
             // a placement that failed above has nothing of its own to undo.
             FrameData.fit(frameMeta, holds.size)
             when (useAim) {
-                Aim.APPEND -> { frameCount++; holds.add(newHold); frameMeta.add(DopePlan.takeFor(dir, holds.dropLast(1), baseFps)) }
+                Aim.APPEND -> { frameCount++; holds.add(newHold); frameMeta.add(DopePlan.takeFor(dir, holds.dropLast(1), baseFps, hold = newHold)) }
                 // A reshot card is a photograph now; anything else about the frame
                 // survives, as its hold does. Saved by replaceFrame, as an insert is.
                 Aim.REPLACE -> {}

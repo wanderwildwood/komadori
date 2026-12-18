@@ -12,18 +12,26 @@ import kotlin.math.max
  * uses) followed by empty "not shot yet" frames up to the end of the sound, which is
  * where an animator plans.
  */
-class DopeGrid(holds: List<Int>, val fps: Int, soundUs: Long) {
+class DopeGrid(
+    holds: List<Int>,
+    val fps: Int,
+    soundUs: Long,
+    /** One past the last planned note's beat, so a note is never off the end of the sheet. */
+    planEnd: Long = 0,
+    /** Empty beats after all of that: the room to plan in when no sound gives the sheet a length. */
+    ahead: Long = 0,
+) {
 
     val timeline = Timeline(holds, fps)
 
     /** Frames that exist. */
     val shot get() = timeline.frames
 
-    /** The length of the sheet in beats: the film, or the sound when that is longer. */
+    /** The length of the sheet in beats: the film, the sound or the last note, whichever ends last. */
     val totalBeats: Long = max(
-        timeline.beats,
+        max(timeline.beats, planEnd),
         if (soundUs <= 0) 0L else ceil(soundUs.toDouble() * fps / 1_000_000.0).toLong(),
-    )
+    ) + ahead.coerceAtLeast(0)
 
     /** Shot frames plus one planned frame per beat after them. */
     val frames: Int get() = shot + (totalBeats - timeline.beats).toInt()
@@ -57,7 +65,32 @@ object DopeLogic {
 
     const val MIN_FRAMES = 12f
     const val MAX_FRAMES = 240f
-    const val LABEL_MAX = 12
+    /** A note is a sentence ("hand reaches the cup"), not only a mouth shape. Twelve until 12-18. */
+    const val NOTE_MAX = 80
+    /** Seconds of empty sheet kept after the end of a film with no sound, to plan in. */
+    const val AHEAD_S = 10
+    /** How many shots before a note the camera starts counting down to it. */
+    const val CUE_AHEAD = 12
+    /** As much of a note as the camera's status line carries. */
+    const val CUE_CHARS = 40
+
+    /** The sheet's room past the end: none when a sound gives it its length. */
+    fun aheadBeats(fps: Int, hasSound: Boolean): Long = if (hasSound) 0L else AHEAD_S.toLong() * fps.coerceAtLeast(1)
+
+    /**
+     * Where a note starting at [x0] on a frame ending at [x1] stops being drawn: just
+     * short of the next frame with a note ([noted], their left edges), else the edge of
+     * the view; never narrower than its own frame or [least].
+     */
+    fun noteRight(x0: Float, x1: Float, noted: List<Float>, viewW: Float, least: Float, gap: Float): Float {
+        val next = noted.filter { it > x0 }.minOrNull()
+        val room = if (next == null) viewW else next - gap
+        return max(room, max(x1, x0 + least))
+    }
+
+    /** A note cut to what the status line carries. */
+    fun cueText(note: String): String =
+        if (note.length <= CUE_CHARS) note else note.take(CUE_CHARS - 1).trimEnd() + "…"
 
     fun clampFrames(f: Float) = f.coerceIn(MIN_FRAMES, MAX_FRAMES)
 
@@ -160,8 +193,8 @@ object DopeLogic {
         }
     }
 
-    /** What a typed or tapped label becomes: trimmed and held to [LABEL_MAX]. */
-    fun cleanLabel(s: String): String = s.filter { !it.isISOControl() }.trim().take(LABEL_MAX).trim()
+    /** What a typed or tapped label becomes: trimmed and held to [NOTE_MAX]. */
+    fun cleanLabel(s: String): String = s.filter { !it.isISOControl() }.trim().take(NOTE_MAX).trim()
 }
 
 /**
@@ -267,14 +300,36 @@ object DopePlan {
         return if (meta.label.isEmpty()) meta.copy(label = label) to next else meta to next
     }
 
-    /** What to store for a frame just appended after [holdsBefore]. */
-    fun takeFor(dir: File, holdsBefore: List<Int>, fps: Int, meta: FrameMeta = FrameMeta.NONE): FrameMeta {
+    /** What to store for a frame just appended after [holdsBefore], held for [hold] beats. */
+    fun takeFor(dir: File, holdsBefore: List<Int>, fps: Int, meta: FrameMeta = FrameMeta.NONE, hold: Int = 1): FrameMeta {
         if (!File(dir, FILE).isFile) return meta
         val tl = Timeline(holdsBefore, fps)
         val plan = read(dir, tl)
-        val (m, rest) = onShot(plan, tl.beats, tl.beats + 1, meta)
+        val (m, rest) = onShot(plan, tl.beats, tl.beats + hold.coerceAtLeast(1), meta)
         if (rest != plan) write(dir, rest)
         return m
+    }
+
+    /** A note coming up: [shots] more frames to shoot before the one it lands on (0: the next one). */
+    data class Cue(val shots: Int, val note: String)
+
+    /**
+     * The next note at or after [at], the beat the next appended frame starts on, when
+     * frames are being held for [hold] beats each; null when there is none within
+     * [ahead] shots. A note anywhere inside a frame's hold lands on that frame, as
+     * [onShot] gives it.
+     */
+    fun cue(plan: Map<Long, String>, at: Long, hold: Int, ahead: Int = DopeLogic.CUE_AHEAD): Cue? {
+        val e = plan.entries.filter { it.key >= at }.minByOrNull { it.key } ?: return null
+        val shots = ((e.key - at) / hold.coerceAtLeast(1)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        return if (shots > ahead) null else Cue(shots, e.value)
+    }
+
+    /** [cue] for the film in [dir], for the status line. */
+    fun nextCue(dir: File, holds: List<Int>, fps: Int, hold: Int): Cue? {
+        if (!File(dir, FILE).isFile) return null
+        val tl = Timeline(holds, fps)
+        return cue(read(dir, tl), tl.beats, hold)
     }
 
     /** The plan label the next appended frame would take, for the status line. */

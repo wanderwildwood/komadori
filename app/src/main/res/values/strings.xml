@@ -439,7 +439,7 @@
     <string name="set_pull_stopped_msg">Focus pull stopped</string>
     <string name="menu_dope">Dope sheet</string>
     <string name="dope_title">Dope sheet</string>
-    <string name="dope_explain">The dope sheet lays your film against a sound track: the waveform, a ruler of frames, and a lane for marking mouth shapes and beats frame by frame. Add a sound track to begin.</string>
+    <string name="dope_explain">The dope sheet lays your film out frame by frame: a ruler of frames and a lane for notes, mouth shapes and beats, on the frames you have shot and the ones still to come. Add a sound track to plan against its waveform.</string>
     <string name="dope_add">Add a sound track…</string>
     <string name="dope_reading">Reading the sound…</string>
     <string name="dope_unreadable">The sound could not be read</string>
@@ -450,12 +450,17 @@
     <string name="dope_not_shot">not shot yet</string>
     <string name="dope_busy">Still working on the last frame — try again in a moment</string>
     <string name="dope_plan_failed">The plan could not be saved</string>
-    <string name="dope_next">next: frame %1$d · %2$s</string>
+    <string name="cue_now">now: %1$s</string>
+    <plurals name="cue_in">
+        <item quantity="one">%2$s in %1$d frame</item>
+        <item quantity="other">%2$s in %1$d frames</item>
+    </plurals>
+    <string name="dope_add_short">Add sound…</string>
     <string name="dope_beat">beat</string>
     <string name="dope_clear">clear</string>
-    <string name="dope_free">…</string>
-    <string name="dope_free_title">Label for this frame</string>
-    <string name="dope_free_hint">up to 12 characters</string>
+    <string name="dope_free">note…</string>
+    <string name="dope_free_title">Note for this frame</string>
+    <string name="dope_free_hint">blink starts</string>
 
     <!-- Review: the transport line, the action row, More and Move -->
     <string name="review_summary">%1$dfps · %2$s</string>

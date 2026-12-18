@@ -73,6 +73,8 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
     private val picture = ImageView(act)
     private val info = TextView(act)
     private val playBtn = TextView(act)
+    private lateinit var sliceBtn: TextView
+    private lateinit var addSoundBtn: TextView
     private val statusLine = TextView(act)
     private val labelButtons = mutableListOf<Pair<String, TextView>>()
     private val infoCol = LinearLayout(act)
@@ -197,9 +199,13 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
             setOnClickListener { if (player != null) stopAudio() else startAudio(timeline.playheadUs, null) }
         }
         controls.add(playBtn)
-        controls.add(button(act.getString(R.string.dope_slice)) { playSlice() })
+        sliceBtn = button(act.getString(R.string.dope_slice)) { playSlice() }
+        controls.add(sliceBtn)
         controls.add(button("−") { zoom(1.5f) })
         controls.add(button("+") { zoom(1f / 1.5f) })
+        // A film with no sound has nothing to play here; it is offered a track instead.
+        addSoundBtn = button(act.getString(R.string.dope_add_short)) { host.pickSound() }
+        controls.add(addSoundBtn)
         controlsScroll.isHorizontalScrollBarEnabled = false
         controlsScroll.addView(controls)
 
@@ -317,7 +323,7 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
         film = f
         val t = f?.let { Soundtrack.find(it.dir) }
         track = t
-        if (f == null || t == null) {
+        if (f == null) {
             empty.visibility = android.view.View.VISIBLE
             body.visibility = android.view.View.GONE
             return
@@ -325,7 +331,31 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
         plan = DopePlan.read(f.dir, DopeGrid(f.holds, f.fps, 0).timeline)
         empty.visibility = android.view.View.GONE
         body.visibility = android.view.View.VISIBLE
+        val silent = t == null
+        playBtn.visibility = if (silent) android.view.View.GONE else android.view.View.VISIBLE
+        sliceBtn.visibility = playBtn.visibility
+        addSoundBtn.visibility = if (silent) android.view.View.VISIBLE else android.view.View.GONE
+        peaks = null
+        timeline.hasSound = !silent
         applyGrid(null)
+        if (silent) {
+            // No sound to read: the sheet is the frames and their notes, with room after
+            // the end to plan in (12-18; it used to open only for a film with a track).
+            statusLine.text = ""
+            ++generation
+            if (first || timeline.playheadUs == 0L) {
+                // Once the sheet has its width: placed before that, the playhead is
+                // scrolled to as if the view were one pixel wide.
+                val gen = generation
+                timeline.post {
+                    if (closed || gen != generation) return@post
+                    val at = if (f.selected in 0 until grid.shot) grid.startUs(f.selected) else 0L
+                    timeline.setZoom(frames)
+                    moveTo(at, follow = true)
+                }
+            }
+            return
+        }
         statusLine.text = act.getString(R.string.dope_reading)
         val gen = ++generation
         worker.execute {
@@ -354,7 +384,7 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
      * nothing changed, so it can be called from every repaint.
      */
     fun refresh() {
-        if (closed || track == null) return
+        if (closed) return
         val f = host.snapshot() ?: return
         if (film?.sameAs(f) == true) return
         film = f
@@ -364,7 +394,9 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
 
     private fun applyGrid(peaks: Peaks?) {
         val f = film ?: return
-        grid = DopeGrid(f.holds, f.fps, peaks?.durationUs ?: 0L)
+        grid = DopeGrid(f.holds, f.fps, peaks?.durationUs ?: 0L,
+            planEnd = (plan.keys.maxOrNull() ?: -1L) + 1,
+            ahead = DopeLogic.aheadBeats(f.fps, hasSound = track != null))
         timeline.grid = grid
         timeline.peaks = peaks
         shownFrame = Int.MIN_VALUE
@@ -451,6 +483,8 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
                 return
             }
             plan = next
+            // The sheet keeps its room after the last note.
+            applyGrid(peaks)
         }
         timeline.invalidate()
         moveTo(timeline.playheadUs, follow = false)
@@ -458,7 +492,7 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
 
     private fun askFreeLabel() {
         val input = EditText(act).apply {
-            filters = arrayOf(InputFilter.LengthFilter(DopeLogic.LABEL_MAX))
+            filters = arrayOf(InputFilter.LengthFilter(DopeLogic.NOTE_MAX))
             setSingleLine()
             hint = act.getString(R.string.dope_free_hint)
         }
