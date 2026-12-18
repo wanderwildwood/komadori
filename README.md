@@ -1,4 +1,4 @@
-# komadori
+# <img src="screenshots/icon-512.png" width="44" height="44" alt="" align="absmiddle"> komadori
 
 駒撮り · stop motion
 
