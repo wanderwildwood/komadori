@@ -13,17 +13,28 @@ That is the whole policy. The rest of this page is the evidence for it.
 - **Microphone** (`RECORD_AUDIO`): to record a line of narration, when you ask for one in
   Review. Android asks you the first time. The microphone is open only while a line is being
   recorded, and the recording is a file in the film's own folder, like its frames.
-- **Vibration** (`VIBRATE`): one short tick that confirms a focus lock, so it can be felt
-  without looking up from the puppet.
+- **Vibration** (`VIBRATE`): a short tick to confirm or to warn, so it can be felt without
+  looking up from the puppet: a focus lock, the start and end of a focus pull, the exposure
+  locked again, the level set, focus going soft, the camera knocked or lost.
 - **Do Not Disturb** (`ACCESS_NOTIFICATION_POLICY`): for the Tools switch that keeps the phone
   quiet while you shoot. Nothing changes until you turn the switch on and allow it in Android's
-  own list, and the phone is put back as it was when you leave the app.
+  own list, and the phone is put back as it was when you leave the app, or if the app crashes.
+  If Android stops the app outright (a force stop, a flat battery), it is put back the next
+  time you open komadori.
 
 ## Where your films are
 
-Every film, frame and export is saved in the app's own folder on this phone. Nothing goes into
-a cloud backup or a phone-to-phone transfer, and nothing is read from anywhere else except the
-pictures you choose to import with Android's own picker.
+Every film and frame is saved in the app's own folder on this phone, with its sound, its
+narration and the desktop recipe. Nothing goes into a cloud backup or a phone-to-phone
+transfer.
+
+A movie or GIF you export goes where you choose in Android's own picker, which can be a cloud
+folder if you pick one, and it stays there after the app is removed. Share hands a movie, a GIF
+or the recipe only to the app you choose.
+
+Nothing is read from anywhere else except what you choose with Android's own picker: pictures
+to import, a sound file, and reference pictures or a reference video. Each is copied into the
+film's folder.
 
 <!-- shared-about privacy section -->
 ## Who we are
