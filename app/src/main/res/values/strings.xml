@@ -1017,6 +1017,8 @@
     <string name="aim_film_changed">the film changed</string>
     <string name="reshoot_canceled">Reshoot/insert canceled — %1$s</string>
     <string name="no_neighbor">No neighbor to match</string>
+    <string name="match_card">A title card has no exposure to match</string>
+    <string name="match_failed">⚠ could not match this frame — it is unchanged</string>
     <string name="timer_canceled">Timer canceled</string>
     <string name="away_canceled">Canceled while the app was away: %1$s</string>
     <string name="away_canceled_interval">Canceled while the app was away: %1$s — set the interval again</string>

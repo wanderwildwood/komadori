@@ -9157,7 +9157,12 @@ class CaptureActivity : Activity() {
         val fs = frames()
         val i = reviewIndex
         if (i !in fs.indices) return
-        val neighbours = listOfNotNull(fs.getOrNull(i - 1), fs.getOrNull(i + 1))
+        // A title card has no exposure to match, and is nobody's neighbour: averaged
+        // into the target, a dark card made the frame after it up to twice as dark.
+        if (metaAt(i).card != null) { reviewLabel.text = getString(R.string.match_card); return }
+        val before = (i - 1 downTo 0).firstOrNull { metaAt(it).card == null }
+        val after = (i + 1 until fs.size).firstOrNull { metaAt(it).card == null }
+        val neighbours = listOfNotNull(before, after).map { fs[it] }
         if (neighbours.isEmpty()) { reviewLabel.text = getString(R.string.no_neighbor); return }
 
         reviewLabel.text = "matching…"
@@ -9183,6 +9188,7 @@ class CaptureActivity : Activity() {
         // one just corrected.
         val keptExif = readExif(fs[i])
         Thread {
+          try {
             val target = neighbours.mapNotNull { thumbFor(it, thumbs)?.let(Luma::of) }.average()
             val mine = thumbFor(fs[i], thumbs)?.let(Luma::of)
             if (mine == null || mine <= 0.0 || target.isNaN() || target <= 0.0) {
@@ -9251,6 +9257,13 @@ class CaptureActivity : Activity() {
                 reviewLabel.text = "Matched: exposure x%.3f — original kept in .originals".format(scale)
                 showReviewFrame()
             }
+          } catch (t: Throwable) {
+            // Two full-size bitmaps of a large frame can run out of memory. `busy` is
+            // only released by code that runs, and a throw on a bare thread ends the
+            // app; the frame is written last, so whatever failed left it as it was.
+            android.util.Log.e("komadori", "exposure match failed", t)
+            runOnUiThread { busy = false; say(getString(R.string.match_failed), warn = true) }
+          }
         }.start()
     }
 
@@ -9511,6 +9524,9 @@ class CaptureActivity : Activity() {
         // answer would then name positions in a film that no longer exists -- posted
         // over the delete's own status line, so the animator reshoots the wrong frame.
         val generation = mutationGeneration
+        // Title cards are left out, as reportFlicker leaves them out: the cut to a dark
+        // card was always the worst jump, and hid the real one between photographs.
+        val isCard = fs.indices.map { metaAt(it).card != null }
         scanningDrift = true
         busy = true
         Thread {
@@ -9523,7 +9539,7 @@ class CaptureActivity : Activity() {
             var d: Luma.Drift? = null
             var cause: String? = null
             try {
-            d = Luma.drift(fs, sample = 16)
+            d = Luma.drift(fs.mapIndexed { i, f -> if (isCard[i]) null else f }, sample = 16)
             cause = if (d == null) null else {
                 // Prefer the frames' own EXIF; fall back to the capture log, which
                 // knows focus and lens but is invalidated by renumbering.
@@ -9539,9 +9555,12 @@ class CaptureActivity : Activity() {
                 // gap was never mentioned -- so a 42% jump measured across four
                 // unreadable frames read exactly like one between neighbours, which is
                 // the single fact that stops the number meaning what it appears to.
-                val gap = if (!d.acrossGap) null else
+                // Cards between the two are skipped on purpose and are not counted as
+                // frames that could not be read.
+                val unread = (d.prevAt until d.worstAt - 1).count { !isCard[it] }
+                val gap = if (!d.acrossGap || unread == 0) null else
                     "measured across frames ${d.prevAt}-${d.worstAt}, skipping " +
-                    "${d.worstAt - d.prevAt - 1} that could not be read"
+                    "$unread that could not be read"
                 val why = when {
                     // Say that there is no record, rather than implying a diagnosis
                     // that was never made. Frames shot before logging existed, or
@@ -9603,6 +9622,9 @@ class CaptureActivity : Activity() {
         busy = true
         say("checking ${fs.size} frames for camera movement…")
         val generation = mutationGeneration
+        // Title cards are not photographs of the set, as reportFlicker says: a pair
+        // with a card in it would read the cut to the card as the camera moving.
+        val isCard = fs.indices.map { metaAt(it).card != null }
         Thread {
           try {
             data class Jump(val at: Int, val px: Float)
@@ -9613,6 +9635,7 @@ class CaptureActivity : Activity() {
             var prev: Triple<IntArray, Int, Int>? = null
             for ((i, f) in fs.withIndex()) {
                 if (generation != mutationGeneration) break
+                if (isCard[i]) { prev = null; continue }
                 val cur = lumaOf(f)
                 val p = prev
                 if (cur != null && p != null && p.second == cur.second && p.third == cur.third) {
