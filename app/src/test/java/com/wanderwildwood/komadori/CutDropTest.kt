@@ -126,6 +126,17 @@ class CutDropTest {
         checkEntry(bin)
     }
 
+    @Test fun `a cut's drop killed before its timing keeps its step and is still finished`() {
+        val projects = tmp.newFolder("projects")
+        val bin = tmp.newFolder("deleted-sequences")
+        val d = film(projects)
+        val cut = cutBack(d, 2)
+        History.forgetUpTo(fs(d), cut.id)
+        CutDrop.start(d, cut.id, bin, CutDrop.name("20261214-2130", d.name))!!
+        // Its step is what tells it from a released picture's drop, which is cleared.
+        checkEntry(bin)
+    }
+
     @Test fun `a name the films page reads back`() {
         assertEquals("20261214-2130 tove cut", CutDrop.name("20261214-2130", "20261201-0900 tove"))
         assertEquals("20261214-2130 cut", CutDrop.name("20261214-2130", "20261201-0900"))

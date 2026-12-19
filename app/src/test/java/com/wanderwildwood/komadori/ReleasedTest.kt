@@ -39,6 +39,8 @@ class ReleasedTest {
             files[to] = files[from] ?: return false
             return true
         }
+        val synced = mutableListOf<String>()
+        override fun sync(path: String) { synced += path }
     }
 
     /** A film with frames, after two releases: pictures, their copies and history steps. */
@@ -98,6 +100,13 @@ class ReleasedTest {
         assertEquals("s2dark", fs.files["${Passes.DARK}/new_0001.jpg"])
         assertFalse(".thumbs/new_0001.jpg" in fs.files)
         assertEquals("s2", fs.files[p.path])
+    }
+
+    @Test fun `every staged copy is synced, so a power cut after the edit cannot leave it empty`() {
+        val fs = film()
+        Released.stage(fs, Released.Picture("20261219-101500", "src_0002"))
+        assertEquals(setOf("new_0001.jpg", "new_0001.dng", ".originals/new_0001.jpg", "${Passes.DARK}/new_0001.jpg"),
+            fs.synced.toSet())
     }
 
     @Test fun `clearing up takes the picture and its copies, and leaves the history steps and the film`() {
@@ -160,6 +169,29 @@ class ReleasedTest {
         assertNotNull(Released.drop(film, p, File(root, "deleted"), "tove cut", 1000L))
         assertFalse(File(rel, "new_0001.jpg").exists())
         assertEquals("step", File(rel, ".history/step_3/step").readText())
+    }
+
+    @Test fun `a drop killed while copying leaves nothing in the bin once it is next listed`() {
+        val root = tmp.newFolder("films")
+        val film = File(root, "tove").apply { mkdirs() }
+        val rel = File(film, ".released/20261219-101500").apply { mkdirs() }
+        File(rel, "src_0002.jpg").writeText("s2")
+        val bin = File(root, "deleted").apply { mkdirs() }
+        // As Released.drop leaves it killed part way: a copy, and no timing.txt yet.
+        val staging = File(bin, CutDrop.STAGING + "tove cut").apply { mkdirs() }
+        File(staging, "frame_0001.jpg").writeText("s")
+        assertTrue(RecentlyDeleted.sweep(bin, 1000L).isEmpty())
+        assertFalse(staging.exists())
+        assertEquals(listOf(Released.Picture("20261219-101500", "src_0002")),
+            Released.pictures(object : Reorder.Fs {
+                override fun list(sub: String) = File(film, sub).list()?.toList() ?: emptyList()
+                override fun exists(path: String) = File(film, path).exists()
+                override fun rename(from: String, to: String) = false
+                override fun delete(path: String) {}
+                override fun writeAtomic(path: String, text: String) = false
+                override fun read(path: String): String? = null
+                override fun copy(from: String, to: String) = false
+            }))
     }
 
     @Test fun `a picture no longer there is not dropped`() {

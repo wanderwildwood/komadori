@@ -71,15 +71,24 @@ object Released {
      * moved, because a put back that fails is rolled back by deleting every new_ name,
      * and the copy under .released is then still the picture. The thumbnail is not
      * copied; it is made again from the frame. Throws if a copy could not be made.
+     * Each copy is synced: once the edit lands the originals are cleared away, and a
+     * released picture comes from a power cut in the first place, so the copy must not
+     * be one a second cut could leave empty.
      */
     fun stage(fs: Reorder.Fs, p: Picture) {
         for (ext in listOf("jpg", "dng")) {
             val from = "${p.folder}/${p.stem}.$ext"
-            if (fs.exists(from) && !fs.copy(from, "new_0001.$ext")) error("$from could not be copied")
+            if (fs.exists(from)) {
+                if (!fs.copy(from, "new_0001.$ext")) error("$from could not be copied")
+                fs.sync("new_0001.$ext")
+            }
         }
         for ((d, _, _) in Reorder.keptCompanions) {
             val from = "${p.folder}/$d/${p.stem}.jpg"
-            if (fs.exists(from) && !fs.copy(from, "$d/new_0001.jpg")) error("$from could not be copied")
+            if (fs.exists(from)) {
+                if (!fs.copy(from, "$d/new_0001.jpg")) error("$from could not be copied")
+                fs.sync("$d/new_0001.jpg")
+            }
         }
     }
 
@@ -109,6 +118,10 @@ object Released {
      * in a staging folder the bin never lists, finished the way a dropped cut is
      * ([CutDrop.finish]), and only then taken out of .released, so a phone dying part
      * way leaves the picture listed where it was. Null if it could not be dropped.
+     * Killed between the finish and the clear up, the picture is in the bin and still
+     * listed; dropping it again makes a second deleted film of it, and putting it back
+     * puts it back. Accepted (12-19): nothing is lost, and the bin empties itself.
+     * Killed before timing.txt, the staging folder is cleared by [CutDrop.finishAll].
      */
     fun drop(film: File, p: Picture, bin: File, name: String, now: Long): File? {
         val src = File(film, p.path)
@@ -126,10 +139,17 @@ object Released {
                 to.parentFile?.mkdirs()
                 from.copyTo(to, overwrite = true)
                 if (to.length() != from.length()) error("${from.name} copied short")
+                // On the disk before the originals under .released can be cleared.
+                java.io.FileOutputStream(to, true).use { it.fd.sync() }
             }
         }.isSuccess
         val timing = File(film, "timing.txt").takeIf { it.isFile }?.readText()
-        if (!copied || !Atomic.write(File(staging, "timing.txt"), CutDrop.settings(timing) + "1")) {
+        // Every copy checked again once timing.txt is there: a bin sweep running
+        // meanwhile ([CutDrop.finishAll]) takes a staging folder with no timing.txt for
+        // a dead drop and clears it, and a copy made after that would leave a deleted
+        // film with its picture missing while the original was cleared away.
+        if (!copied || !Atomic.write(File(staging, "timing.txt"), CutDrop.settings(timing) + "1") ||
+            copies.any { (from, to) -> from.isFile && to.length() != from.length() }) {
             RecentlyDeleted.deleteTree(staging)
             return null
         }

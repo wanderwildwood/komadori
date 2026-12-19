@@ -99,10 +99,21 @@ object CutDrop {
         return target
     }
 
-    /** Finish every drop a dead process left part way in [bin]. */
+    /**
+     * Finish every drop a dead process left part way in [bin]. A staging folder with
+     * neither a step nor timing.txt can only be a released picture's drop
+     * ([Released.drop]) that died while copying: a cut's folder keeps its step until
+     * timing.txt is written. Its picture is still under .released, so the folder is
+     * only a partial copy, and it goes rather than sit unseen in the bin for good.
+     */
     fun finishAll(bin: File, now: Long) {
         for (d in bin.listFiles() ?: emptyArray()) {
-            if (d.isDirectory && d.name.startsWith(STAGING)) runCatching { finish(d, bin, now) }
+            if (!d.isDirectory || !d.name.startsWith(STAGING)) continue
+            if (!File(d, "step").isFile && !File(d, "timing.txt").isFile) {
+                runCatching { RecentlyDeleted.deleteTree(d) }
+                continue
+            }
+            runCatching { finish(d, bin, now) }
         }
     }
 }

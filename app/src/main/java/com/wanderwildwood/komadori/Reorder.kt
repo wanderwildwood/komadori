@@ -70,6 +70,11 @@ object Reorder {
         fun copy(from: String, to: String): Boolean
         /** A file's length in bytes, 0 when there is none. Only [History]'s disk budget asks. */
         fun size(path: String): Long = 0L
+        /**
+         * Puts a file's contents on the disk before what relies on them goes on, so a
+         * power cut cannot leave it empty or short. Nothing to do where there is no disk.
+         */
+        fun sync(path: String) {}
     }
 
     /**
