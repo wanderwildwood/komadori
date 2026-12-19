@@ -1105,4 +1105,114 @@ class HistoryTest {
         assertEquals(5, History.landing(History.What(History.Kind.TAKE_SWAP, listOf(4, 3, 3))))
         assertNull(History.landing(History.What(History.Kind.HOLD)))
     }
+
+    // ------------------------------------------------------------- a hold released (12-19)
+
+    /** A film with a history and a kept cut, before the edit whose plan is lost. */
+    private fun beforeLostPlan(): MemFs = withHistory().also { assertEquals(Reorder.Outcome.Done, cutBack(it, 6)) }
+
+    /** Every picture kept anywhere -- frames, raws, backups, passes, parks -- counted. Thumbnails are a cache. */
+    private fun everyPicture(files: Map<String, String>): Map<String, Int> =
+        files.values.filter { v -> listOf("jpg:", "dng:", "orig:", "dark:", "bright:").any { v.startsWith(it) } }
+            .groupingBy { it }.eachCount()
+
+    /** A frame's own files, under its frame_ name, wherever they sit beside the film. */
+    private fun frameFiles(files: Map<String, String>): Map<String, String> =
+        files.filterKeys { k ->
+            k.substringAfterLast('/').startsWith("frame_") && !k.startsWith(History.DIR) && !k.startsWith(".released")
+        }
+
+    /**
+     * Every film a lost plan holds: a delete killed at each step once it has placed a
+     * frame, and its plan then found unreadable, as a power cut can leave it.
+     */
+    private fun heldFilms(): List<MemFs> {
+        val out = mutableListOf<MemFs>()
+        var k = 0
+        while (true) {
+            val fs = beforeLostPlan()
+            fs.killAt = fs.steps + k
+            val finished = try { delete(fs, 0); true } catch (_: Killed) { false }
+            if (finished) break
+            fs.killAt = Int.MAX_VALUE
+            if (Reorder.PLAN in fs.files) {
+                fs.files[Reorder.PLAN] = ""
+                if (Reorder.recover(MemFs(fs.files.toMutableMap())) == Reorder.Recovery.Held) out += fs
+            }
+            k++
+        }
+        return out
+    }
+
+    @Test fun `a film held by a plan that cannot be read is released as it lies, and nothing is deleted`() {
+        val cuts = cutsOf(beforeLostPlan())
+        assertTrue("the film has a kept cut to keep", cuts.isNotEmpty())
+        val held = heldFilms()
+        assertTrue("no kill left a film held", held.isNotEmpty())
+        for ((i, fs) in held.withIndex()) {
+            val what = "held film $i"
+            val before = fs.files.toMap()
+            assertTrue("$what: unreadable", Reorder.planUnreadable(fs))
+            assertTrue("$what: not released", Reorder.releaseHold(fs, ".released/1"))
+            assertTrue("$what: the plan is still there", Reorder.PLAN !in fs.files)
+            assertEquals("$what: a frame's file was touched", frameFiles(before), frameFiles(fs.files))
+            assertEquals("$what: the timing changed", before["timing"], fs.files["timing"])
+            assertEquals("$what: a picture was lost", everyPicture(before), everyPicture(fs.files))
+            assertTrue("$what: something is still staged", !Reorder.staged(fs))
+            assertTrue("$what: a staged picture was not set aside",
+                before.keys.filter { it.substringAfterLast('/').let { n -> n.startsWith("src_") || n.startsWith("new_") } }
+                    .all { fs.files[".released/1/$it"] == before[it] })
+            for ((k, v) in BYSTANDERS) assertEquals("$what: $k was touched", v, fs.files[k])
+            val n = picturesAt(fs.files).size
+            assertEquals("$what: the history did not start again", History.Head(emptyList(), 0, n), History.readHead(fs))
+            assertEquals("$what: the kept cut", cuts, cutsOf(fs))
+            assertEquals("$what: nothing to undo", History.Walk.Nothing, History.undo(fs, commitTo(fs)))
+
+            // And it works as any film does: opened, then a shot that is written down and taken back.
+            assertEquals("$what: the open", Reorder.Recovery.NothingToDo, Reorder.recover(fs))
+            assertEquals("$what: the sync", History.Sync.NOTHING, History.sync(fs, holdsOf(fs), metaOf(fs)))
+            assertEquals("$what: a picture was lost on the open", everyPicture(before), everyPicture(fs.files))
+            // Past the last name on disk, as the app numbers a shot: the film may have a gap.
+            val at = Projects.appendNumber(fs.files.keys.filter { !it.contains('/') && it.startsWith("frame_") && it.endsWith(".jpg") }, n)
+            addFrame(fs.files, "frame_%04d".format(at), "N9")
+            assertTrue("$what: the shot was not written down",
+                History.recordGrowth(fs, History.Kind.SHOT, List(n + 1) { 1 }, List(n + 1) { FrameMeta.NONE }))
+            assertTrue("$what: the shot could not be undone", History.undo(fs, commitTo(fs)) is History.Walk.Moved)
+            assertEquals("$what: the undo", n, picturesAt(fs.files).size)
+            assertTrue("$what: the shot is not in the film", "N9" !in picturesAt(fs.files))
+        }
+    }
+
+    @Test fun `a film whose plan can be read, or that has none, is not released`() {
+        val fs = MemFs(film(4))
+        val before = fs.files.toMap()
+        assertTrue(!Reorder.releaseHold(fs, ".released/1"))
+        fs.files[Reorder.PLAN] = Clip.encodePlan(Clip.identity(4), listOf(1, 1, 1, 1), List(4) { FrameMeta.NONE })
+        assertTrue(!Reorder.releaseHold(fs, ".released/1"))
+        assertEquals(before + (Reorder.PLAN to fs.files.getValue(Reorder.PLAN)), fs.files.toMap())
+    }
+
+    @Test fun `a release killed at any step loses nothing, and the next open or another release ends the hold`() {
+        for ((i, held) in heldFilms().withIndex()) {
+            val start = held.files.toMap()
+            val clean = MemFs(start.toMutableMap())
+            assertTrue(Reorder.releaseHold(clean, ".released/1"))
+            for (k in 0 until clean.steps) {
+                val what = "held film $i, release killed before step $k"
+                val fs = MemFs(start.toMutableMap()).apply { killAt = k }
+                try { Reorder.releaseHold(fs, ".released/1") } catch (_: Killed) {}
+                fs.killAt = Int.MAX_VALUE
+                assertEquals("$what: a picture was lost", everyPicture(start), everyPicture(fs.files))
+                // The next open: still held, and released again; or the plan is let go by the recovery.
+                when (val r = Reorder.recover(fs)) {
+                    Reorder.Recovery.Held -> assertTrue("$what: the second release", Reorder.releaseHold(fs, ".released/2"))
+                    else -> assertTrue("$what: the open said $r", r == Reorder.Recovery.Unreadable || r == Reorder.Recovery.NothingToDo)
+                }
+                History.sync(fs, holdsOf(fs), metaOf(fs))
+                assertTrue("$what: the plan is still there", Reorder.PLAN !in fs.files)
+                assertTrue("$what: something is still staged", !Reorder.staged(fs))
+                assertEquals("$what: a picture was lost by the open", everyPicture(start), everyPicture(fs.files))
+            }
+        }
+    }
 }

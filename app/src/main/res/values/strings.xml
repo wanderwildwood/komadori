@@ -1069,7 +1069,15 @@
     <string name="range_whole">That is the whole film</string>
     <string name="edit_put_back">⚠ that edit could not be finished — the film was put back</string>
     <string name="edit_on_hold">⚠ an earlier edit is still waiting to be saved — nothing was changed. Free some space and try again</string>
-    <string name="edit_on_hold_unreadable">⚠ an earlier edit left a plan that cannot be read, so the film is kept just as it lies and cannot be edited for now — nothing was discarded</string>
+    <string name="edit_on_hold_unreadable">⚠ an earlier edit left a plan that cannot be read, so the film is kept just as it lies and cannot be edited for now — nothing was discarded. The Film page can release the hold</string>
+    <!-- Releasing a film held by an edit plan that cannot be read (Film page). -->
+    <string name="hold_release_entry">This film is on hold · Release the hold ›</string>
+    <string name="hold_release_title">Release the hold?</string>
+    <string name="hold_release_body">An earlier edit stopped part way and left a plan that cannot be read, so this film has been kept just as it lies.\n\nReleasing the hold lets that plan go. Every frame stays exactly where it is, with the timing as it was last saved, and you can shoot and edit again. Some frames may be missing or out of order; you can fix that by hand.\n\nUndo starts again from here. Pictures the edit had not put back, and what Undo was keeping, are set aside in the film\'s folder. Nothing is deleted.</string>
+    <string name="hold_release">Release the hold</string>
+    <string name="hold_released">The hold is released — the film is kept as it lay, and you can shoot again</string>
+    <string name="hold_release_failed">⚠ the hold could not be released — nothing was lost. Free some space and try again</string>
+    <string name="hold_release_none">This film is not on hold</string>
     <string name="recovery_unreadable">An edit left an unreadable plan — the film was put back as it was</string>
     <string name="busy_start_film">start a new film</string>
     <string name="pull_new_film">Focus pull ended — new film</string>

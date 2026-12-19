@@ -35,6 +35,10 @@ interface FilmsHost {
     /** Recently deleted, swept of what has waited its thirty days. Called on a worker. */
     fun deletedCount(): Int
     fun openDeleted()
+    /** Whether the open film is held by an edit plan that cannot be read, which only a release ends. */
+    fun heldUnreadable(): Boolean
+    /** Ask, then release that hold: the frames kept as they lie. */
+    fun releaseHold()
     fun films(): List<File>
     fun current(): File?
     fun frameCount(dir: File): Int
@@ -97,6 +101,12 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
     private val rowsBlock: SettingRowsBlock
     /** "Recently deleted · 2 ›", at the foot of the films; gone while nothing is there. */
     val deletedEntry = TextView(act)
+    /**
+     * "This film is on hold · Release the hold ›", under the name, only while the open
+     * film is held by a plan that cannot be read. Here because the Film page is where a
+     * film is looked after as a whole, and the hold's notice says to come here.
+     */
+    val holdEntry = TextView(act)
     private val focusListener = android.view.ViewTreeObserver.OnWindowFocusChangeListener { has ->
         if (has && !closed) rowsBlock.refresh()
     }
@@ -146,6 +156,19 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
         // The open film first, then the films: one list, so the page scrolls as one.
         val top = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
         top.addView(nameRow(), LinearLayout.LayoutParams(-1, -2))
+        holdEntry.apply {
+            text = act.getString(R.string.hold_release_entry)
+            textSize = 14f
+            setTextColor(Earth.TEXT)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(16), 0, dp(16), 0)
+            minHeight = dp(52)
+            background = EarthViews.ghost(act, 0f)
+            isClickable = true
+            visibility = View.GONE
+            setOnClickListener { host.releaseHold() }
+        }
+        top.addView(holdEntry, LinearLayout.LayoutParams(-1, -2))
         rowsBlock = SettingRowsBlock(act,
             SettingsLayout.sectionsOf(SettingPlace.FILM).filter { it.first != SettingSection.FILMS },
             host.rows, { note(it) },
@@ -257,6 +280,7 @@ class FilmsPage(private val host: FilmsHost, private val onClosed: () -> Unit) {
         rowsBlock.refresh()
         if (!nameField.hasFocus()) nameField.setText(host.givenName())
         paintRename()
+        holdEntry.visibility = if (host.heldUnreadable()) View.VISIBLE else View.GONE
         worker.execute {
             val deleted = host.deletedCount()
             act.runOnUiThread {

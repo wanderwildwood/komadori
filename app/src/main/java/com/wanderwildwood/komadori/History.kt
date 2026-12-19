@@ -684,6 +684,36 @@ object History {
     }
 
     /**
+     * For a hold being released ([Reorder.releaseHold]): the history starts again from
+     * the film as it lies, [n] frames, and every step folder but a kept cut's is moved
+     * under [aside] with the path it had, rather than left for [collect] to delete once
+     * the head no longer names it. The head is written first: while the film is held,
+     * nothing collects, so a kill part way leaves every step either in place or aside.
+     *
+     * @return false if the head or a move could not be written
+     */
+    fun setAsideSteps(fs: Reorder.Fs, aside: String, n: Int): Boolean {
+        if (!fs.writeAtomic(HEAD, encodeHead(Head(emptyList(), 0, n)))) return false
+        val cuts = cutIds(fs)
+        for (name in fs.list(DIR)) {
+            val id = stepId(name) ?: continue
+            if (id in cuts) continue
+            if (!moveTree(fs, "$DIR/$name", "$aside/$DIR/$name")) return false
+        }
+        return true
+    }
+
+    /**
+     * Every file under [from] to the same place under [to]. The folders it leaves are
+     * empty; an empty one moves whole, which a later [collect] would have cleared anyway.
+     */
+    private fun moveTree(fs: Reorder.Fs, from: String, to: String): Boolean {
+        val kids = fs.list(from)
+        if (kids.isEmpty()) return fs.rename(from, to)
+        return kids.all { moveTree(fs, "$from/$it", "$to/$it") }
+    }
+
+    /**
      * Delete every step folder the head does not name -- what fell off the end, what
      * a new edit cleared from the redo side, a step killed before its plan. Never while
      * an edit is part way: its plan may be about to write the head that names one.

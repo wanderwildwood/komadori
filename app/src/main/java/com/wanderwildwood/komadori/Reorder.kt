@@ -513,6 +513,35 @@ object Reorder {
     fun planUnreadable(fs: Fs): Boolean =
         fs.read(PLAN)?.let { Clip.decodePlan(it) == null } ?: false
 
+    /**
+     * Let go of a film held by a plan that will not decode, at the animator's word: the
+     * film becomes the frames as they lie, under the names they have, with the timing
+     * timing.txt has. Nothing is deleted and no frame_ name is touched. What the lost
+     * edit had not put back -- pictures under src_ and new_ names, in the film and in
+     * its companion folders -- is moved under [aside] with the path it had, and so is
+     * every history step but a kept cut ([History.setAsideSteps]): none of those steps
+     * can be trusted on an order nothing describes, and the step of the lost edit may
+     * already hold frames it swept out of the film.
+     *
+     * In this order because of what a kill leaves at each point. The history goes
+     * first, while the staged names still hold the film, so no open can collect a step
+     * before it has been moved; then the staged names, after which an open's recovery
+     * would roll back nothing and drop the plan itself; then the plan. Killed before
+     * the plan has gone, the film is still held, and releasing it again carries on.
+     *
+     * @return true once the plan is gone
+     */
+    fun releaseHold(fs: Fs, aside: String): Boolean {
+        if (!planUnreadable(fs)) return false
+        if (!History.setAsideSteps(fs, aside, frames(fs).size)) return false
+        for (d in DERIVED + "") for (n in fs.list(d)) {
+            if (!n.startsWith("src_") && !n.startsWith("new_")) continue
+            if (!fs.rename(at(d, n), at(aside, at(d, n)))) return false
+        }
+        fs.delete(PLAN)
+        return !fs.exists(PLAN)
+    }
+
     /** What a delete or an undo will hand to [apply]. */
     data class Prepared(val order: List<Int>, val holds: List<Int>, val meta: List<FrameMeta>, val at: Int)
 

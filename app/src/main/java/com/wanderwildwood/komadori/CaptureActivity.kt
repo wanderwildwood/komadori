@@ -1392,7 +1392,7 @@ class CaptureActivity : Activity() {
     private fun runFileMutationTest() {
         val tag = "komadori.filetest"
         /** Measured, then pinned. Update deliberately when checks are added. */
-        val EXPECTED_CHECKS = 682
+        val EXPECTED_CHECKS = 700
         fun md5(f: File): String = runCatching {
             val d = java.security.MessageDigest.getInstance("MD5")
             f.inputStream().use { ins ->
@@ -3065,6 +3065,39 @@ class CaptureActivity : Activity() {
             else File(root, "manifest.txt").delete()
             if (pasted) undoEdit()
             invariant("shape: Undo takes the paste back", s0)
+        })
+
+        // 18 checks. Last of the edits, since a release starts the film's history again.
+        steps.add("a film held by a plan that cannot be read takes no shot until it is released" to {
+            val dir = projectDir!!
+            val s0 = frames().map { md5(it) }
+            val names0 = frames().map { it.name }
+            val h0 = holds.toList()
+            // What a power cut leaves after an edit had placed a frame and its plan's
+            // contents never reached the card: a picture still under its working name
+            // over a frame already back, and a plan that will not decode.
+            val left = File(dir, "src_0001.jpg")
+            check("release: a picture can be left under a working name",
+                runCatching { frames()[0].copyTo(left, overwrite = true) }.isSuccess && left.exists())
+            File(dir, RANGE_PLAN).writeText("")
+            val held = finishInterruptedRange(dir)
+            check("release: the film is held, with the unreadable notice",
+                held == getString(R.string.edit_on_hold_unreadable), "$held")
+            check("release: the plan is kept while it is held", File(dir, RANGE_PLAN).exists())
+            check("release: a plain shot is refused while it is held", refusedByHold())
+            check("release: and the Film page offers the release", heldUnreadable())
+            val released = answered { releaseHeldFilm(dir, it) }
+            check("release: the hold was let go", released)
+            check("release: the plan is gone", !File(dir, RANGE_PLAN).exists())
+            check("release: nothing is left under a working name", !Reorder.staged(sequenceFs(dir)))
+            check("release: the picture left over is set aside, not deleted",
+                File(dir, RELEASED_DIR).walkTopDown().any { it.name == "src_0001.jpg" })
+            check("release: every frame kept its name", frames().map { it.name } == names0,
+                "${frames().map { it.name }}")
+            check("release: the timing is as it was", holds.toList() == h0, "${holds.toList()} vs $h0")
+            check("release: shots are taken again", !refusedByHold() && !heldUnreadable())
+            invariant("release: the frames are exactly as they lay", s0)
+            RecentlyDeleted.deleteTree(File(dir, RELEASED_DIR))
         })
 
         steps.add("the clipboard empties when the app is closed for good" to {
@@ -8969,6 +9002,81 @@ class CaptureActivity : Activity() {
     private fun holdNotice(dir: File): String = getString(
         if (Reorder.planUnreadable(sequenceFs(dir))) R.string.edit_on_hold_unreadable else R.string.edit_on_hold)
 
+    /**
+     * Whether [dir] is held by an earlier edit that is still pending: its plan is on
+     * disk and could not be finished just now. Tried again here, so a shot after space
+     * was freed finishes it first and goes ahead. Only a held film has a plan while no
+     * edit is running, so the ordinary shot pays for one look at the folder.
+     */
+    private fun filmHeld(dir: File): Boolean =
+        File(dir, RANGE_PLAN).exists() && !earlierEditSettled(dir)
+
+    /** Whether the open film is held by a plan that will not decode: the hold only a release can end. */
+    private fun heldUnreadable(): Boolean =
+        projectDir?.let { File(it, RANGE_PLAN).exists() && Reorder.planUnreadable(sequenceFs(it)) } ?: false
+
+    /**
+     * Ask before releasing the open film's hold, saying plainly what it does: the frames
+     * stay as they lie, the timing as saved, Undo starts again, and nothing is deleted.
+     */
+    private fun confirmReleaseHold() {
+        val dir = projectDir ?: return
+        if (!heldUnreadable()) { say(getString(R.string.hold_release_none)); filmsPage?.reload(); return }
+        show(AlertDialog.Builder(this)
+            .setTitle(R.string.hold_release_title)
+            .setMessage(R.string.hold_release_body)
+            .setPositiveButton(R.string.hold_release) { _, _ ->
+                if (dir != projectDir || blockedByWork("release the hold")) return@setPositiveButton
+                releaseHeldFilm(dir) { ok ->
+                    say(getString(if (ok) R.string.hold_released else R.string.hold_release_failed), warn = !ok)
+                    filmsPage?.reload()
+                }
+            }
+            .setNegativeButton(R.string.cancel, null))
+    }
+
+    /**
+     * Release a hold on [dir] ([Reorder.releaseHold]) on the film's worker, as an edit's
+     * file work runs, and take the film up again as it lies once it lands. What is put
+     * aside goes in a folder of its own named for the moment, so a second release never
+     * moves anything over the first one's.
+     */
+    private fun releaseHeldFilm(dir: File, done: (Boolean) -> Unit) {
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+        val aside = "$RELEASED_DIR/$stamp"
+        runFilmEdit({ Reorder.releaseHold(sequenceFs(dir), aside) }) { ok ->
+            android.util.Log.w("komadori", "released the hold on ${dir.name}: $ok")
+            // No frame was renamed, so nothing that names frames by number is told so.
+            if (dir == projectDir) {
+                frameCount = frameCountIn(dir)
+                loadTimings()
+                refreshHistory("")
+                refreshOnion()
+                repaintStatus()
+            }
+            done(ok)
+        }
+    }
+
+    /** Set by [refusedByHold] for the shot just refused, so the interval does not speak over its notice. */
+    private var shotRefusedByHold = false
+
+    /**
+     * Refuse a shot into a held film, with the notice an insert gets. A frame appended
+     * to it would make the film longer than the plan describes, and the plan could then
+     * never be finished: the hold would last for good. A test shot is never refused,
+     * since it does not touch the film.
+     */
+    private fun refusedByHold(): Boolean {
+        shotRefusedByHold = false
+        if (testMode) return false
+        val dir = projectDir ?: return false
+        if (!filmHeld(dir)) return false
+        shotRefusedByHold = true
+        say(holdNotice(dir), warn = true)
+        return true
+    }
+
     private fun armAim(mode: Aim) {
         if (frames().isEmpty()) { status.text = "No frames yet."; return }
         aim = mode
@@ -12689,6 +12797,8 @@ class CaptureActivity : Activity() {
 
     /** The name a range operation's plan is written under, inside the sequence. */
     private val RANGE_PLAN = Reorder.PLAN
+    /** Where a released hold puts what the lost edit had not put back, inside the film's folder. */
+    private val RELEASED_DIR = ".released"
 
     private fun readClip(): Clip.Manifest? {
         val f = File(clipRoot(), "manifest.txt")
@@ -15340,6 +15450,8 @@ class CaptureActivity : Activity() {
             override fun deletedCount() =
                 RecentlyDeleted.sweep(deletedRoot(), System.currentTimeMillis()).size
             override fun openDeleted() = openDeletedPage()
+            override fun heldUnreadable() = this@CaptureActivity.heldUnreadable()
+            override fun releaseHold() = confirmReleaseHold()
             override fun films() = allProjects()
             override fun current() = projectDir
             override fun frameCount(dir: File) = frameCountIn(dir)
@@ -15969,6 +16081,8 @@ class CaptureActivity : Activity() {
     private fun startIntervalRun(shootFirst: Boolean = true) {
         if (intervalMs <= 0L || intervalRunning) return
         if (blockedByWork("shoot")) return
+        // A run on a held film would only count every slot as missed.
+        if (refusedByHold()) return
         // Same one countdown view. The interval is about to own it.
         cancelSelfTimer(null)
         intervalRunning = true
@@ -16129,6 +16243,8 @@ class CaptureActivity : Activity() {
         if (rate <= 0 || autoRun != null) return false
         if (blockedByWork("shoot")) return false
         if (testMode) { say(getString(R.string.auto_no_test), warn = true); return false }
+        // Its frames join the film's end as a shot's do, so a held film takes none.
+        if (refusedByHold()) return false
         if (aim != Aim.APPEND) { say(getString(R.string.auto_no_aim), warn = true); return false }
         aids.stopPlay()
         val o = autoOptions() ?: run { say(getString(R.string.auto_no_camera), warn = true); return false }
@@ -16477,6 +16593,7 @@ class CaptureActivity : Activity() {
                 ui.postDelayed(this, 100L)
                 return
             }
+            shotRefusedByHold = false
             if (controller.isCapturing) {
                 // Waited out the grace and it never cleared. Give up on this slot
                 // rather than sliding every later frame further behind.
@@ -16492,7 +16609,9 @@ class CaptureActivity : Activity() {
             val slot = Interval.nextSlot(intervalNextAt, SystemClock.uptimeMillis(), step)
             intervalNextAt = slot.at
             intervalMisses += slot.missed
-            if (intervalMisses > 0) {
+            // A slot refused because the film is held keeps the hold's notice up instead:
+            // the count of misses says nothing about why, and the notice says what to do.
+            if (intervalMisses > 0 && !shotRefusedByHold) {
                 say("Interval: every ${intervalLabel(intervalMs)} — $intervalMisses missed")
             }
             ui.postAtTime(this, intervalNextAt)
@@ -17129,6 +17248,7 @@ class CaptureActivity : Activity() {
         // will then be turned down reads exactly like a timer that silently does
         // nothing -- and by the time it happens the animator has left the shot.
         if (blockedByWork("shoot")) return
+        if (refusedByHold()) return
         selfTimerAt = SystemClock.uptimeMillis() + selfTimerSeconds * 1000L
         countdown.visibility = View.VISIBLE
         ui.post(countdownFrame)
@@ -17184,6 +17304,9 @@ class CaptureActivity : Activity() {
         // "0 missed" -- the one piece of accounting the animator has for a run they
         // did not watch.
         if (blockedByWork("shoot", evenWhileLanding = aim != Aim.APPEND)) return false
+        // A held film takes no frame: the shutter, the remote, the interval and the
+        // self-timer all come through here, and each is told why.
+        if (refusedByHold()) { flashShutter(false); return false }
         // A frame being taken ends quick play: the loop runs until it is stopped, and a
         // frame from the interval or the self-timer would otherwise land behind a
         // picture that is still playing the film as it was.
@@ -17317,6 +17440,12 @@ class CaptureActivity : Activity() {
             // A reshoot or an insert rewrites the sequence, and a background exposure
             // match resolved its target path before this shutter press. Do not race it.
             if (useAim != Aim.APPEND && blockedByWork("shoot", evenWhileLanding = false)) {
+                flashShutter(false)
+                return
+            }
+            // Asked again where the frame lands, for a frame pressed before the film was
+            // held. An insert or a reshoot is refused by placeNew in the same words.
+            if (useAim == Aim.APPEND && refusedByHold()) {
                 flashShutter(false)
                 return
             }
