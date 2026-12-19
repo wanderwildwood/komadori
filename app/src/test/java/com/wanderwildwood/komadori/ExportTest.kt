@@ -302,4 +302,16 @@ class ExportTest {
         // A clipboard that does not know its size fits nothing.
         assertFalse(Clip.fitsFilm(sz(4032, 3024), 0, 0))
     }
+
+    @Test fun `every option line the timing file gets is read back by the loader's routing`() {
+        val o = ExportOptions(Make.GIF, FadeTo.BLACK, FadeTo.WHITE, FadeLength.TWO, voiceLevel = 150, soundLevel = 50)
+        var back = ExportOptions()
+        for (line in o.encode().lines().filter { it.isNotEmpty() }) {
+            assertTrue(line, ExportOptions.handles(line))
+            back = back.withLine(line)
+        }
+        assertEquals(o, back)
+        assertFalse(ExportOptions.handles("fps=24"))
+        assertFalse(ExportOptions.handles("key=1"))
+    }
 }

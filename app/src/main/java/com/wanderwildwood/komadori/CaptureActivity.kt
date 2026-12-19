@@ -8364,9 +8364,7 @@ class CaptureActivity : Activity() {
                     t.startsWith("keysim=") -> keySimilarity = t.removePrefix("keysim=").toFloatOrNull() ?: keySimilarity
                     t.startsWith("keysmooth=") -> keySmoothness = t.removePrefix("keysmooth=").toFloatOrNull() ?: keySmoothness
                     t.startsWith("keyspill=") -> keySpill = t.removePrefix("keyspill=").toFloatOrNull() ?: keySpill
-                    t.startsWith("make=") || t.startsWith("fadein=") ||
-                        t.startsWith("fadeout=") || t.startsWith("fadelen=") ->
-                        exportOptions = exportOptions.withLine(t)
+                    ExportOptions.handles(t) -> exportOptions = exportOptions.withLine(t)
                     t.startsWith("aspect=") -> {
                         // Only the value: loadTimings runs before the views exist, so
                         // touching `guides` here crashes on launch. The mask is applied

@@ -64,6 +64,17 @@ data class ExportOptions(
         line.startsWith("soundlevel=") -> copy(soundLevel = Narration.level(line.removePrefix("soundlevel=").trim().toIntOrNull()))
         else -> this
     }
+
+    companion object {
+        private val KEYS = listOf("make=", "fadein=", "fadeout=", "fadelen=", "voicelevel=", "soundlevel=")
+
+        /**
+         * Whether [line] of timing.txt is one of these options. The loader routes on
+         * this, not on its own list: the two loudness lines were written and never read
+         * back because the loader's list had only the first four.
+         */
+        fun handles(line: String): Boolean = KEYS.any { line.startsWith(it) }
+    }
 }
 
 /**
