@@ -514,32 +514,55 @@ object Reorder {
         fs.read(PLAN)?.let { Clip.decodePlan(it) == null } ?: false
 
     /**
-     * Let go of a film held by a plan that will not decode, at the animator's word: the
-     * film becomes the frames as they lie, under the names they have, with the timing
-     * timing.txt has. Nothing is deleted and no frame_ name is touched. What the lost
-     * edit had not put back -- pictures under src_ and new_ names, in the film and in
-     * its companion folders -- is moved under [aside] with the path it had, and so is
-     * every history step but a kept cut ([History.setAsideSteps]): none of those steps
-     * can be trusted on an order nothing describes, and the step of the lost edit may
-     * already hold frames it swept out of the film.
+     * Whether the film is held in a way only [releaseHold] can end: its plan will not
+     * decode, or it is gone altogether while frames have already been placed past
+     * recall ([recover] holds both). Freeing space changes neither. Lists the film's
+     * folders when there is no plan, so it is not asked on every shot.
+     */
+    fun releasable(fs: Fs): Boolean =
+        if (fs.exists(PLAN)) planUnreadable(fs) else staged(fs) && placedPastRecall(fs)
+
+    /**
+     * Let go of a film held by a plan that will not decode, or by one that was lost
+     * ([releasable]), at the animator's word: the film becomes the frames as they lie,
+     * under the names they have, with the timing timing.txt has. Nothing is deleted and
+     * no frame_ name is touched. What the lost edit had not put back -- pictures under
+     * src_ and new_ names, in the film and in its companion folders -- is moved under
+     * [aside] with the path it had, and so is every history step but a kept cut
+     * ([History.setAsideSteps]): none of those steps can be trusted on an order nothing
+     * describes, and the step of the lost edit may already hold frames it swept out of
+     * the film.
      *
      * In this order because of what a kill leaves at each point. The history goes
      * first, while the staged names still hold the film, so no open can collect a step
      * before it has been moved; then the staged names, after which an open's recovery
-     * would roll back nothing and drop the plan itself; then the plan. Killed before
-     * the plan has gone, the film is still held, and releasing it again carries on.
+     * would roll back nothing and drop the plan itself; then the plan. The staged names
+     * go in an order of their own, not the folder's: what keeps the film held is a src_
+     * name whose frame_ number is filled ([placedPastRecall]), so those go last. Moved
+     * before the new_ names, they would leave an open free to roll back, and a rollback
+     * deletes every new_ name -- for an insert, the only copy of its shot -- and files
+     * the src_ names left over as frames. Killed before the last of them has gone, the
+     * film is still held, and releasing it again carries on.
      *
-     * @return true once the plan is gone
+     * @return true once the plan is gone and nothing is staged
      */
     fun releaseHold(fs: Fs, aside: String): Boolean {
-        if (!planUnreadable(fs)) return false
+        if (!releasable(fs)) return false
         if (!History.setAsideSteps(fs, aside, frames(fs).size)) return false
-        for (d in DERIVED + "") for (n in fs.list(d)) {
-            if (!n.startsWith("src_") && !n.startsWith("new_")) continue
+        val staged = (DERIVED + "").flatMap { d ->
+            fs.list(d).filter { it.startsWith("src_") || it.startsWith("new_") }.map { d to it }
+        }
+        // Frame_ names do not change while this runs, so each rank is known at the start.
+        fun rank(d: String, n: String): Int = when {
+            n.startsWith("new_") -> 0
+            d != THUMBS && fs.exists(at(d, n.replaceFirst("src_", "frame_"))) -> 2
+            else -> 1
+        }
+        for ((d, n) in staged.sortedBy { (d, n) -> rank(d, n) }) {
             if (!fs.rename(at(d, n), at(aside, at(d, n)))) return false
         }
-        fs.delete(PLAN)
-        return !fs.exists(PLAN)
+        if (fs.exists(PLAN)) fs.delete(PLAN)
+        return !fs.exists(PLAN) && !staged(fs)
     }
 
     /** What a delete or an undo will hand to [apply]. */

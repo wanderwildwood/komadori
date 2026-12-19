@@ -33,10 +33,14 @@ class HistoryTest {
             steps++
         }
 
+        /** A real folder lists in no promised order; this one can be told to list backwards. */
+        var reverseLists = false
+
         override fun list(sub: String): List<String> {
             val prefix = if (sub.isEmpty()) "" else "$sub/"
-            return files.keys.filter { it.startsWith(prefix) }
+            val names = files.keys.filter { it.startsWith(prefix) }
                 .map { it.removePrefix(prefix).substringBefore('/') }.distinct()
+            return if (reverseLists) names.reversed() else names
         }
         override fun exists(path: String) = path in files
         override fun rename(from: String, to: String): Boolean {
@@ -1123,26 +1127,34 @@ class HistoryTest {
         }
 
     /**
-     * Every film a lost plan holds: a delete killed at each step once it has placed a
-     * frame, and its plan then found unreadable, as a power cut can leave it.
+     * Every film a lost plan holds: an edit (a delete unless told otherwise) killed at
+     * each step once it has placed a frame, and its plan then found unreadable, or
+     * gone altogether when [gone], as a power cut can leave it.
      */
-    private fun heldFilms(): List<MemFs> {
+    private fun heldFilms(gone: Boolean = false, edit: (MemFs) -> Unit = { delete(it, 0) }): List<MemFs> {
         val out = mutableListOf<MemFs>()
         var k = 0
         while (true) {
             val fs = beforeLostPlan()
             fs.killAt = fs.steps + k
-            val finished = try { delete(fs, 0); true } catch (_: Killed) { false }
+            val finished = try { edit(fs); true } catch (_: Killed) { false }
             if (finished) break
             fs.killAt = Int.MAX_VALUE
             if (Reorder.PLAN in fs.files) {
-                fs.files[Reorder.PLAN] = ""
+                if (gone) fs.files.remove(Reorder.PLAN) else fs.files[Reorder.PLAN] = ""
                 if (Reorder.recover(MemFs(fs.files.toMutableMap())) == Reorder.Recovery.Held) out += fs
             }
             k++
         }
         return out
     }
+
+    /** Films held by a paste killed part way: pictures still under new_ names, the only copies of the shots. */
+    private fun heldPastes(gone: Boolean = false): List<MemFs> =
+        heldFilms(gone) { paste(it, 1, listOf("N3", "N4")) }.also { held ->
+            assertTrue("no paste left a film held with new_ names",
+                held.any { fs -> fs.files.keys.any { it.substringAfterLast('/').startsWith("new_") } })
+        }
 
     @Test fun `a film held by a plan that cannot be read is released as it lies, and nothing is deleted`() {
         val cuts = cutsOf(beforeLostPlan())
@@ -1193,13 +1205,48 @@ class HistoryTest {
     }
 
     @Test fun `a release killed at any step loses nothing, and the next open or another release ends the hold`() {
-        for ((i, held) in heldFilms().withIndex()) {
+        killReleases("held film", heldFilms())
+    }
+
+    @Test fun `a held paste's release killed at any step loses no shot, whatever order the folders list in`() {
+        killReleases("held paste", heldPastes())
+        killReleases("held paste, listed backwards", heldPastes(), reverse = true)
+    }
+
+    @Test fun `a film held with its plan gone altogether is refused shots and released as it lies`() {
+        val held = heldFilms(gone = true) + heldPastes(gone = true)
+        assertTrue("no kill left a film held without a plan", held.isNotEmpty())
+        // Each is released in place below; the kill test starts from them as they were.
+        val asHeld = held.map { MemFs(it.files.toMutableMap()) }
+        for ((i, fs) in held.withIndex()) {
+            val what = "held film without a plan $i"
+            val before = fs.files.toMap()
+            assertTrue("$what: no plan", Reorder.PLAN !in fs.files)
+            assertTrue("$what: not releasable", Reorder.releasable(fs))
+            assertTrue("$what: not released", Reorder.releaseHold(fs, ".released/1"))
+            assertEquals("$what: a frame's file was touched", frameFiles(before), frameFiles(fs.files))
+            assertEquals("$what: a picture was lost", everyPicture(before), everyPicture(fs.files))
+            assertTrue("$what: something is still staged", !Reorder.staged(fs))
+            assertTrue("$what: still releasable", !Reorder.releasable(fs))
+            assertEquals("$what: the open", Reorder.Recovery.NothingToDo, Reorder.recover(fs))
+        }
+        killReleases("held film without a plan", asHeld, reverse = true)
+    }
+
+    /**
+     * Each of [films] released with a kill before every step it takes, then opened: the
+     * open holds it still or lets it go, and either way every frame_ file is as it lay
+     * and no picture is gone. With [reverse], every folder lists backwards.
+     */
+    private fun killReleases(label: String, films: List<MemFs>, reverse: Boolean = false) {
+        assertTrue("$label: no film to release", films.isNotEmpty())
+        for ((i, held) in films.withIndex()) {
             val start = held.files.toMap()
-            val clean = MemFs(start.toMutableMap())
-            assertTrue(Reorder.releaseHold(clean, ".released/1"))
+            val clean = MemFs(start.toMutableMap()).apply { reverseLists = reverse }
+            assertTrue("$label $i: not released", Reorder.releaseHold(clean, ".released/1"))
             for (k in 0 until clean.steps) {
-                val what = "held film $i, release killed before step $k"
-                val fs = MemFs(start.toMutableMap()).apply { killAt = k }
+                val what = "$label $i, release killed before step $k"
+                val fs = MemFs(start.toMutableMap()).apply { killAt = k; reverseLists = reverse }
                 try { Reorder.releaseHold(fs, ".released/1") } catch (_: Killed) {}
                 fs.killAt = Int.MAX_VALUE
                 assertEquals("$what: a picture was lost", everyPicture(start), everyPicture(fs.files))
@@ -1208,6 +1255,7 @@ class HistoryTest {
                     Reorder.Recovery.Held -> assertTrue("$what: the second release", Reorder.releaseHold(fs, ".released/2"))
                     else -> assertTrue("$what: the open said $r", r == Reorder.Recovery.Unreadable || r == Reorder.Recovery.NothingToDo)
                 }
+                assertEquals("$what: the open filed a frame", frameFiles(start), frameFiles(fs.files))
                 History.sync(fs, holdsOf(fs), metaOf(fs))
                 assertTrue("$what: the plan is still there", Reorder.PLAN !in fs.files)
                 assertTrue("$what: something is still staged", !Reorder.staged(fs))
