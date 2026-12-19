@@ -10159,8 +10159,8 @@ class CaptureActivity : Activity() {
         return super.dispatchTouchEvent(ev)
     }
 
-    private fun totalSeconds(): Double {
-        val n = frames().size
+    /** [n] is the film's length when the caller has just listed it, saving a second listing. */
+    private fun totalSeconds(n: Int = frames().size): Double {
         var f = 0
         for (i in 0 until n) f += holdAt(i)
         return f.toDouble() / baseFps
@@ -10914,8 +10914,10 @@ class CaptureActivity : Activity() {
             }
         }
         stripRow.removeAllViews()
+        val build = ++stripBuild
         val fs = frames()
         if (fs.isEmpty()) return
+        val thumbs = thumbsDir()
         val window = 24
         val from = (reviewIndex - window).coerceAtLeast(0)
         val to = (reviewIndex + window).coerceAtMost(fs.lastIndex)
@@ -10926,15 +10928,21 @@ class CaptureActivity : Activity() {
         // and every frame after the hole was off by one. A placeholder keeps the
         // arithmetic true by construction rather than by luck.
         for (i in from..to) {
-            val t = thumbFor(fs[i])
+            // Only a thumbnail already in the cache is read here. A missing one is built
+            // from the full frame on [stripThumbLoader] and lands when it is ready: a
+            // duplicated or restored film has no cache, and building twenty-five of
+            // them here held Review's first paint, and every rebuild of the window
+            // after it, behind as many full-resolution decodes.
+            val t = cachedThumb(fs[i], thumbs)
             val iv = ImageView(this).apply {
                 t?.let { setImageBitmap(BitmapFactory.decodeFile(it.absolutePath)) }
                 scaleType = ImageView.ScaleType.CENTER_CROP
                 // Whether the thumbnail could be read is remembered on the view,
                 // because repainting during playback must not ask the disk: thumbFor
                 // BUILDS a missing thumbnail, and doing that inside a 24fps loop would
-                // stall the very playback it is meant to follow.
-                tag = (t == null)
+                // stall the very playback it is meant to follow. A thumbnail still
+                // being built counts as readable until the loader says otherwise.
+                tag = false
                 // Sized BEFORE it is styled. styleStripChild raises the selected frame
                 // so it stands proud of the band, and it does that by adjusting the
                 // layout params -- which this line then replaced wholesale, so every
@@ -10959,6 +10967,7 @@ class CaptureActivity : Activity() {
                 setOnLongClickListener { liftFrame(i, this) }
             }
             stripRow.addView(iv)
+            if (t == null) loadStripThumb(fs[i], i, thumbs, build)
         }
         // Keep the current frame under the marker rather than wherever it landed.
         stripFrom = from
@@ -11198,6 +11207,37 @@ class CaptureActivity : Activity() {
 
     /** First frame index currently laid out in the strip. */
     private var stripFrom = 0
+
+    /** Counted up by every rebuild of the strip, so a thumbnail built for an older one is not put on a child that now shows another frame. */
+    @Volatile private var stripBuild = 0
+
+    /** Builds the strip's missing thumbnails, one at a time, off the UI thread. */
+    private val stripThumbLoader = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    /** The cached thumbnail of [frame] when there is a whole one; never builds one. */
+    private fun cachedThumb(frame: File, dir: File?): File? {
+        if (BuildConfig.DEBUG && frame.name == thumbFailFor) return null
+        return dir?.let { File(it, frame.name) }?.takeIf { it.isFile && it.length() > 0L }
+    }
+
+    /**
+     * Build [frame]'s thumbnail on [stripThumbLoader] and put it on strip child [i]
+     * once it lands, or mark that child unreadable when it cannot be built. [dir] is
+     * resolved on the UI thread by the caller, as thumbFor asks of a worker.
+     */
+    private fun loadStripThumb(frame: File, i: Int, dir: File?, build: Int) {
+        runCatching { stripThumbLoader.execute {
+            // Rebuilt since: the new strip asks again for what it still shows.
+            if (build != stripBuild) return@execute
+            val bm = runCatching { thumbFor(frame, dir)?.let { BitmapFactory.decodeFile(it.absolutePath) } }.getOrNull()
+            runOnUiThread {
+                if (isDestroyed || build != stripBuild) return@runOnUiThread
+                val iv = stripRow.getChildAt(i - stripFrom) as? ImageView ?: return@runOnUiThread
+                if (bm != null) iv.setImageBitmap(bm)
+                else { iv.tag = true; styleStripChild(iv, i) }
+            }
+        } }
+    }
 
     /** The Play/Pause button, kept so it can say which of the two it currently is. */
     private lateinit var playButton: TextView
@@ -11685,9 +11725,24 @@ class CaptureActivity : Activity() {
      */
     @Volatile private var mutationGeneration = 0
 
+    /**
+     * The film's frames for a scrub, listed once per drag rather than on every scroll
+     * event: a scroll callback fires for every few pixels of movement, and listing and
+     * sorting a long film's folder each time slowed the scrub in step with the film's
+     * length. Listed again when the film is renumbered or grows, and once the finger
+     * has stopped (settleReview).
+     */
+    private fun scrubFrames(): List<File> {
+        val key = Triple(projectDir, mutationGeneration, frameCount)
+        scrubList?.let { if (key == scrubKey) return it }
+        return frames().also { scrubList = it; scrubKey = key }
+    }
+    private var scrubList: List<File>? = null
+    private var scrubKey: Triple<File?, Int, Int>? = null
+
     /** Whichever thumbnail is under the centre marker becomes the current frame. */
     private fun onStripScrolled(scrollX: Int) {
-        val fs = frames()
+        val fs = scrubFrames()
         if (fs.isEmpty()) return
         // The exact inverse of the target above.
         val idx = (stripFrom + (scrollX + stripPitch() / 2) / stripPitch()).coerceIn(0, fs.lastIndex)
@@ -11711,8 +11766,21 @@ class CaptureActivity : Activity() {
                 return
             }
         }
-        reviewImage.setImageBitmap(thumbFor(fs[idx])?.let { BitmapFactory.decodeFile(it.absolutePath) }
-            ?: small(fs[idx]))
+        // The cached thumbnail when there is one. A missing one is built on the strip's
+        // loader and shown if the scrub is still on that frame when it lands: built
+        // here, a film without a cache decoded a full frame per scroll event.
+        val cached = cachedThumb(fs[idx], thumbsDir())?.let { BitmapFactory.decodeFile(it.absolutePath) }
+        if (cached != null) reviewImage.setImageBitmap(cached)
+        else {
+            val dir = thumbsDir()
+            val f = fs[idx]
+            runCatching { stripThumbLoader.execute {
+                if (reviewIndex != idx) return@execute
+                val bm = runCatching { thumbFor(f, dir)?.let { BitmapFactory.decodeFile(it.absolutePath) } }.getOrNull()
+                    ?: return@execute
+                runOnUiThread { if (!isDestroyed && reviewIndex == idx && !playing) reviewImage.setImageBitmap(bm) }
+            } }
+        }
         noteMarkingMoved()
         updateReviewLabel(fs)
         // Once the finger stops, replace the thumbnail with something worth judging.
@@ -11751,6 +11819,8 @@ class CaptureActivity : Activity() {
     }
 
     private val settleReview = Runnable {
+        // The finger has stopped: the next scrub lists the film afresh.
+        scrubList = null
         val fs = frames()
         if (reviewIndex in fs.indices && reviewImage.visibility == View.VISIBLE) {
             reviewImage.setImageBitmap(
@@ -11798,7 +11868,7 @@ class CaptureActivity : Activity() {
         // tile and nowhere else, and it is right: the number belongs to the picture it
         // counts, not to a line of settings at the other end of the screen. Moved
         // rather than duplicated -- two places showing one number is how they drift.
-        val seconds = Length.text(totalSeconds())
+        val seconds = Length.text(totalSeconds(fs.size))
         reviewLabel.text = "${baseFps}fps$held  ·  $what$mark${sceneWord()}  ·  $seconds"
         if (::reviewUi.isInitialized) {
             val name = projectDir?.let { Films.displayName(it.name, getString(R.string.films_untitled)) } ?: ""
@@ -17637,6 +17707,7 @@ class CaptureActivity : Activity() {
         }
         // Queued frames still finish: shutdown lets them run and only refuses new ones.
         uprightWorker.shutdown()
+        stripThumbLoader.shutdownNow()
         runCatching { shutterSound.release() }
         if (::refVideo.isInitialized) refVideo.close()
         // A run still going ends here; what it took is saved and joins the film later.
