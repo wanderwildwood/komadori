@@ -494,11 +494,14 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
 
     // ------------------------------------------------------------ the video
 
-    /** The video was made and saved to [target]: say where, and offer to share it. */
-    fun saved(target: Uri, r: Mp4Encoder.Result.Done) {
+    /**
+     * The video was made and saved to [target]: say where, and offer to share it.
+     * [gif] is what was made, not what Make is set to: a pass movie is always an MP4.
+     */
+    fun saved(target: Uri, r: Mp4Encoder.Result.Done, gif: Boolean) {
         if (closed) return
         savedUri = target
-        savedMake = options.make
+        savedMake = if (gif) Make.GIF else Make.MOVIE
         shareSaved.text = act.getString(
             if (savedMake == Make.GIF) R.string.export_share_gif else R.string.export_share_video)
         val name = runCatching {

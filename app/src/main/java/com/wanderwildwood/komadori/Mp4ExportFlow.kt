@@ -32,9 +32,11 @@ class Mp4ExportFlow(
     /**
      * Called with a film that was made and saved. True when something else has said
      * so -- the Export page shows where it went and offers Share on the page -- and
-     * the dialog here is then not shown as well.
+     * the dialog here is then not shown as well. The last argument is the file's
+     * extension, "mp4" or "gif": what was made, which a pass movie made while the
+     * page is set to GIF is not what the page says.
      */
-    var onSaved: ((Uri, Mp4Encoder.Result.Done) -> Boolean)? = null
+    var onSaved: ((Uri, Mp4Encoder.Result.Done, String) -> Boolean)? = null
 
     /**
      * @param make the encoder for a scratch file to write into
@@ -103,7 +105,7 @@ class Mp4ExportFlow(
                 runCatching { dialog.dismiss() }
                 when (r) {
                     is Mp4Encoder.Result.Done ->
-                        if (onSaved?.invoke(target, r) != true) offerShare(target, r, extension)
+                        if (onSaved?.invoke(target, r, extension) != true) offerShare(target, r, extension)
                     is Mp4Encoder.Result.Cancelled ->
                         say(activity.getString(R.string.mp4_cancelled), false)
                     is Mp4Encoder.Result.Failed ->

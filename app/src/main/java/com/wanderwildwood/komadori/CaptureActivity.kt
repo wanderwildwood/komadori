@@ -10376,7 +10376,7 @@ class CaptureActivity : Activity() {
         Mp4ExportFlow(this, ::show, { m, w -> say(m, w) }, { busy = it }).apply {
             // With the Export page up, the page says where the film went and offers
             // Share; without it, the flow's own dialog does.
-            onSaved = { uri, r -> exportPage?.let { it.saved(uri, r); true } ?: false }
+            onSaved = { uri, r, ext -> exportPage?.let { it.saved(uri, r, gif = ext == "gif"); true } ?: false }
         }
     }
 
