@@ -18147,11 +18147,16 @@ class CaptureActivity : Activity() {
         builtAt = now
         val content = findViewById<ViewGroup>(android.R.id.content) ?: return
         for (i in 0 until content.childCount) ConfigScale.apply(content.getChildAt(i), was, now)
+        // A page kept clear of the camera hole has just had the hole's part of its padding
+        // scaled too, though that part is real pixels; sending the insets again lets it
+        // set its padding afresh from its own base at the new density.
+        content.requestApplyInsets()
+        // Cleared, so arrangeReview takes everything as changed and rebuilds the strip
+        // itself when Review is showing; a second rebuild here would load its pictures twice.
         reviewPlaced = emptyList()
         fitBar()
         applyBarInsets()
         arrangeReview()
-        if (::reviewBar.isInitialized && reviewBar.visibility == View.VISIBLE) rebuildStrip()
     }
 
     override fun onPause() {
