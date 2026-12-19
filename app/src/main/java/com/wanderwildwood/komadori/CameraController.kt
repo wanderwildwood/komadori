@@ -1284,6 +1284,11 @@ class CameraController(private val cm: CameraManager) {
                     val ready = aeState == null || aeState == CaptureResult.CONTROL_AE_STATE_LOCKED ||
                         aeState == CaptureResult.CONTROL_AE_STATE_CONVERGED
                     if (harvested) return
+                    // A harvest already answered -- timed out, aborted by an auto-shoot
+                    // run or a close -- must not go on to set the lock: the caller was
+                    // told there is none, and a result still in flight would pin one
+                    // with no record of it written.
+                    if (lseq != lockSeq || answered) return
                     if (!ready) return
                     // A couple of settled frames before believing the numbers.
                     if (++settled < 3) return
