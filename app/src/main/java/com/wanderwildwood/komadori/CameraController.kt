@@ -276,16 +276,28 @@ class CameraController(private val cm: CameraManager) {
 
     private fun discoverPinnableModes(chars: CameraCharacteristics) {
         val out = mutableSetOf<CaptureRequest.Key<Int>>()
-        fun considerIf(available: IntArray?, key: CaptureRequest.Key<Int>) {
-            if (available != null && available.isNotEmpty()) out.add(key)
+        // Only where FAST itself is on the list, since FAST is the value applyStages
+        // sets. A non-empty list was taken as enough, and distortion and aberration
+        // correction commonly list OFF alone, so the still carried a mode the lens does
+        // not offer, which a strict HAL answers with a failed capture.
+        fun considerIf(available: IntArray?, key: CaptureRequest.Key<Int>, fast: Int) {
+            if (available != null && available.contains(fast)) out.add(key)
         }
-        considerIf(chars.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES), CaptureRequest.EDGE_MODE)
-        considerIf(chars.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES), CaptureRequest.NOISE_REDUCTION_MODE)
-        considerIf(chars.get(CameraCharacteristics.SHADING_AVAILABLE_MODES), CaptureRequest.SHADING_MODE)
-        considerIf(chars.get(CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES), CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE)
-        considerIf(chars.get(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES), CaptureRequest.DISTORTION_CORRECTION_MODE)
-        considerIf(chars.get(CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES), CaptureRequest.HOT_PIXEL_MODE)
+        considerIf(chars.get(CameraCharacteristics.EDGE_AVAILABLE_EDGE_MODES), CaptureRequest.EDGE_MODE,
+            CameraMetadata.EDGE_MODE_FAST)
+        considerIf(chars.get(CameraCharacteristics.NOISE_REDUCTION_AVAILABLE_NOISE_REDUCTION_MODES), CaptureRequest.NOISE_REDUCTION_MODE,
+            CameraMetadata.NOISE_REDUCTION_MODE_FAST)
+        considerIf(chars.get(CameraCharacteristics.SHADING_AVAILABLE_MODES), CaptureRequest.SHADING_MODE,
+            CameraMetadata.SHADING_MODE_FAST)
+        considerIf(chars.get(CameraCharacteristics.COLOR_CORRECTION_AVAILABLE_ABERRATION_MODES), CaptureRequest.COLOR_CORRECTION_ABERRATION_MODE,
+            CameraMetadata.COLOR_CORRECTION_ABERRATION_MODE_FAST)
+        considerIf(chars.get(CameraCharacteristics.DISTORTION_CORRECTION_AVAILABLE_MODES), CaptureRequest.DISTORTION_CORRECTION_MODE,
+            CameraMetadata.DISTORTION_CORRECTION_MODE_FAST)
+        considerIf(chars.get(CameraCharacteristics.HOT_PIXEL_AVAILABLE_HOT_PIXEL_MODES), CaptureRequest.HOT_PIXEL_MODE,
+            CameraMetadata.HOT_PIXEL_MODE_FAST)
         pinnableModes = out
+        canTonemapFast = chars.get(CameraCharacteristics.TONEMAP_AVAILABLE_TONE_MAP_MODES)
+            ?.contains(CameraMetadata.TONEMAP_MODE_FAST) == true
 
         fun offers(available: IntArray?, wanted: Int) =
             available != null && available.contains(wanted)
@@ -322,6 +334,7 @@ class CameraController(private val cm: CameraManager) {
     private var canDisableEis = false
     private var canDisableScene = false
     private var canDisableEffect = false
+    private var canTonemapFast = false
     private var canLockBlackLevel = false
     private var canPinRawBoost = false
 
@@ -459,8 +472,8 @@ class CameraController(private val cm: CameraManager) {
                 else -> it.name
             }
         } +
-            listOf("TONEMAP_MODE") +
             listOfNotNull(
+                if (canTonemapFast) "TONEMAP_MODE" else null,
                 if (canDisableOis) "OPTICAL_STABILISATION_OFF" else null,
                 if (canDisableEis) "VIDEO_STABILISATION_OFF" else null,
                 if (canDisableScene) "SCENE_MODE_DISABLED" else null,
@@ -1356,8 +1369,9 @@ class CameraController(private val cm: CameraManager) {
             r.set(key, mode)
         }
         // Tonemap is the other per-frame variable, and it only becomes settable when
-        // the device admits MANUAL_POST_PROCESSING — which every rear lens here does.
-        r.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_FAST)
+        // the device admits MANUAL_POST_PROCESSING — which every rear lens here does,
+        // but not every lens on every phone, so it too waits for FAST to be offered.
+        if (canTonemapFast) r.set(CaptureRequest.TONEMAP_MODE, CameraMetadata.TONEMAP_MODE_FAST)
     }
 
     /**
