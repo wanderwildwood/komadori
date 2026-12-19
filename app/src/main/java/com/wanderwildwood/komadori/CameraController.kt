@@ -56,6 +56,23 @@ class CameraController(private val cm: CameraManager) {
         )
     }
 
+    /**
+     * What is pinned with every trim folded in: the overrides, and the warmth baked
+     * into the white-balance gains.
+     *
+     * This is what a reopen has to put back. openNow clears the trims and closeNow
+     * drops the lock, so restoring the harvested base after a pause, a DNG or size
+     * change or a monitor attaching quietly went back to the lock-time shutter and
+     * colour -- two stops darker after a Shutter trim -- while the status said the
+     * lock was restored as the film was shot.
+     */
+    fun inForce(): Locked? {
+        val l = effective() ?: return null
+        val w = warmth
+        if (w == 0f) return l
+        return l.copy(awbGains = l.awbGains?.let { warmed(it, w) })
+    }
+
     /** The settings actually applied to a frame, harvested from the sensor itself. */
     data class Locked(
         val exposureNs: Long,
@@ -1245,6 +1262,11 @@ class CameraController(private val cm: CameraManager) {
         runCatching { s.setRepeatingRequest(r.build(), cb, handler) }
     } }
 
+    private fun warmed(g: RggbChannelVector, w: Float): RggbChannelVector {
+        val k = 1f + w * 0.35f
+        return RggbChannelVector(g.red * k, g.greenEven, g.greenOdd, g.blue / k)
+    }
+
     private fun applyLock(r: CaptureRequest.Builder, l: Locked) {
         r.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_OFF)
         r.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
@@ -1257,9 +1279,7 @@ class CameraController(private val cm: CameraManager) {
             r.set(CaptureRequest.COLOR_CORRECTION_MODE, CameraMetadata.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX)
             // Warm by lifting red and dropping blue, and the reverse to cool. Applied
             // symmetrically so overall exposure does not shift with colour.
-            val k = 1f + warmth * 0.35f
-            r.set(CaptureRequest.COLOR_CORRECTION_GAINS, RggbChannelVector(
-                g.red * k, g.greenEven, g.greenOdd, g.blue / k))
+            r.set(CaptureRequest.COLOR_CORRECTION_GAINS, warmed(g, warmth))
             // TRANSFORM_MATRIX mode uses the gains AND the matrix. Supplying only the
             // gains left the matrix to the device to keep re-deciding.
             l.colorTransform?.let { r.set(CaptureRequest.COLOR_CORRECTION_TRANSFORM, it) }

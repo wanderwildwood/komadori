@@ -811,7 +811,7 @@ class CaptureActivity : Activity() {
             ui.postDelayed({ reopenForMonitor() }, 1000)
             return
         }
-        relockAfterOpen = controller.locked
+        relockAfterOpen = controller.inForce()
         relockAfterLens = current?.id
         current?.let { select(it) }
     }
@@ -8224,7 +8224,7 @@ class CaptureActivity : Activity() {
             saveTimings()
             // The session is built around the still reader's size, so it has to be
             // rebuilt. Same handling as a DNG change, including putting the lock back.
-            relockAfterOpen = controller.locked
+            relockAfterOpen = controller.inForce()
             relockAfterLens = current?.id
             current?.let { select(it) }
             say("Shooting at ${sizeLabel(s)}")
@@ -8517,8 +8517,11 @@ class CaptureActivity : Activity() {
         // press or one hold change in any of those states erased the exposure the
         // whole film was shot under, from the only place it lives. A deliberate
         // unlock clears storedLock explicitly instead; see toggleLock.
-        val lockLine = (controller.locked?.let { l -> current?.let { toRecord(l, it.id) } }
-            ?: storedLock)?.let { LockRecord.encode(it) + "\n" } ?: ""
+        // The record is what is in force, trims included, and storedLock follows it:
+        // the resume after a pause restores from storedLock, and the lock-time values
+        // without a Shutter or Warmth trim made since are not how the film was shot.
+        controller.inForce()?.let { l -> current?.let { storedLock = toRecord(l, it.id) } }
+        val lockLine = storedLock?.let { LockRecord.encode(it) + "\n" } ?: ""
         // Kept exactly as long as the holds. A path that appends a hold without
         // saying anything about the frame gets nothing-to-say, at the end, which is
         // where it appended.
@@ -12271,7 +12274,7 @@ class CaptureActivity : Activity() {
         lastFrameSize = frames().lastOrNull()?.let { frameSize(it) }
         saveTimings()
         if (reopen) {
-            relockAfterOpen = controller.locked
+            relockAfterOpen = controller.inForce()
             relockAfterLens = current?.id
             current?.let { select(it) }
         }
@@ -14763,7 +14766,7 @@ class CaptureActivity : Activity() {
         // frame -- otherwise frame one lands at the size the last film was shot at,
         // and the size written into timing.txt is not the size on disk.
         if (sizeChanged) {
-            relockAfterOpen = controller.locked
+            relockAfterOpen = controller.inForce()
             relockAfterLens = current?.id
             current?.let { select(it) }
         }
@@ -14825,7 +14828,7 @@ class CaptureActivity : Activity() {
             // when the camera is genuinely ready -- a fixed 1200ms delay was a guess
             // at how long an open takes, could not be cancelled, and fired against
             // whatever the camera had become by then.
-            relockAfterOpen = controller.locked
+            relockAfterOpen = controller.inForce()
             relockAfterLens = current?.id
             current?.let { select(it) }
         }
@@ -15663,6 +15666,10 @@ class CaptureActivity : Activity() {
                     relockAfterLens = null
                     controller.relock(l) { applied ->
                         runOnUiThread {
+                            // The trims are folded into what was put back, so the
+                            // sliders start again from it; left where they were, the
+                            // next Warmth move would warm the restored colour twice.
+                            if (applied) resetGatedSliders()
                             tintStatus(); refreshToggles(); updateManualGating()
                             if (!applied) say("The exposure lock was lost reopening the camera")
                         }
@@ -15701,6 +15708,7 @@ class CaptureActivity : Activity() {
                     if (rec != null && rec.lensId == lens.id && frames().isNotEmpty()) {
                         controller.relock(fromRecord(rec)) { applied ->
                             runOnUiThread {
+                                if (applied) resetGatedSliders()
                                 tintStatus(); refreshToggles(); updateManualGating()
                                 if (applied) say(getString(R.string.lock_restored, LockRecord.describe(rec)))
                                 else say(getString(R.string.lock_not_restored, LockRecord.describe(rec)), warn = true)
