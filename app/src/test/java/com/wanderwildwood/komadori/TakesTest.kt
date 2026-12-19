@@ -77,4 +77,17 @@ class TakesTest {
         assert(History.Kind.TAKE_OUT.keepsCut && History.Kind.TAKE_SWAP.keepsCut)
         assert(History.Kind.TAKE_OUT.isTake && !History.Kind.CUT_BACK.isTake)
     }
+
+    @Test fun `a new take takes over the old take's scene starts and lines at the same places`() {
+        val out = listOf(FrameMeta(scene = "Kitchen", label = "cup"), FrameMeta.NONE, FrameMeta(voice = 3))
+        val tag = TakeTag(1, 2)
+        assertEquals(FrameMeta(take = tag, scene = "Kitchen"), Takes.newTakeMeta(out, 0, tag))
+        assertEquals(FrameMeta(take = tag), Takes.newTakeMeta(out, 1, tag))
+        assertEquals(FrameMeta(take = tag, voice = 3), Takes.newTakeMeta(out, 2, tag))
+        // Past the old take's end there is nothing to take over.
+        assertEquals(FrameMeta(take = tag), Takes.newTakeMeta(out, 3, tag))
+        // A new take of two frames leaves the line on the old take's third behind; one of three does not.
+        assertEquals(true, Takes.leftBehind(out, 2))
+        assertEquals(false, Takes.leftBehind(out, 3))
+    }
 }

@@ -8695,8 +8695,11 @@ class CaptureActivity : Activity() {
      * A retake being shot (Takes): the stretch it is a take of, the take's number,
      * where it starts and how many frames it has so far. Each frame goes in after the
      * last, through the insert aim; anything that ends the aim ends the retake.
+     * [out] is the data the old take's frames had, so the new take's frames take
+     * over its scene starts and narration lines at the same places.
      */
-    private data class Retake(val group: Int, val number: Int, val first: Int, val shot: Int)
+    private data class Retake(val group: Int, val number: Int, val first: Int, val shot: Int,
+        val out: List<FrameMeta> = emptyList())
     private var retake: Retake? = null
 
     /**
@@ -8728,7 +8731,7 @@ class CaptureActivity : Activity() {
         }
         val number = Takes.nextNumber(group, frameMeta, keptTakes())
         closeReview()
-        retake = Retake(group, number, r.first, 0)
+        retake = Retake(group, number, r.first, 0, r.map { before[it] })
         aim = Aim.INSERT_AFTER
         aimIndex = r.first - 1
         refreshOnion()
@@ -8741,7 +8744,11 @@ class CaptureActivity : Activity() {
         val rt = retake ?: return
         clearAim()
         refreshOnion()
-        if (rt.shot > 0) { say(getString(R.string.retake_done, rt.number, rt.shot)); return }
+        if (rt.shot > 0) {
+            say(getString(if (Takes.leftBehind(rt.out, rt.shot)) R.string.retake_done_left_behind
+                else R.string.retake_done, rt.number, rt.shot))
+            return
+        }
         val back = keptTakes().filter { Takes.groupOfKept(it) == rt.group }.maxByOrNull { it.id } ?: return
         swapTake(rt.first, 0, back)
         say(getString(R.string.retake_nothing))
@@ -16192,7 +16199,8 @@ class CaptureActivity : Activity() {
             val insertedRaw: Boolean? = when (useAim) {
                 Aim.INSERT_AFTER -> insertFrame(dir, staged, dng, useIndex + 1,
                     if (retakeHere != null) newHold else 1,
-                    retakeHere?.let { FrameMeta(take = TakeTag(it.group, it.number)) } ?: FrameMeta.NONE,
+                    retakeHere?.let { Takes.newTakeMeta(it.out, it.shot, TakeTag(it.group, it.number)) }
+                        ?: FrameMeta.NONE,
                     History.What(History.Kind.INSERT, listOf(useIndex + 2)))
                     ?: error("could not insert frame_%04d.jpg".format(index))
                 Aim.REPLACE -> replaceFrame(dir, staged, dng, useIndex,

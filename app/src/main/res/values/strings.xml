@@ -489,6 +489,7 @@
     <string name="retake_started">Kept as Take %1$d. Shoot Take %2$d; open Review when it\'s done</string>
     <string name="retake_status">retake: Take %1$d, %2$d shot</string>
     <string name="retake_done">Take %1$d: %2$d frames in the film. Takes, under More, swaps them</string>
+    <string name="retake_done_left_behind">Take %1$d: %2$d frames in the film. The old take is longer, so a scene start or line past its end stays with it. Takes, under More, swaps them</string>
     <string name="retake_nothing">Nothing shot, so the old take is back</string>
     <string name="takes_none">This frame has no other takes</string>
     <string name="takes_title">Takes of frames %1$d–%2$d</string>

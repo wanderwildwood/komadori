@@ -12,6 +12,23 @@ package com.wanderwildwood.komadori
  */
 object Takes {
 
+    /**
+     * The data the [offset]th frame of a new take starts with: its take tag, and the
+     * scene start and narration line the old take had at the same place. Scene names
+     * and lines live on frames, so without this a retake of a scene's first frame (or
+     * of a frame with a line) silently merged the scene into the one before and lost
+     * the line, while a plain reshoot kept both.
+     */
+    fun newTakeMeta(out: List<FrameMeta>, offset: Int, tag: TakeTag): FrameMeta {
+        val was = out.getOrNull(offset)
+        return FrameMeta(take = tag, scene = was?.scene ?: "", voice = was?.voice ?: 0)
+    }
+
+    /** Whether the old take had a scene start or a line past the [shot] frames the new take has. */
+    fun leftBehind(out: List<FrameMeta>, shot: Int): Boolean =
+        out.drop(shot).any { it.scene.isNotEmpty() || it.voice > 0 }
+
+
     /** The run of frames around [i] that belong to the same stretch, or null if [i] belongs to none. */
     fun runAt(meta: List<FrameMeta>, i: Int): IntRange? {
         val g = meta.getOrNull(i)?.take?.group ?: return null
