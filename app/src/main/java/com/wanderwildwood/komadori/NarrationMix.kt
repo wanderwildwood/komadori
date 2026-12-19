@@ -20,9 +20,12 @@ import java.nio.channels.FileChannel
  */
 class NarrationMix(private val scratchDir: File) {
 
-    private companion object {
+    companion object {
         /** Room kept free beyond the mix itself, for the encoded track and the movie's scratch. */
-        const val ROOM_OVER = 32L * 1024 * 1024
+        private const val ROOM_OVER = 32L * 1024 * 1024
+
+        /** How the mix's scratch files begin, so ones a killed export left can be found. */
+        const val SCRATCH_PREFIX = "mix-"
     }
 
     class Job(
@@ -55,10 +58,12 @@ class NarrationMix(private val scratchDir: File) {
         // app. So the room is looked for first, with some over for the movie's own scratch.
         if (scratchDir.usableSpace < samples * 2 + ROOM_OVER)
             throw java.io.IOException("not enough room on the phone to mix the sound")
-        val raw = File(scratchDir, "mix.pcm")
-        val out = File(scratchDir, "mix.m4a")
-        raw.delete(); out.delete()
+        // Names of their own, so an export left running by an activity the system made
+        // again cannot have its mix written over by the next one.
+        val raw = File.createTempFile(SCRATCH_PREFIX, ".pcm", scratchDir)
+        val out = File.createTempFile(SCRATCH_PREFIX, ".m4a", scratchDir).also { it.delete() }
         var writer: SoundCodecs.AacWriter? = null
+        var done = false
         try {
             RandomAccessFile(raw, "rw").use { f ->
                 f.setLength(samples * 2)
@@ -84,10 +89,12 @@ class NarrationMix(private val scratchDir: File) {
                 }
                 w.finish()
             }
+            done = true
             return out
         } finally {
             writer?.release()
             raw.delete()
+            if (!done) out.delete()
         }
     }
 

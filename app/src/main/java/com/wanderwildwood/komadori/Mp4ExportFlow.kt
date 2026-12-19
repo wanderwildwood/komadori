@@ -43,7 +43,19 @@ class Mp4ExportFlow(
      * @param extension the scratch file's extension, "mp4" or "gif"
      */
     fun start(make: (File) -> FilmEncoder, extension: String, target: Uri) {
-        val scratch = File(activity.externalCacheDir ?: activity.cacheDir, "export.$extension")
+        val dir = activity.externalCacheDir ?: activity.cacheDir
+        // With no export running anywhere in the app, any scratch still in the folder is
+        // one a killed process left, and goes. Each run then takes a name of its own: an
+        // activity the system made again (a dark theme schedule, a font size) leaves the
+        // old one's export running, and a second export must not write into its file.
+        if (running.get() == 0) dir.listFiles()?.filter { f ->
+            f.name.startsWith(SCRATCH_PREFIX) || f.name.startsWith(NarrationMix.SCRATCH_PREFIX)
+        }?.forEach { runCatching { it.delete() } }
+        val scratch = runCatching { File.createTempFile(SCRATCH_PREFIX, ".$extension", dir) }.getOrElse {
+            say(activity.getString(R.string.mp4_failed, it.message ?: "the scratch file could not be made"), true)
+            discard(target)
+            return
+        }
         val encoder = make(scratch)
         // The picker also lets the animator tap an earlier film and confirm writing over it.
         // That film must survive a cancel or a failed encode, so its size is noted now,
@@ -78,8 +90,9 @@ class Mp4ExportFlow(
             }
         }
         setBusy(true)
+        running.incrementAndGet()
         Thread {
-            var result = encoder.run()
+            var result = try { encoder.run() } catch (t: Throwable) { running.decrementAndGet(); throw t }
             var copyStarted = false
             if (result is Mp4Encoder.Result.Done) {
                 val copied = runCatching {
@@ -93,6 +106,7 @@ class Mp4ExportFlow(
                     copied.exceptionOrNull()?.message ?: "the film could not be saved")
             }
             runCatching { scratch.delete() }
+            running.decrementAndGet()
             // A document the picker created empty must not be left there as a zero-byte
             // file that looks like a film; one the animator chose to write over is kept,
             // unless the copy into it had already begun and cut it short.
@@ -113,6 +127,25 @@ class Mp4ExportFlow(
                 }
             }
         }.start()
+    }
+
+    private companion object {
+        const val SCRATCH_PREFIX = "export-"
+
+        /** Exports running in this process, whichever activity started them. */
+        val running = java.util.concurrent.atomic.AtomicInteger()
+    }
+
+    /**
+     * The picker's answer is not going to be filled after all (the film changed behind
+     * it, other work is running, no frame could be read): the document it created goes,
+     * so no empty file is left looking like a film. One that held an earlier film the
+     * animator chose to write over is left as it is.
+     */
+    fun discard(target: Uri) {
+        if (ExportFacts.dropOnFailure(false, false, sizeOf(target))) runCatching {
+            DocumentsContract.deleteDocument(activity.contentResolver, target)
+        }
     }
 
     /** The document's size in bytes, or null when the provider cannot say. */
