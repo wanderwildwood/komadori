@@ -14809,14 +14809,15 @@ class CaptureActivity : Activity() {
         // sixty phone photographs froze the screen for a minute and raised the "isn't
         // responding" dialog, and a single picture from a cloud provider did the same
         // while it downloaded. Only the counting, the timing and the history step come
-        // back to this thread at the end.
+        // back to this thread at the end. The worker is the film's own (FilmEdits), so an
+        // import and an edit never run on the same film at once.
         // The number is worked out once and counted up, not listed again per picture:
         // a listing of a long film for every picture made a big import O(k x n).
         var next = Projects.appendNumber(frames().map { it.name }, frameCount)
         val thumbs = thumbsDir()
         busy = true
         status.text = getString(R.string.import_progress, 0, uris.size)
-        Thread {
+        filmEdits.run({
             var added = 0
             var normalised = 0
             var failed = 0
@@ -14854,20 +14855,20 @@ class CaptureActivity : Activity() {
                     if (o.outWidth > 0 && o.outHeight > 0) target = Size(o.outWidth, o.outHeight)
                 }
             }
-            runOnUiThread {
-                busy = false
-                if (projectDir != dir) return@runOnUiThread
-                // The screen went while pictures were landing: the ones in are still given
-                // their holds on disk, or the next open reads the timing file as damaged
-                // when it is only short. History.sync records them when the film opens.
-                if (isDestroyed) {
-                    if (added > 0) runCatching { fitHoldsToImport(); saveTimings() }
-                        .onFailure { android.util.Log.e("komadori", "an interrupted import's timing could not be saved", it) }
-                    return@runOnUiThread
-                }
-                importLanded(dir, wasEmpty, added, normalised, failed)
+            Triple(added, normalised, failed)
+        }) { (added, normalised, failed) ->
+            busy = false
+            if (projectDir != dir) return@run
+            // The screen went while pictures were landing: the ones in are still given
+            // their holds on disk, or the next open reads the timing file as damaged
+            // when it is only short. History.sync records them when the film opens.
+            if (isDestroyed) {
+                if (added > 0) runCatching { fitHoldsToImport(); saveTimings() }
+                    .onFailure { android.util.Log.e("komadori", "an interrupted import's timing could not be saved", it) }
+                return@run
             }
-        }.start()
+            importLanded(dir, wasEmpty, added, normalised, failed)
+        }
     }
 
     /**
