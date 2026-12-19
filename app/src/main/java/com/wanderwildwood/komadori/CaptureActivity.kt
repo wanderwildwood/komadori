@@ -10759,11 +10759,18 @@ class CaptureActivity : Activity() {
         // perfectly readable frame as unreadable -- or a rename landed mid-write and
         // published a truncated JPEG that passes the cache test for ever. That is the
         // very failure the staging was added to prevent.
+        val written = writeThumb(bmp, frame, dir)
+        bmp.recycle()
+        return written
+    }
+
+    /** [bmp], already at thumbnail size, into [dir] as [frame]'s cached thumbnail; the file, or null. */
+    private fun writeThumb(bmp: android.graphics.Bitmap, frame: File, dir: File): File? {
+        val t = File(dir, frame.name)
         val staging = stagingFile(dir, frame)
         val ok = runCatching {
             staging.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 80, it) }
         }.isSuccess
-        bmp.recycle()
         if (!ok || staging.length() == 0L) { runCatching { staging.delete() }; return null }
         if (!staging.renameTo(t)) {
             // Some filesystems refuse a rename onto an existing name. Only then is the
@@ -11250,15 +11257,38 @@ class CaptureActivity : Activity() {
      * resolved on the UI thread by the caller, as thumbFor asks of a worker.
      */
     private fun loadStripThumb(frame: File, i: Int, dir: File?, build: Int) {
+        // Rebuilt since: the new strip asks again for what it still shows.
+        thumbAsync(frame, dir, skip = { build != stripBuild }) { bm ->
+            if (build != stripBuild) return@thumbAsync
+            val iv = stripRow.getChildAt(i - stripFrom) as? ImageView ?: return@thumbAsync
+            if (bm != null) iv.setImageBitmap(bm)
+            else { iv.tag = true; styleStripChild(iv, i) }
+        }
+    }
+
+    /**
+     * Decode [frame] at thumbnail size on [stripThumbLoader] and hand it to [then] on
+     * the UI thread, null when it could not be read. Only the decode runs on the
+     * worker. The thumbnail is written into the cache back on this thread, and
+     * neither that nor [then] happens if the film was renumbered meanwhile: a cache
+     * entry written from a worker while a delete renamed the frames was filed under
+     * a name that by then meant another photograph, and thumbFor never rewrites an
+     * entry that is there (reportDrift stopped using the cache for the same reason).
+     * Every renumbering runs on this thread and bumps mutationGeneration, so the
+     * check and the write cannot be split by one.
+     */
+    private fun thumbAsync(frame: File, dir: File?, skip: () -> Boolean, then: (android.graphics.Bitmap?) -> Unit) {
+        val gen = mutationGeneration
+        val film = projectDir
         runCatching { stripThumbLoader.execute {
-            // Rebuilt since: the new strip asks again for what it still shows.
-            if (build != stripBuild) return@execute
-            val bm = runCatching { thumbFor(frame, dir)?.let { BitmapFactory.decodeFile(it.absolutePath) } }.getOrNull()
+            if (skip()) return@execute
+            val bm = if (BuildConfig.DEBUG && frame.name == thumbFailFor) null else runCatching {
+                BitmapFactory.decodeFile(frame.absolutePath, BitmapFactory.Options().apply { inSampleSize = 16 })
+            }.getOrNull()
             runOnUiThread {
-                if (isDestroyed || build != stripBuild) return@runOnUiThread
-                val iv = stripRow.getChildAt(i - stripFrom) as? ImageView ?: return@runOnUiThread
-                if (bm != null) iv.setImageBitmap(bm)
-                else { iv.tag = true; styleStripChild(iv, i) }
+                if (isDestroyed || gen != mutationGeneration || projectDir != film) return@runOnUiThread
+                if (bm != null && dir != null) writeThumb(bm, frame, dir)
+                then(bm)
             }
         } }
     }
@@ -11796,14 +11826,9 @@ class CaptureActivity : Activity() {
         val cached = cachedThumb(fs[idx], thumbsDir())?.let { BitmapFactory.decodeFile(it.absolutePath) }
         if (cached != null) reviewImage.setImageBitmap(cached)
         else {
-            val dir = thumbsDir()
-            val f = fs[idx]
-            runCatching { stripThumbLoader.execute {
-                if (reviewIndex != idx) return@execute
-                val bm = runCatching { thumbFor(f, dir)?.let { BitmapFactory.decodeFile(it.absolutePath) } }.getOrNull()
-                    ?: return@execute
-                runOnUiThread { if (!isDestroyed && reviewIndex == idx && !playing) reviewImage.setImageBitmap(bm) }
-            } }
+            thumbAsync(fs[idx], thumbsDir(), skip = { reviewIndex != idx }) { bm ->
+                if (bm != null && reviewIndex == idx && !playing) reviewImage.setImageBitmap(bm)
+            }
         }
         noteMarkingMoved()
         updateReviewLabel(fs)
