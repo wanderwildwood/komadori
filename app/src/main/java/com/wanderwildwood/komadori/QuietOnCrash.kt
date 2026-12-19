@@ -1,40 +1,33 @@
 package com.wanderwildwood.komadori
 
-import android.app.NotificationManager
 import android.content.Context
 import android.content.SharedPreferences
 
 /**
- * The way out of Do Not Disturb for a crash. [Quiet] is put back when the app leaves the
- * front, but a crash ends the process without that, and the phone then stayed silenced
- * until komadori happened to be opened again, which after a crash it may not be. So the
- * process's last word on an uncaught exception is to finish the way out by [Quiet]'s own
- * rule, then hand the exception on as before. A kill from outside (a force stop, the
- * battery) cannot be caught; that one is still put back the next time the app opens.
+ * The way out of Do Not Disturb for a crash or a kill. [Quiet] ends its rule's quiet when
+ * the app leaves the front, but a crash ends the process without that, and the phone then
+ * stayed silenced until komadori happened to be opened again, which after a crash it may
+ * not be. So the process's last word on an uncaught exception is to end it the same way,
+ * then hand the exception on as before. A kill from outside (a force stop, the battery)
+ * cannot be caught; that one is ended as the next process starts, before anything else.
  */
 object QuietOnCrash {
 
     @Volatile private var installed = false
 
-    /** Once per process, whichever activity asks first. [prefs] holds "quietHeld". */
+    /** Once per process, whichever activity asks first. [prefs] holds the rule's id. */
     fun install(context: Context, prefs: SharedPreferences) {
         if (installed) return
         installed = true
         val app = context.applicationContext
+        // A quiet a kill left behind ends here; the app turns it on again as it comes to
+        // the front, if the switch is on.
+        runCatching { Quiet(app, prefs).leave() }
         val before = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
-            runCatching { putBack(app, prefs) }
+            // commit, not apply: the process is about to end, and a write still queued goes with it.
+            runCatching { Quiet(app, prefs, commit = true).leave() }
             before?.uncaughtException(thread, error)
         }
     }
-
-    private fun putBack(app: Context, prefs: SharedPreferences) {
-        val nm = app.getSystemService(NotificationManager::class.java) ?: return
-        // commit, not apply: the process is about to end, and a write still queued goes with it.
-        val quiet = Quiet(prefs.getInt(KEY, Quiet.NOT_OURS)) { prefs.edit().putInt(KEY, it).commit() }
-        quiet.leave(nm.isNotificationPolicyAccessGranted, nm.currentInterruptionFilter)
-            ?.let { nm.setInterruptionFilter(it) }
-    }
-
-    const val KEY = "quietHeld"
 }

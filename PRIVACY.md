@@ -18,9 +18,12 @@ That is the whole policy. The rest of this page is the evidence for it.
   locked again, the level set, focus going soft, the camera knocked or lost.
 - **Do Not Disturb** (`ACCESS_NOTIFICATION_POLICY`): for the Tools switch that keeps the phone
   quiet while you shoot. Nothing changes until you turn the switch on and allow it in Android's
-  own list, and the phone is put back as it was when you leave the app, or if the app crashes.
-  If Android stops the app outright (a force stop, a flat battery), it is put back the next
-  time you open komadori.
+  own list. komadori then adds one Do Not Disturb rule of its own, "Shooting in komadori",
+  which follows your own rules for who may still reach you. It is on while komadori is in
+  front and ends when you leave the app, or if the app crashes. If Android stops the app
+  outright (a force stop, a flat battery), it ends the next time you open komadori. Your own
+  Do Not Disturb and its schedules are never changed, and turning the switch off removes the
+  rule.
 
 ## Where your films are
 

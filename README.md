@@ -62,7 +62,8 @@ remembered.
   brighter picture, kept with their frame.
 - **A clean picture on a monitor.** A USB-C monitor shows the frame with nothing over it.
 - **Do Not Disturb.** A switch in Tools keeps the phone quiet while komadori is in
-  front and puts it back as it was on the way out, or after a crash.
+  front, with a Do Not Disturb rule of its own that ends on the way out, or after a crash.
+  Your own Do Not Disturb and its schedules are never changed.
 - **Warnings** when the exposure has drifted, when the camera has been knocked (it can
   tell a moved camera from a moved puppet), when the phone is heating up, and when the
   battery or the card will run out during an interval run.

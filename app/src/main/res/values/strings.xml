@@ -333,9 +333,12 @@
     <string name="onion_other_lens">onion from the %1$dmm, faded</string>
     <string name="set_bash_light">Bash light</string>
     <string name="set_quiet">Do Not Disturb</string>
-    <string name="quiet_on">Do Not Disturb is on while komadori is open, by your own rules, and goes back when you leave</string>
+    <string name="quiet_on">komadori\'s Do Not Disturb is on while it is open, by your own rules, and ends when you leave</string>
     <string name="quiet_off">Do Not Disturb while shooting is off</string>
     <string name="quiet_not_allowed">Do Not Disturb was not allowed, so it stays off</string>
+    <!-- komadori's own rule, as the phone's Do Not Disturb settings list it. -->
+    <string name="quiet_rule_name">Shooting in komadori</string>
+    <string name="quiet_rule_when">While komadori is open</string>
     <string name="quiet_no_list">This phone has no Do Not Disturb list to allow it in</string>
     <string name="saver_on">Battery Saver is on: it can dim the screen and slow the phone.</string>
     <string name="key_stepped">Frame %1$d of %2$d · 3 for live</string>

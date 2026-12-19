@@ -565,7 +565,8 @@ class CaptureActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // A crash in front would otherwise leave the phone in the Do Not Disturb set here.
+        // A crash in front would otherwise leave the phone in the Do Not Disturb set here,
+        // and a kill's is ended as this process starts.
         QuietOnCrash.install(this, getPreferences(MODE_PRIVATE))
         cm = getSystemService(CameraManager::class.java)
         shutterSound.load(MediaActionSound.SHUTTER_CLICK)
@@ -7713,13 +7714,13 @@ class CaptureActivity : Activity() {
                 quietOn && quietGranted() -> {
                     quietOn = false
                     remember("quiet", 0)
-                    quietSet(quiet.leave(true, quietNow()))
+                    quiet.drop()
                     say(getString(R.string.quiet_off))
                 }
                 quietGranted() -> {
                     quietOn = true
                     remember("quiet", 1)
-                    quietSet(quiet.arrive(true, true, quietNow()))
+                    quiet.arrive(true)
                     say(getString(R.string.quiet_on))
                 }
                 else -> {
@@ -10085,8 +10086,8 @@ class CaptureActivity : Activity() {
     private var restEnabled = true
 
     /**
-     * Do Not Disturb while shooting, from Tools (see [Quiet]): on while the app is in
-     * front, put back when it is not. The switch shows on only while the phone's owner
+     * Do Not Disturb while shooting, from Tools (see [Quiet]): komadori's own rule is on
+     * while the app is in front and off when it is not. The switch shows on only while the phone's owner
      * still allows it.
      */
     private var quietOn = false
@@ -10094,25 +10095,9 @@ class CaptureActivity : Activity() {
     /** The system's list is open for the owner to allow it; read on the way back. */
     private var quietAsking = false
 
-    private val quiet by lazy {
-        val prefs = getPreferences(MODE_PRIVATE)
-        Quiet(prefs.getInt(QuietOnCrash.KEY, Quiet.NOT_OURS)) { prefs.edit().putInt(QuietOnCrash.KEY, it).apply() }
-    }
+    private val quiet by lazy { Quiet(this, getPreferences(MODE_PRIVATE)) }
 
-    private fun quietGranted(): Boolean = runCatching {
-        getSystemService(android.app.NotificationManager::class.java).isNotificationPolicyAccessGranted
-    }.getOrDefault(false)
-
-    private fun quietNow(): Int = runCatching {
-        getSystemService(android.app.NotificationManager::class.java).currentInterruptionFilter
-    }.getOrDefault(Quiet.ALL)
-
-    private fun quietSet(filter: Int?) {
-        if (filter == null) return
-        runCatching {
-            getSystemService(android.app.NotificationManager::class.java).setInterruptionFilter(filter)
-        }
-    }
+    private fun quietGranted(): Boolean = quiet.granted()
 
     /** Battery Saver dims the screen and slows the phone: said once, as a long run starts. */
     private fun saverOn(): Boolean = runCatching {
@@ -17388,7 +17373,7 @@ class CaptureActivity : Activity() {
         stopVoice()
         // The camera, and its light, are let go below; no timer is left behind.
         bash.stop()
-        quietSet(quiet.leave(quietGranted(), quietNow()))
+        quiet.leave()
         keyToLive()
         getSystemService(android.hardware.display.DisplayManager::class.java)
             ?.unregisterDisplayListener(displayTurns)
@@ -17855,7 +17840,7 @@ class CaptureActivity : Activity() {
             remember("quiet", if (quietOn) 1 else 0)
             pendingNotice = getString(if (quietOn) R.string.quiet_on else R.string.quiet_not_allowed)
         }
-        quietSet(quiet.arrive(quietOn, quietGranted(), quietNow()))
+        quiet.arrive(quietOn)
         if (histogramOn) ui.post(histogramTick)
         // The lock survives a pause, so the watch on it should too.
         if (focusLockedAt != null && trackTemplate != null) {
