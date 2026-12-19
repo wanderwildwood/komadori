@@ -565,6 +565,8 @@ class CaptureActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // A crash in front would otherwise leave the phone in the Do Not Disturb set here.
+        QuietOnCrash.install(this, getPreferences(MODE_PRIVATE))
         cm = getSystemService(CameraManager::class.java)
         shutterSound.load(MediaActionSound.SHUTTER_CLICK)
         controller = CameraController(cm)
@@ -10073,7 +10075,7 @@ class CaptureActivity : Activity() {
 
     private val quiet by lazy {
         val prefs = getPreferences(MODE_PRIVATE)
-        Quiet(prefs.getInt("quietHeld", Quiet.NOT_OURS)) { prefs.edit().putInt("quietHeld", it).apply() }
+        Quiet(prefs.getInt(QuietOnCrash.KEY, Quiet.NOT_OURS)) { prefs.edit().putInt(QuietOnCrash.KEY, it).apply() }
     }
 
     private fun quietGranted(): Boolean = runCatching {
