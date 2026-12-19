@@ -235,13 +235,21 @@ internal class TimingPanel(private val ctx: Context, private val host: Host) {
         }
         otherScroll.visibility = if (otherOpen) View.VISIBLE else View.GONE
 
-        extraBox.removeAllViews()
-        if (extraOpen) for (v in host.extra { refresh() }) extraBox.addView(v)
+        layExtras()
         extraBox.visibility = if (extraOpen) View.VISIBLE else View.GONE
         more.text = ctx.getString(if (extraOpen) R.string.timing_more_open else R.string.timing_more)
 
         showFrame()
         layRuler(center = true)
+    }
+
+    /** The frame the extra rows were built on: they name it ("Mark in at 12"). */
+    private var extrasAt = -1
+
+    private fun layExtras() {
+        extraBox.removeAllViews()
+        if (extraOpen) for (v in host.extra { refresh() }) extraBox.addView(v)
+        extrasAt = host.current()
     }
 
     /** The scope's frames as words: "Frame 12", "Frames 4–9". */
@@ -299,6 +307,11 @@ internal class TimingPanel(private val ctx: Context, private val host: Host) {
             ruler.invalidate()
             if (host.playing()) centerRuler()
         }
+        // The extra rows name the frame they were built on, and the strip stays live
+        // under the panel: scrubbed to another frame, "Mark in at 12" put the mark on
+        // the frame now shown. Rebuilt when the frame has changed, but not on every
+        // frame of playback; the stop comes back through here and catches up.
+        if (extraOpen && !host.playing() && host.current() != extrasAt) layExtras()
         val playing = host.playing()
         if (playing != shownPlaying) {
             shownPlaying = playing

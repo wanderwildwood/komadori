@@ -7378,7 +7378,16 @@ class CaptureActivity : Activity() {
     private fun showMenuInBar(title: String, items: List<MenuItem>) {
         val a = if (::reviewUi.isInitialized) reviewUi.arrangement else null
         openInBar(title, menuGrid(items, a?.menuColumns ?: 2, a?.menuMaxLines ?: 2) { closeInBar() })
+        if (inBarPanelOpen()) menuAt = reviewIndex
     }
+
+    /**
+     * The frame a menu in the bar was opened on, or -1. Its entries name that frame
+     * ("Copy frame 12", "Mark in at 12"), and the strip and Undo stay live under it,
+     * so once Review is on another frame the menu is put away rather than left
+     * naming one frame while acting on another.
+     */
+    private var menuAt = -1
 
     /** The lines of the menu open in the bar, each a row of entries; empty when it is not a menu. */
     private fun inBarMenuLines(): List<LinearLayout> {
@@ -10995,6 +11004,7 @@ class CaptureActivity : Activity() {
         panelTitle = null
         timingInBar = false
         timingPanel = null
+        menuAt = -1
         if (android.os.Build.VERSION.SDK_INT >= 33) {
             (panelBack as? android.window.OnBackInvokedCallback)?.let {
                 onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it)
@@ -11701,6 +11711,7 @@ class CaptureActivity : Activity() {
         // here, so the reference video and the monitor follow from here too.
         if (::refVideo.isInitialized) refVideo.update()
         monitorReviewFrame()
+        if (menuAt >= 0 && menuAt != reviewIndex) closeInBar()
         val mark = if (markIn != null || markOut != null)
             "  ·  in ${markIn?.plus(1) ?: "-"} out ${markOut?.plus(1) ?: "-"}" else ""
         val hold = holdAt(reviewIndex)
