@@ -11648,6 +11648,7 @@ class CaptureActivity : Activity() {
         // Cleared here too, or a stale true survives a pause and the next Play redraws
         // the current frame instead of advancing.
         playJustStarted = false
+        playFs = null
         ui.removeCallbacks(playTick)
         // A line being recorded ends with the playback it was spoken over, and a line
         // being heard stops with it.
@@ -11704,15 +11705,36 @@ class CaptureActivity : Activity() {
 
     private val playTick = Runnable { playLoop() }
 
+    /**
+     * When the frame on screen was due to appear, on the uptime clock. Each tick is
+     * posted for when the next frame is due, not for a hold after the work: the decode
+     * and the strip used to be added to every frame, so playback ran slower than the
+     * film and a line was spoken to a slowed picture.
+     */
+    private var playClock = 0L
+
+    /** The film's frames, listed once when playback starts rather than on every tick. */
+    private var playFs: List<File>? = null
+
+    private fun holdMs(i: Int): Long = (1000L * holdAt(i)) / baseFps
+
+    /** Post the next tick for when the frame now on screen has been held its time. */
+    private fun postNextTick() {
+        ui.removeCallbacks(playTick)
+        ui.postDelayed(playTick, (playClock + holdMs(reviewIndex) - SystemClock.uptimeMillis()).coerceAtLeast(0L))
+    }
+
     private fun playLoop() {
         if (!playing) {
             // Something stopped playback by its flag alone while a line was being
             // recorded: the microphone is closed now rather than left open to its
             // time limit.
             if (voiceRec != null) haltPlayback()
+            playFs = null
             return
         }
-        val fs = frames()
+        if (playJustStarted) playFs = null
+        val fs = playFs ?: frames().also { playFs = it }
         if (fs.isEmpty()) { playing = false; return }
 
         // Play only the marked range when one is set: judging a two-second beat by
@@ -11732,12 +11754,14 @@ class CaptureActivity : Activity() {
             updateReviewLabel(fs)
             followStrip()
             hearVoiceAt(reviewIndex)
-            ui.removeCallbacks(playTick)
-            ui.postDelayed(playTick, (1000L * holdAt(reviewIndex)) / baseFps)
+            playClock = SystemClock.uptimeMillis()
+            postNextTick()
             return
         }
         // The film's last frame has been held its time: the line ends there.
         if (voiceRec != null && reviewIndex >= hi) { togglePlay(); return }
+        val now = SystemClock.uptimeMillis()
+        var due = playClock + holdMs(reviewIndex)
         reviewIndex = when {
             voiceRec != null -> reviewIndex + 1
             playMode == PlayMode.LOOP -> if (reviewIndex >= hi) lo else reviewIndex + 1
@@ -11746,6 +11770,20 @@ class CaptureActivity : Activity() {
             playForward -> reviewIndex + 1
             else -> reviewIndex - 1
         }.coerceIn(lo, hi)
+        if (voiceRec != null) {
+            // A line keeps to the film's clock: a frame whose whole time has already
+            // gone by is passed over, so the line is spoken over the frames it will be
+            // heard with in the movie, however slowly this phone draws them.
+            while (reviewIndex < hi && now >= due + holdMs(reviewIndex)) {
+                due += holdMs(reviewIndex)
+                reviewIndex++
+            }
+        } else if (now - due > holdMs(reviewIndex)) {
+            // More than a frame behind (a stall): carry on from now rather than rush
+            // through frames to catch up.
+            due = now
+        }
+        playClock = due
         reviewImage.setImageBitmap(small(fs[reviewIndex]))
         updateReviewLabel(fs)
         followStrip()
@@ -11755,8 +11793,7 @@ class CaptureActivity : Activity() {
         // queued tick, so pausing and playing again left the old chain queued and
         // started a second: playback then advanced two frames a tick and ping-pong
         // reversed at the wrong ends, which is precisely what it exists to judge.
-        ui.removeCallbacks(playTick)
-        ui.postDelayed(playTick, (1000L * holdAt(reviewIndex)) / baseFps)
+        postNextTick()
     }
 
     /**
@@ -13415,8 +13452,8 @@ class CaptureActivity : Activity() {
                 baseFps = v
                 saveTimings()
                 updateReviewLabel(this@CaptureActivity.frames())
-                ui.removeCallbacks(playTick)
-                ui.postDelayed(playTick, (1000L * holdAt(reviewIndex)) / baseFps)
+                playClock = SystemClock.uptimeMillis()
+                postNextTick()
             }
             override fun allRates() = projectRates
             override fun frames() = this@CaptureActivity.frames().size
