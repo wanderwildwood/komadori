@@ -1393,7 +1393,7 @@ class CaptureActivity : Activity() {
     private fun runFileMutationTest() {
         val tag = "komadori.filetest"
         /** Measured, then pinned. Update deliberately when checks are added. */
-        val EXPECTED_CHECKS = 708
+        val EXPECTED_CHECKS = 709
         fun md5(f: File): String = runCatching {
             val d = java.security.MessageDigest.getInstance("MD5")
             f.inputStream().use { ins ->
@@ -3100,6 +3100,12 @@ class CaptureActivity : Activity() {
             invariant("release: the frames are exactly as they lay", s0)
             check("release: the picture set aside is offered in Kept cuts, and only it",
                 releasedPictures().map { it.stem } == listOf("src_0001"), "${releasedPictures()}")
+            // Through Review's own button, which a film with no kept cut used to hide.
+            refreshCutsButton()
+            check("release: Review shows Kept cuts for it",
+                cutsOffered() && (!::reviewUi.isInitialized ||
+                    reviewUi.cutsShown),
+                "offered=${cutsOffered()}")
             RecentlyDeleted.deleteTree(File(dir, RELEASED_DIR))
 
             // A plan lost altogether, not just unreadable, after a frame was placed: held
@@ -3907,8 +3913,8 @@ class CaptureActivity : Activity() {
             check("row: every row action has a button", row.size == 10 && row.all { it != null },
                 "${row.count { it != null }} of ${row.size}")
             val shown = reviewUi.labels()
-            // Cuts only while the film has a kept cut.
-            val cutsUp = keptCuts().isNotEmpty()
+            // Cuts only while the film has a kept cut or a released picture.
+            val cutsUp = cutsOffered()
             val wanted = listOf("Prev", "Play", "Next") + ReviewActions.buttons
                 .filter { cutsUp || it != ReviewAction.KEPT_CUTS }.map { reviewAct(it).first }
             check("row: the transport and the actions are all labelled", shown == wanted,
@@ -3942,7 +3948,7 @@ class CaptureActivity : Activity() {
                 }
             }
             check("icons: every Review button wears its icon, whole inside the button",
-                bare.isEmpty() && reviewUi.lines().flatten().size == 12 + (if (keptCuts().isNotEmpty()) 1 else 0),
+                bare.isEmpty() && reviewUi.lines().flatten().size == 12 + (if (cutsOffered()) 1 else 0),
                 bare.joinToString(",") { "${it.text.toString().substringBefore('\n')}:${ReviewButtons.iconAt(it)}" })
             // Where the bar is: under the picture upright, beside it on a screen on
             // its side, where a bar along the bottom hid most of the frame.
@@ -4160,7 +4166,7 @@ class CaptureActivity : Activity() {
             val frameSet = ReviewActions.frame.mapNotNull { reviewUi.button(it) }
             // Cuts is in the film's group only while a cut is kept.
             val filmSet = ReviewActions.film.mapNotNull { reviewUi.button(it) }.filter { it.isShown }
-            val filmWant = 4 + (if (keptCuts().isNotEmpty()) 1 else 0)
+            val filmWant = 4 + (if (cutsOffered()) 1 else 0)
             val under = lines.drop(1)
             check("groups: the frame's five and the film's four follow in order, no line mixing the two",
                 under.flatten() == frameSet + filmSet && frameSet.size == 5 && filmSet.size == filmWant &&
@@ -13576,6 +13582,10 @@ class CaptureActivity : Activity() {
             return ok
         }
         override fun size(path: String): Long = File(dir, path).length()
+        override fun sync(path: String) {
+            val f = File(dir, path)
+            if (f.isFile) java.io.FileOutputStream(f, true).use { it.fd.sync() }
+        }
     }
 
     /** A sequence whose frames are all under staging names, so it reads as empty. */
@@ -14277,12 +14287,19 @@ class CaptureActivity : Activity() {
         val order = Clip.orderAfterPaste(n, at, 1)
         applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), listOf(1)),
                 FrameData.after(order, frameMeta, listOf(FrameMeta.NONE)), fromClipboard = false,
-                what = History.What(History.Kind.PASTE, listOf(at + 1, at + 1)),
+                // Added, not pasted: nothing was pasted, and the history should say
+                // what the user did. ADDED is no shot, so Undo shot leaves it alone.
+                what = History.What(History.Kind.ADDED, listOf(at + 1, at + 1)),
                 stage = { Released.stage(sequenceFs(dir), p) }) { ok ->
             if (!ok) { done(false); return@applyOrder }
-            // In the film now: the copies under .released go. Killed first, the picture
-            // is still listed, and dropping it then leaves the film as it is.
+            // In the film now: the copies under .released go. Killed between the two,
+            // the picture is both in the film and still listed; dropping it then leaves
+            // the film as it is, and putting it back again makes a second frame of it,
+            // which Undo or Delete takes out. Accepted (12-19): nothing is ever lost
+            // that way, and a marker that the edit's rollback would also have to undo
+            // is more machinery than a rare duplicate frame is worth.
             runFilmEdit({ runCatching { Released.clearUp(sequenceFs(dir), p) } }) {
+                refreshCutsButton()
                 if (reviewOpen()) {
                     reviewIndex = at.coerceAtMost(frames().size - 1).coerceAtLeast(0)
                     showReviewFrame()
@@ -14311,6 +14328,7 @@ class CaptureActivity : Activity() {
         val name = CutDrop.name(SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date()), dir.name)
         val now = System.currentTimeMillis()
         runFilmEdit({ runCatching { Released.drop(dir, p, bin, name, now) }.getOrNull() != null }) { ok ->
+            refreshCutsButton()
             say(if (ok) resources.getQuantityString(R.plurals.drop_cut_done, 1, 1)
                 else getString(R.string.drop_cut_failed), warn = !ok)
             done(ok)
@@ -14820,8 +14838,19 @@ class CaptureActivity : Activity() {
         reviewUi.showHistory(historyState.undo != null, historyState.redo != null, historyLine)
         // A frame stepped to may have moved or gone: the camera screen is live again.
         keyToLive()
-        // Cuts joins the film's group while a cut is kept, and leaves once none is.
-        if (reviewUi.showCuts(keptCuts().isNotEmpty())) arrangeReview()
+        refreshCutsButton()
+    }
+
+    /**
+     * Cuts joins the film's group while a cut is kept or a released hold left a
+     * picture aside, and leaves once neither is: Kept cuts is the only way to those
+     * pictures, so a film with nothing else kept must still offer it.
+     */
+    private fun cutsOffered() = keptCuts().isNotEmpty() || releasedPictures().isNotEmpty()
+
+    private fun refreshCutsButton() {
+        if (!::reviewUi.isInitialized) return
+        if (reviewUi.showCuts(cutsOffered())) arrangeReview()
     }
 
     /** Take back the last edit to the film, whatever it was. [done] hears whether it did, once it has landed. */

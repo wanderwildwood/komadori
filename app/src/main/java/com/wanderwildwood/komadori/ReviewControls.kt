@@ -87,8 +87,11 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
     /** Transport, the frame's group, the film's: the order ReviewLayout's indices count in. */
     private val buttons: List<TextView> get() = transport + frameGroup.map { it.second } + shownFilm.map { it.second }
 
+    /** Whether Cuts is in the film's group now, for the harness to read. */
+    val cutsShown get() = ReviewAction.KEPT_CUTS !in hidden
+
     /**
-     * Cuts is on the screen only while the film has a kept cut, so the bar is as it
+     * Cuts is on the screen only while the film has a kept cut or a released picture, so the bar is as it
      * always was until there is something to bring back. True when that changed, and
      * the buttons need laying out again ([arrange] does it on its next call).
      */
