@@ -7980,7 +7980,9 @@ class CaptureActivity : Activity() {
             if (d <= 0f) "infinity" else "%.0fcm".format(100f / d)
         })
         gated("Shutter", 50, labelledSlider("Shutter", 100, 50) { v ->
-            val ns = (125_000.0 * Math.pow(8000.0, v / 100.0)).toLong().coerceIn(125_000L, 1_000_000_000L)
+            // Clamped to the lens here too, so the label reads what the camera takes.
+            val ns = controller.clampExposure(
+                (125_000.0 * Math.pow(8000.0, v / 100.0)).toLong().coerceIn(125_000L, 1_000_000_000L))
             controller.setExposure(ns, null)
             if (ns >= 1_000_000) "1/${(1_000_000_000.0 / ns).toInt()}" else "${ns / 1000}us"
         })
@@ -7994,7 +7996,7 @@ class CaptureActivity : Activity() {
             }
         })
         gated("ISO", 0, labelledSlider("ISO", 100, 0) { v ->
-            val iso = (50.0 * Math.pow(255.0, v / 100.0)).toInt().coerceIn(20, 12750)
+            val iso = controller.clampIso((50.0 * Math.pow(255.0, v / 100.0)).toInt().coerceIn(20, 12750))
             controller.setExposure(null, iso)
             "$iso"
         })

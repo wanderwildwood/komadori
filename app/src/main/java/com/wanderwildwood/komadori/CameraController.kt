@@ -756,10 +756,27 @@ class CameraController(private val cm: CameraManager) {
     fun warmthValue() = warmth
 
     fun setExposure(ns: Long?, iso: Int?) { handler.post {
-        ns?.let { exposureOverride = it }
-        iso?.let { isoOverride = it }
+        ns?.let { exposureOverride = clampExposure(it) }
+        iso?.let { isoOverride = clampIso(it) }
         reapply()
     } }
+
+    /**
+     * The open lens's exposure-time and sensitivity ranges, null where not reported.
+     *
+     * The sliders cover fixed ranges, and the camera clamps a value outside its own
+     * silently, so a 1 s shutter on a lens that stops at 1/4 s was recorded as 1 s and
+     * the passes were worked out from it: the dark pass came out no darker than the
+     * frame and the bright one four stops over it instead of two.
+     */
+    @Volatile private var exposureRange: LongRange? = null
+    @Volatile private var isoRange: IntRange? = null
+
+    /** [ns] as the open lens can actually take it. */
+    fun clampExposure(ns: Long): Long = exposureRange?.let { ns.coerceIn(it) } ?: ns
+
+    /** [iso] as the open lens can actually take it. */
+    fun clampIso(iso: Int): Int = isoRange?.let { iso.coerceIn(it) } ?: iso
 
     /** Push the current pinned settings back into the repeating request. */
     private fun reapply() {
@@ -984,6 +1001,8 @@ class CameraController(private val cm: CameraManager) {
         fusedNote = if (route.fused) "${lens.label} fused (zoom ${"%.2f".format(java.util.Locale.US, route.zoom)}x)" else null
         discoverPinnableModes(chars)
         minFocusDioptres = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        exposureRange = chars.get(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE)?.let { it.lower..it.upper }
+        isoRange = chars.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.let { it.lower..it.upper }
         activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
         // AF and AE region counts are advertised separately, and a lens can offer
         // one and not the other. Physical sub-cameras frequently report zero AF
