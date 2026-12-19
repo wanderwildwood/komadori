@@ -67,7 +67,7 @@ E Ink screen too.
   Calibrate-and-subtract, because a rig is never truly level
 - **Focus peaking**, a **live histogram** with clipping warnings, and a **live chroma
   key** for judging a green screen at the rig
-- **Test shots** kept aside from the film, in `.tests/`
+- **Test shots** kept aside from the film, in `.tests/`; the newest 20 are kept
 - **Onion skin**, up to three ghosts fading with age, or a difference blend where
   identical pixels go black and anything that moved glows
 - **Guides and a delivery aspect mask** — the sensor is 4:3 and the films are 16:9
@@ -119,7 +119,9 @@ and reads Stop while the film runs; hold Prev or Next for the first or last fram
 then two labeled groups of four, one tap each: **Frame 12** (Reshoot, Insert, Move, Delete)
 for the frame on screen, and **Film** (Timing, Frames, Export, More). Everything else that
 can be done to a frame is under More: Hold, Copy, Cut, Paste, Adjust picture, the title
-card, the flicker report, the dope sheet, Range, Scenes, Narration and the exposure and movement checks. No
+card, the flicker report, the dope sheet, Range, Scenes, Narration and the exposure and movement checks. While
+one of those checks reads the whole film, a bar over the picture's foot says how far it has got, with a
+Stop that ends it and says where it stopped. No
 button on these lines is less than 48dp high. Each keeps its word, with its line-drawn
 icon over it; Timing, whose name has the film's rate under it, has its icon beside the two
 lines, and where a button has room for only one of the two, the word stays. On a phone on its side everything but the picture is a
