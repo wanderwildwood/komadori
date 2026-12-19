@@ -33,7 +33,9 @@ interface DeletedHost {
 class DeletedPage(private val host: DeletedHost, private val onClosed: () -> Unit) {
 
     private val act = host.activity
-    private val density = act.resources.displayMetrics.density
+    // Read each time: a display size change is handled in place, and what is built
+    // after it must come out at the new density, not the one this was made at.
+    private val density: Float get() = act.resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).toInt()
 
     private val root = LinearLayout(act)

@@ -41,7 +41,9 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
         fun redo()
     }
 
-    private val density = ctx.resources.displayMetrics.density
+    // Read each time: a display size change is handled in place, and what is built
+    // after it must come out at the new density, not the one this was made at.
+    private val density: Float get() = ctx.resources.displayMetrics.density
     private fun dp(v: Float) = (v * density).toInt()
 
     private fun pill(
@@ -282,7 +284,10 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
 
     val undoShowing get() = undoBar.visibility == View.VISIBLE
 
-    private var arranged: Triple<Pair<Int, Int>, Float, SafeInset>? = null
+    // The density is part of what was arranged for: a display size change leaves the
+    // screen's pixels and the font scale as they were, yet the same pixels are then
+    // a different number of dp, and an arrangement kept from before would no longer fit.
+    private var arranged: List<Any>? = null
 
     /** Where everything is and how the buttons are laid out, as last arranged. */
     var arrangement: ReviewLayout.Arrangement? = null
@@ -297,10 +302,11 @@ class ReviewControls(private val ctx: Context, private val host: Host) {
     fun arrange(widthPx: Int, heightPx: Int, inset: SafeInset = SafeInset.ZERO): ReviewLayout.Arrangement? {
         val fontScale = ctx.resources.configuration.fontScale
         if (widthPx <= 0 || heightPx <= 0) return arrangement
-        val key = Triple(widthPx to heightPx, fontScale, inset)
+        val d = density
+        val key = listOf(widthPx, heightPx, fontScale, d, inset)
         if (key == arranged) return arrangement
         arranged = key
-        val a = arrangementFor(widthPx / density, heightPx / density, fontScale, inset)
+        val a = arrangementFor(widthPx / d, heightPx / d, fontScale, inset)
         arrangement = a
         for (i in 0 until column.childCount) (column.getChildAt(i) as? LinearLayout)?.removeAllViews()
         column.removeAllViews()

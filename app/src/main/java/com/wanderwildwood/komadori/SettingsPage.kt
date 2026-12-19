@@ -37,19 +37,23 @@ class SettingRowsBlock(
     private val skip: (SettingId) -> Boolean = { false },
     private val beforeRun: () -> Unit = {},
 ) {
-    private val density = act.resources.displayMetrics.density
+    // Read each time: a display size change is handled in place, and what is built
+    // after it must come out at the new density, not the one this was made at.
+    private val density: Float get() = act.resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).toInt()
 
     private val column = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
 
     /** The rows, centred and no wider than [MAX_ROW_DP]. */
-    val view: View = CappedWidth(act, dp(MAX_ROW_DP)).apply {
+    val view: View = CappedWidth(act, MAX_ROW_DP).apply {
         addView(column, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_HORIZONTAL))
     }
 
-    /** Holds its one child to [capPx] wide, in the middle, however wide it is itself. */
-    private class CappedWidth(ctx: android.content.Context, private val capPx: Int) : FrameLayout(ctx) {
+    /** Holds its one child to [capDp] dp wide, in the middle, however wide it is itself. */
+    private class CappedWidth(ctx: android.content.Context, private val capDp: Int) : FrameLayout(ctx) {
         override fun onMeasure(w: Int, h: Int) {
+            // Worked out at each measure, so a display size change made in place moves the cap too.
+            val capPx = (capDp * resources.displayMetrics.density).toInt()
             val room = MeasureSpec.getSize(w) - paddingLeft - paddingRight
             val want = if (MeasureSpec.getMode(w) != MeasureSpec.UNSPECIFIED && room > capPx) capPx else -1
             getChildAt(0)?.layoutParams?.let { if (it.width != want) it.width = want }
@@ -194,7 +198,9 @@ class SettingsPage(
 ) {
 
     private val act = host.activity
-    private val density = act.resources.displayMetrics.density
+    // Read each time: a display size change is handled in place, and what is built
+    // after it must come out at the new density, not the one this was made at.
+    private val density: Float get() = act.resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).toInt()
 
     private val root = LinearLayout(act)

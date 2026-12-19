@@ -50,7 +50,9 @@ class StripDragger(private val ctx: Context, private val host: Host) {
         fun cancelled(said: String?)
     }
 
-    private val density = ctx.resources.displayMetrics.density
+    // Read each time: a display size change is handled in place, and what is built
+    // after it must come out at the new density, not the one this was made at.
+    private val density: Float get() = ctx.resources.displayMetrics.density
     private fun dp(v: Int) = (v * density).toInt()
 
     /** The landing bar and the lifted frame's edge: the current frame's own tint. */
