@@ -49,8 +49,12 @@ interface ExportHost {
      * comes back through [ExportPage.saved]; anything else through [ExportPage.note].
      */
     fun makeVideo()
-    /** Write export.txt and export-command.txt into the film's folder. True when both were written. */
-    fun writeRecipe(): Boolean
+    /**
+     * Write export.txt and export-command.txt into the film's folder, then [done] on the
+     * main thread: true when both were written. Not always called back: a film changed
+     * or a screen closed while the sizes were read leaves the page as it was.
+     */
+    fun writeRecipe(done: (Boolean) -> Unit)
     /** The Film page, from the film's name in the header. */
     fun openFilm()
     /** How many frames have exposure passes (Passes); 0 hides the passes part of the page. */
@@ -542,13 +546,16 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
         messageView.visibility = View.GONE
         // The capture screen says how it went through note(); this only has to know
         // whether both files are there to be shared.
-        val ok = host.writeRecipe() && recipeFiles() != null
-        setReady(ok)
-        filesView.text =
-            if (ok) act.getString(R.string.export_recipe_files, RECIPE[0], RECIPE[1],
-                ExportFacts.shortPath(f.dir.absolutePath,
-                    runCatching { Environment.getExternalStorageDirectory().absolutePath }.getOrNull()))
-            else act.getString(R.string.export_recipe_not_yet)
+        // Answered later: the frames' sizes are read on a worker first.
+        host.writeRecipe { written ->
+            val ok = written && recipeFiles() != null
+            setReady(ok)
+            filesView.text =
+                if (ok) act.getString(R.string.export_recipe_files, RECIPE[0], RECIPE[1],
+                    ExportFacts.shortPath(f.dir.absolutePath,
+                        runCatching { Environment.getExternalStorageDirectory().absolutePath }.getOrNull()))
+                else act.getString(R.string.export_recipe_not_yet)
+        }
     }
 
     private fun shareRecipe() {

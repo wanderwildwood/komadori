@@ -10176,21 +10176,24 @@ class CaptureActivity : Activity() {
      * either way. Repeating lines costs a few bytes; repeating files would cost four
      * megabytes each.
      */
-    private fun writeExportList() {
+    private fun writeExportList(done: (Boolean) -> Unit) {
         exportWritten = false
-        val dir = projectDir ?: return
+        val dir = projectDir ?: return done(false)
         // Reads every frame's header, so it must not run while a worker is rewriting
         // one: a frame caught mid-rewrite reads as unreadable and skews the answer.
-        if (blockedByWork("export it")) return
+        if (blockedByWork("export it")) return done(false)
         val fs = frames()
-        if (fs.isEmpty()) { say("No frames to export."); return }
+        if (fs.isEmpty()) { say("No frames to export."); return done(false) }
+        readFrameSizes(fs) { sized -> writeExportFiles(dir, fs, sized); done(exportWritten) }
+    }
 
+    /** The rest of [writeExportList], once the frames' sizes are read. */
+    private fun writeExportFiles(dir: File, fs: List<File>, sized: List<Export.Size?>) {
         // Read every frame's header. Found by rendering a real 104-frame sequence
         // rather than by reading anything: six tele frames at its head made the whole
         // film 4080 wide, and ffmpeg's concat demuxer rescaled the other 98 down to
         // match without a word. The app warns at three pixels of frame-to-frame
         // movement; it should not ship a silent sixteen-pixel squash.
-        val sized = fs.map { frameSize(it) }
         val sizes = sized.filterNotNull()
         // Counted, not discarded. mapNotNull dropped every frame BitmapFactory could
         // not read and then treated the survivors as the whole sequence -- so if the
@@ -10414,6 +10417,28 @@ class CaptureActivity : Activity() {
      * The frames, holds and rate are copied now, and `busy` holds every edit off
      * until the export finishes, so the film cannot renumber under the worker.
      */
+    /**
+     * Every frame's size from its header, read on a worker under `busy`, then [then]
+     * on the UI thread. On the UI thread the read of a long film's two thousand
+     * headers froze the screen for seconds straight after the file picker closed,
+     * with nothing yet saying the export had begun. Nothing follows when the screen
+     * has gone or the film changed meanwhile.
+     */
+    private fun readFrameSizes(fs: List<File>, then: (List<Export.Size?>) -> Unit) {
+        val dir = projectDir ?: return
+        val gen = mutationGeneration
+        busy = true
+        say(getString(R.string.export_reading_sizes))
+        Thread {
+            val sized = fs.map { runCatching { frameSize(it) }.getOrNull() }
+            runOnUiThread {
+                busy = false
+                if (isDestroyed || projectDir != dir || gen != mutationGeneration) return@runOnUiThread
+                then(sized)
+            }
+        }.start()
+    }
+
     private fun runMp4Export(target: android.net.Uri, make: Make, only: IntRange? = null) {
         if (blockedByWork("export it")) return
         val all = frames()
@@ -10426,25 +10451,27 @@ class CaptureActivity : Activity() {
         // lenses differ by sixteen pixels, and the encoder crops each one to this
         // shape rather than squashing it; the smaller frames of an auto-shoot run are
         // the same shape, and the encoder scales each one up to it.
-        val common = Export.fit(all.mapNotNull { frameSize(it) })?.size
-            ?: run { say(getString(R.string.mp4_no_size), true); return }
-        val ratio = ASPECTS.getOrElse(aspectIndex) { ASPECTS[0] }.second
-        val size = Mp4Plan.deliverySize(Mp4Plan.Dims(common.w, common.h), ratio)
-        val holdList = part.map { holdAt(it) }
-        val adjusts = part.map { metaAt(it).adjust }
-        val sound = projectDir?.let { Soundtrack.find(it) }
-        val fps = baseFps
-        // The sound a scene carries is the part of the track that plays under it.
-        val soundStartUs = Mp4Plan.durationUs((0 until part.first).map { holdAt(it) }, fps)
-        val options = exportOptions
-        val filter = { i: Int -> ColorAdjust.colorFilter(adjusts.getOrElse(i) { Adjust.NONE }) }
-        if (make == Make.GIF) {
-            mp4Flow.start({ out -> GifEncoder(GifEncoder.Job(fs, holdList, fps, size, out, filter, options)) },
-                "gif", target)
-        } else {
-            val mix = voiceMixFor(part, sound, soundStartUs, fps)
-            mp4Flow.start({ out -> Mp4Encoder(Mp4Encoder.Job(fs, holdList, fps, size, out, filter, sound, options,
-                soundStartUs, mix)) }, "mp4", target)
+        readFrameSizes(all) { sized ->
+            val common = Export.fit(sized.filterNotNull())?.size
+                ?: run { say(getString(R.string.mp4_no_size), true); return@readFrameSizes }
+            val ratio = ASPECTS.getOrElse(aspectIndex) { ASPECTS[0] }.second
+            val size = Mp4Plan.deliverySize(Mp4Plan.Dims(common.w, common.h), ratio)
+            val holdList = part.map { holdAt(it) }
+            val adjusts = part.map { metaAt(it).adjust }
+            val sound = projectDir?.let { Soundtrack.find(it) }
+            val fps = baseFps
+            // The sound a scene carries is the part of the track that plays under it.
+            val soundStartUs = Mp4Plan.durationUs((0 until part.first).map { holdAt(it) }, fps)
+            val options = exportOptions
+            val filter = { i: Int -> ColorAdjust.colorFilter(adjusts.getOrElse(i) { Adjust.NONE }) }
+            if (make == Make.GIF) {
+                mp4Flow.start({ out -> GifEncoder(GifEncoder.Job(fs, holdList, fps, size, out, filter, options)) },
+                    "gif", target)
+            } else {
+                val mix = voiceMixFor(part, sound, soundStartUs, fps)
+                mp4Flow.start({ out -> Mp4Encoder(Mp4Encoder.Job(fs, holdList, fps, size, out, filter, sound, options,
+                    soundStartUs, mix)) }, "mp4", target)
+            }
         }
     }
 
@@ -14681,7 +14708,7 @@ class CaptureActivity : Activity() {
                 set(v) { exportOptions = v; saveTimings() }
             override fun frameSize(frame: File) = this@CaptureActivity.frameSize(frame)
             override fun makeVideo() = startMp4Export()
-            override fun writeRecipe(): Boolean { writeExportList(); return exportWritten }
+            override fun writeRecipe(done: (Boolean) -> Unit) = writeExportList(done)
             override fun openFilm() = openFilmPage()
             override fun passFrames() = passFrameCount()
             override fun makePass(dark: Boolean) = startPassExport(dark)
@@ -15611,17 +15638,19 @@ class CaptureActivity : Activity() {
         val dir = projectDir ?: return
         val fs = frames()
         if (fs.isEmpty()) { say(getString(R.string.mp4_no_frames)); return }
-        val common = Export.fit(fs.mapNotNull { frameSize(it) })?.size
-            ?: run { say(getString(R.string.mp4_no_size), true); return }
-        val ratio = ASPECTS.getOrElse(aspectIndex) { ASPECTS[0] }.second
-        val size = Mp4Plan.deliverySize(Mp4Plan.Dims(common.w, common.h), ratio)
-        val passDir = File(dir, if (dark) Passes.DARK else Passes.BRIGHT)
-        val pictures = fs.map { f -> File(passDir, f.name).takeIf { it.exists() } ?: f }
-        val holdList = fs.indices.map { holdAt(it) }
-        val adjusts = fs.indices.map { metaAt(it).adjust }
-        val filter = { i: Int -> ColorAdjust.colorFilter(adjusts.getOrElse(i) { Adjust.NONE }) }
-        mp4Flow.start({ out -> Mp4Encoder(Mp4Encoder.Job(pictures, holdList, baseFps, size, out, filter, null,
-            ExportOptions())) }, "mp4", target)
+        readFrameSizes(fs) { sized ->
+            val common = Export.fit(sized.filterNotNull())?.size
+                ?: run { say(getString(R.string.mp4_no_size), true); return@readFrameSizes }
+            val ratio = ASPECTS.getOrElse(aspectIndex) { ASPECTS[0] }.second
+            val size = Mp4Plan.deliverySize(Mp4Plan.Dims(common.w, common.h), ratio)
+            val passDir = File(dir, if (dark) Passes.DARK else Passes.BRIGHT)
+            val pictures = fs.map { f -> File(passDir, f.name).takeIf { it.exists() } ?: f }
+            val holdList = fs.indices.map { holdAt(it) }
+            val adjusts = fs.indices.map { metaAt(it).adjust }
+            val filter = { i: Int -> ColorAdjust.colorFilter(adjusts.getOrElse(i) { Adjust.NONE }) }
+            mp4Flow.start({ out -> Mp4Encoder(Mp4Encoder.Job(pictures, holdList, baseFps, size, out, filter, null,
+                ExportOptions())) }, "mp4", target)
+        }
     }
 
     private fun setNewHold(beats: Int) {

@@ -187,6 +187,7 @@
     <string name="mp4_saved_sound">%1$s with sound, %2$s.</string>
     <string name="mp4_no_frames">No frames to export.</string>
     <string name="mp4_no_size">⚠ No frame could be read, so the film has no size — nothing exported</string>
+    <string name="export_reading_sizes">Reading the frames\' sizes…</string>
     <string name="share_film">Share the film</string>
     <string name="share_none">No app on this phone can take the film</string>
     <string name="no_picker">No file picker available</string>
