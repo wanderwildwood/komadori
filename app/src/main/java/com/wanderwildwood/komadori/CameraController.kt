@@ -145,19 +145,33 @@ class CameraController(private val cm: CameraManager) {
     /** The passes that came with the frame just delivered (on its own callback), once. */
     fun takePasses(): PassShots? = lastPasses.also { lastPasses = null }
 
-    /** One still for a pass: JPEG only, the lock's settings at [ns] and [iso]. Null if it could not be had. */
+    /**
+     * One still for a pass: JPEG only, the lock's settings at [ns] and [iso]. Null if it
+     * could not be had.
+     *
+     * Belongs to capture [seq] and answers nothing once that capture is over: closeNow
+     * bumps the number, and a pass that went on answering afterwards cleared the
+     * in-flight guard of whatever capture was running by then and overwrote its passes.
+     */
     private fun capturePass(
-        d: CameraDevice, s: CameraCaptureSession, reader: ImageReader, l: Locked,
+        seq: Int, d: CameraDevice, s: CameraCaptureSession, reader: ImageReader, l: Locked,
         ns: Long, iso: Int, then: (ByteArray?) -> Unit,
     ) {
         var done = false
         var watchdog: Runnable? = null
         val staleAtOrBefore = lastBufferStamp
+        // The pass's own shutter time, as the frame keeps one (startedAt), so its
+        // buffer is matched on it and a pass given up on moves the staleness bar past
+        // itself. Without that a pass abandoned by its watchdog, still exposing, could
+        // land in the next frame's listener and be filed as that frame.
+        var passStartedAt = -1L
         fun finish(b: ByteArray?) {
             if (done) return
             done = true
             watchdog?.let { handler.removeCallbacks(it) }
+            if (seq != captureSeq) return
             reader.setOnImageAvailableListener(null, null)
+            if (b == null) giveUpOn(passStartedAt)
             then(b)
         }
         drain(reader)
@@ -170,10 +184,12 @@ class CameraController(private val cm: CameraManager) {
             }
             if (stamp > 0L && stamp <= staleAtOrBefore) return@setOnImageAvailableListener
             if (stamp > 0L) lastBufferStamp = maxOf(lastBufferStamp, stamp)
+            if (passStartedAt > 0L && stamp > 0L && stamp != passStartedAt) return@setOnImageAvailableListener
             finish(bytes)
         }, handler)
         watchdog = Runnable { Log.w("komadori", "an exposure pass timed out"); finish(null) }
-        handler.postDelayed(watchdog, 4000)
+        // Scaled by the exposure: a bright pass at a long shutter is seconds long.
+        handler.postDelayed(watchdog, CaptureWait.ms(4000, ns, exposureOverride ?: l.exposureNs))
         runCatching {
             val r = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
             r.addTarget(reader.surface)
@@ -183,6 +199,12 @@ class CameraController(private val cm: CameraManager) {
             r.set(CaptureRequest.JPEG_QUALITY, 98.toByte())
             r.set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
             s.capture(r.build(), object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureStarted(
+                    cs: CameraCaptureSession, rq: CaptureRequest,
+                    timestamp: Long, frameNumber: Long,
+                ) {
+                    if (!done) passStartedAt = timestamp
+                }
                 override fun onCaptureFailed(cs: CameraCaptureSession, rq: CaptureRequest, f: CaptureFailure) = finish(null)
             }, handler)
         }.onFailure { Log.w("komadori", "an exposure pass could not be asked for", it); finish(null) }
@@ -1542,12 +1564,24 @@ class CameraController(private val cm: CameraManager) {
                 val gain = chars?.get(CameraCharacteristics.SENSOR_INFO_SENSITIVITY_RANGE)?.let { it.lower..it.upper }
                 val (dNs, dIso) = Passes.settings(baseNs, baseIso, -stops, time, gain)
                 val (bNs, bIso) = Passes.settings(baseNs, baseIso, stops, time, gain)
-                capturePass(d, s, reader, l, dNs, dIso) { dark ->
-                    capturePass(d, s, reader, l, bNs, bIso) { bright ->
-                        lastPasses = PassShots(dark, bright)
-                        // Only now is it safe to say another capture may start.
-                        capturing = false
-                        onFrame(shot, dngBytes)
+                var handed = false
+                fun handOver(dark: ByteArray?, bright: ByteArray?) {
+                    if (handed) return
+                    handed = true
+                    if (seq == captureSeq) abortCapture = null
+                    lastPasses = PassShots(dark, bright)
+                    // Only now is it safe to say another capture may start.
+                    capturing = false
+                    onFrame(shot, dngBytes)
+                }
+                // The frame is already taken, so a camera closing during its passes
+                // hands it over at once, without them. closeNow's abort did nothing
+                // once the frame was delivered here, so the frame sat for up to the
+                // pass watchdog and was filed into whatever film was open by then.
+                abortCapture = { handOver(null, null) }
+                capturePass(seq, d, s, reader, l, dNs, dIso) { dark ->
+                    capturePass(seq, d, s, reader, l, bNs, bIso) { bright ->
+                        handOver(dark, bright)
                     }
                 }
             } else {
@@ -1643,7 +1677,10 @@ class CameraController(private val cm: CameraManager) {
                 onFrame(null, null)
             }
         }
-        handler.postDelayed(captureWatchdog, 6000)
+        // Scaled by the exposure: at a locked 1 s shutter the still waits behind
+        // several 1 s preview frames before its own second starts.
+        val inForceNs = locked?.let { exposureOverride ?: it.exposureNs } ?: 0L
+        handler.postDelayed(captureWatchdog, CaptureWait.ms(6000, inForceNs, inForceNs))
         abortCapture = {
             if (!delivered) {
                 delivered = true

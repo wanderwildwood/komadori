@@ -16450,14 +16450,17 @@ class CaptureActivity : Activity() {
             // card is almost certainly full, so the NEXT press is the one that loses
             // something, and this is the only warning before it.
             val rawNote = if (rawOk) "" else "⚠ no raw for this frame — the card may be full · "
+            // A pass that timed out or failed was simply not written, and nothing said
+            // so; the frame itself is fine, so this is a note, not a stop.
+            val passNote = if (passes != null && passes.any { it == null }) getString(R.string.pass_not_kept) else ""
             // The size note goes first and arms the hold itself: it is a structural
             // fact about the film, where the drift figure is a measurement, and a
             // sequence that mixes sizes stays wrong until frames are reshot.
-            say(rawNote + reshot + sizeNote + when {
+            say(rawNote + passNote + reshot + sizeNote + when {
                 drift == null -> describe(lens) + done
                 warned -> "⚠ brightness jumped %.1f%% from the last frame — check the light".format(drift) + done
                 else -> "%.2f%% drift · %s".format(drift, describe(lens)) + done
-            }, warn = warned || note != null || !rawOk)
+            }, warn = warned || note != null || !rawOk || passNote.isNotEmpty())
     }
 
 
