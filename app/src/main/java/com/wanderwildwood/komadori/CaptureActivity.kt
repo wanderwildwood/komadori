@@ -10950,7 +10950,21 @@ class CaptureActivity : Activity() {
             LinearLayout.LayoutParams(-1, dp(ReviewLayout.PANEL_CLOSE_DP.toInt())))
         reviewPanel.visibility = View.VISIBLE
         reviewControlsHost.visibility = View.GONE
+        // From Android 16 an app that targets it is no longer sent onBackPressed, only
+        // the callbacks it has registered, as each page does. Without one here Back
+        // with a panel open left the app instead of putting the buttons back. It runs
+        // the same chain as onBackPressed, so a page opened over the panel still
+        // closes first whichever callback the system picks.
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            val cb = android.window.OnBackInvokedCallback { backInside() }
+            panelBack = cb
+            onBackInvokedDispatcher.registerOnBackInvokedCallback(
+                android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, cb)
+        }
     }
+
+    /** The in-bar panel's Back callback while it is registered (an OnBackInvokedCallback). */
+    private var panelBack: Any? = null
 
     /** Put the button row back. Safe to call when no panel is open. */
     private fun closeInBar() {
@@ -10958,6 +10972,12 @@ class CaptureActivity : Activity() {
         panelTitle = null
         timingInBar = false
         timingPanel = null
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            (panelBack as? android.window.OnBackInvokedCallback)?.let {
+                onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it)
+            }
+        }
+        panelBack = null
         reviewPanel.removeAllViews()
         reviewPanel.visibility = View.GONE
         reviewControlsHost.visibility = View.VISIBLE
@@ -14564,22 +14584,27 @@ class CaptureActivity : Activity() {
     }
 
     override fun onBackPressed() {
+        if (!backInside()) super.onBackPressed()
+    }
+
+    /** Back within the app: true when something was closed and the press is used up. */
+    private fun backInside(): Boolean {
         // The page on top closes first. Export and the dope sheet both open over
         // Review and never over each other; Recently deleted over Film, Film over
         // Settings or Review, Settings over the Tools sheet.
         // The Frames view first: it is over Review, and steps back through its own
         // modes (the films, a place being chosen, a selection) before it closes.
-        if (framesPage?.back() == true) return
-        if (exportPage?.close() == true) return
-        if (dopePage?.close() == true) return
-        if (deletedPage?.close() == true) return
-        if (filmsPage?.close() == true) return
-        if (settingsPage?.close() == true) return
-        if (toolsSheet?.close() == true) return
+        if (framesPage?.back() == true) return true
+        if (exportPage?.close() == true) return true
+        if (dopePage?.close() == true) return true
+        if (deletedPage?.close() == true) return true
+        if (filmsPage?.close() == true) return true
+        if (settingsPage?.close() == true) return true
+        if (toolsSheet?.close() == true) return true
         // Then a panel standing in Review's bar (Timing, More, Move): Back puts the
         // buttons back and leaves Review open.
-        if (inBarPanelOpen()) { closeInBar(); return }
-        super.onBackPressed()
+        if (inBarPanelOpen()) { closeInBar(); return true }
+        return false
     }
 
     /**
