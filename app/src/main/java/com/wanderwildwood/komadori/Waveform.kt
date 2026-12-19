@@ -54,7 +54,8 @@ data class Peaks(val perSecond: Int, val values: ByteArray) {
 
     companion object {
         private const val MAGIC = 0x6B6F7077  // "kopw"
-        private const val VERSION = 1
+        // 2: buckets keep to true hundredths at rates a hundred does not divide (22.05 kHz).
+        private const val VERSION = 2
 
         /**
          * The cache file: the peaks, and the length and modification time of the
@@ -92,14 +93,26 @@ data class Peaks(val perSecond: Int, val values: ByteArray) {
  * Builds [Peaks] from interleaved 16-bit PCM as a decoder hands it over, in chunks of
  * any size. Pure, so the downsampling is tested off the phone.
  */
-class PeakBuilder(sampleRate: Int, private val channels: Int, private val perSecond: Int = 100) {
+class PeakBuilder(sampleRate: Int, private val channels: Int, perSecond: Int = 100) {
 
-    /** Sample frames (one sample per channel) in each bucket. */
-    private val perBucket = (sampleRate.coerceAtLeast(1) / perSecond).coerceAtLeast(1)
+    /**
+     * Bucket k ends at sample frame (k + 1) * rate / perSecond, counted over the whole
+     * track rather than as a whole number of frames per bucket: at 22.05 kHz a bucket
+     * is 220.5 frames, and 220 every time let the drawn track run slow against the
+     * sound by a quarter of a percent, five frames late by the end of a song.
+     */
+    private val rate = sampleRate.coerceAtLeast(1).toLong()
+    private val perSecond = perSecond.coerceAtLeast(1)
     private val out = ByteArrayOutputStream()
+    private var frames = 0L
+    private var buckets = 0L
+    private var bucketEnd = endOf(0L)
     private var inBucket = 0
     private var peak = 0
     private var channel = 0
+
+    /** Where bucket [k] ends; never before the frame after the one just counted. */
+    private fun endOf(k: Long) = maxOf((k + 1) * rate / perSecond, frames + 1)
 
     fun add(pcm: ShortArray, count: Int) {
         for (k in 0 until count) {
@@ -107,7 +120,9 @@ class PeakBuilder(sampleRate: Int, private val channels: Int, private val perSec
             peak = max(peak, abs(pcm[k].toInt()).coerceAtMost(32767))
             if (++channel == channels.coerceAtLeast(1)) {
                 channel = 0
-                if (++inBucket == perBucket) flush()
+                frames++
+                inBucket++
+                if (frames >= bucketEnd) flush()
             }
         }
     }
@@ -116,6 +131,7 @@ class PeakBuilder(sampleRate: Int, private val channels: Int, private val perSec
         out.write(peak * 255 / 32767)
         inBucket = 0
         peak = 0
+        bucketEnd = endOf(++buckets)
     }
 
     /** The peaks, the last part-bucket included. */

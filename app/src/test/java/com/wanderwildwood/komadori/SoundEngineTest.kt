@@ -99,6 +99,20 @@ class SoundEngineTest {
     }
 
     @Test
+    fun `buckets keep to true hundredths at a rate a hundred does not divide`() {
+        // Three minutes at 22.05 kHz mono is 18,000 hundredths; 220 frames a bucket made 18,041.
+        val b = PeakBuilder(22050, 1)
+        val chunk = ShortArray(22050)
+        repeat(180) { b.add(chunk, chunk.size) }
+        val p = b.finish()
+        assertEquals(18_000, p.count)
+        assertEquals(180_000_000L, p.durationUs)
+        // 11.025 kHz stereo, one second: a hundred buckets.
+        val s = PeakBuilder(11025, 2).apply { add(ShortArray(22050), 22050) }.finish()
+        assertEquals(100, s.count)
+    }
+
+    @Test
     fun `a final part bucket is kept`() {
         val p = PeakBuilder(1000, 1).apply { add(ShortArray(15) { 100 }, 15) }.finish()
         assertEquals(2, p.count)
