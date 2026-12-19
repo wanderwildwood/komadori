@@ -315,6 +315,20 @@ object History {
     fun readStep(fs: Reorder.Fs, id: Int): Step? = fs.read(stepFile(id))?.let { decodeStep(it) }
 
     /**
+     * Step [id]'s take= alone, read without decoding the rest. [collect] runs after
+     * every shot and asks this of every step the head names, up to [DEPTH]; decoding
+     * each whole step expanded its order and holds to the film's length, fifty times
+     * a shot. Unlike [readStep] it trusts a step it could not decode in full: here
+     * that only keeps a cut that might otherwise be cleared, and keeping too much
+     * costs space where clearing too much costs frames.
+     */
+    fun stepTake(fs: Reorder.Fs, id: Int): Int? = fs.read(stepFile(id))?.let { takeOf(it) }
+
+    /** The take= line of a step's text, or null when it has none. */
+    fun takeOf(text: String): Int? = text.lineSequence().map { it.trim() }
+        .firstOrNull { it.startsWith("take=") }?.removePrefix("take=")?.toIntOrNull()?.takeIf { it > 0 }
+
+    /**
      * Every narration line number a step on disk names, done or undone, kept cuts and
      * takes included; null when any step cannot be read, so nothing is judged unnamed
      * on a history only partly seen.
@@ -543,7 +557,10 @@ object History {
         if (!fs.writeAtomic(stepFile(id), encodeStep(step))) return false
         val kept = trim(fs, base, 0L)
         val ok = fs.writeAtomic(HEAD, encodeHead(Head(kept + id, kept.size + 1, n)))
-        collect(fs)
+        // Not busy: that was asked above, and writing a step and a head stages nothing.
+        // Asked again, it listed the film and its four companion folders a second time
+        // on every shot.
+        collectIdle(fs)
         return ok
     }
 
@@ -673,6 +690,11 @@ object History {
      */
     fun collect(fs: Reorder.Fs) {
         if (busy(fs)) return
+        collectIdle(fs)
+    }
+
+    /** [collect], for a caller that has just found the film not [busy]. */
+    private fun collectIdle(fs: Reorder.Fs) {
         // A head that is there and cannot be read names nothing anyone can trust --
         // and clearing on it would clear everything. Touch nothing.
         val text = fs.read(HEAD)
@@ -681,7 +703,7 @@ object History {
         // A cut's step is kept while it holds the cut, and while a step the history can
         // reach would put a cut back into it (an undo of bringing it back): its own
         // record is what makes the frames that land there a cut again.
-        val keep = named.toSet() + cutIds(fs) + named.mapNotNull { readStep(fs, it)?.take }
+        val keep = named.toSet() + cutIds(fs) + named.mapNotNull { stepTake(fs, it) }
         for (name in fs.list(DIR)) {
             val id = stepId(name) ?: continue
             if (id !in keep) deleteTree(fs, "$DIR/$name")

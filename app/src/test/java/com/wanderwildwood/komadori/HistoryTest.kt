@@ -250,6 +250,21 @@ class HistoryTest {
         }
     }
 
+    @Test fun `a step's take reads the same from its one line as from the whole step`() {
+        val plain = History.Step(History.What(History.Kind.SHOT, listOf(3, 3)), 2,
+            listOf(0, 1, -1), listOf(1, 1), List(2) { FrameMeta.NONE }, listOf(1, 1, 1), List(3) { FrameMeta.NONE })
+        val taking = plain.copy(take = 7)
+        for (s in listOf(plain, taking)) {
+            val text = History.encodeStep(s)
+            assertEquals(History.decodeStep(text)?.take, History.takeOf(text))
+        }
+        assertEquals(7, History.takeOf(History.encodeStep(taking)))
+        assertNull(History.takeOf(History.encodeStep(plain)))
+        // A label that happens to read "take=" is a frame's data, not the step's.
+        val labelled = plain.copy(beforeMeta = listOf(FrameMeta(label = "take=9"), FrameMeta.NONE))
+        assertNull(History.takeOf(History.encodeStep(labelled)))
+    }
+
     @Test fun `a step and the head read back exactly, and a damaged one is refused`() {
         val s = History.Step(History.What(History.Kind.MOVE_RANGE, listOf(8, 10, 14)), 6,
             listOf(0, 1, 4, 2, 3, 5, -1), listOf(1, 1, 2, 2, 2, 3), List(6) { FrameMeta(label = "f$it") },
