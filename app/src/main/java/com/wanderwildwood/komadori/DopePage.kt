@@ -186,8 +186,8 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
         infoCol.addView(info)
         infoCol.addView(statusLine)
 
-        controls.add(button("‹") { step(-1) })
-        controls.add(button("›") { step(1) })
+        controls.add(button("‹") { step(-1) }.apply { contentDescription = act.getString(R.string.dope_step_back) })
+        controls.add(button("›") { step(1) }.apply { contentDescription = act.getString(R.string.dope_step_forward) })
         playBtn.apply {
             text = act.getString(R.string.dope_play)
             textSize = 14f
@@ -201,8 +201,8 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
         controls.add(playBtn)
         sliceBtn = button(act.getString(R.string.dope_slice)) { playSlice() }
         controls.add(sliceBtn)
-        controls.add(button("−") { zoom(1.5f) })
-        controls.add(button("+") { zoom(1f / 1.5f) })
+        controls.add(button("−") { zoom(1.5f) }.apply { contentDescription = act.getString(R.string.dope_zoom_out) })
+        controls.add(button("+") { zoom(1f / 1.5f) }.apply { contentDescription = act.getString(R.string.dope_zoom_in) })
         // A film with no sound has nothing to play here; it is offered a track instead.
         addSoundBtn = button(act.getString(R.string.dope_add_short)) { host.pickSound() }
         controls.add(addSoundBtn)
@@ -465,9 +465,8 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
 
     // ------------------------------------------------------------ labels
 
-    private fun setLabel(raw: String) {
+    private fun setLabel(raw: String, i: Int = currentFrame()) {
         val f = film ?: return
-        val i = currentFrame()
         if (i < 0) return
         val label = DopeLogic.cleanLabel(raw)
         if (grid.isShot(i)) {
@@ -491,6 +490,10 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
     }
 
     private fun askFreeLabel() {
+        // The frame is taken now, when the note is asked for. The sound plays on under
+        // the dialog and moves the playhead, so read at OK the note landed seconds
+        // later, on a frame the animator never chose.
+        val at = currentFrame()
         val input = EditText(act).apply {
             filters = arrayOf(InputFilter.LengthFilter(DopeLogic.NOTE_MAX))
             setSingleLine()
@@ -499,7 +502,7 @@ class DopePage(private val host: DopeHost, private val onClosed: () -> Unit) {
         val d = AlertDialog.Builder(act)
             .setTitle(R.string.dope_free_title)
             .setView(input)
-            .setPositiveButton(android.R.string.ok) { _, _ -> setLabel(input.text.toString()) }
+            .setPositiveButton(android.R.string.ok) { _, _ -> setLabel(input.text.toString(), at) }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
         DialogInk.match(d)

@@ -457,6 +457,10 @@
     <string name="dope_reading">Reading the sound…</string>
     <string name="dope_unreadable">The sound could not be read</string>
     <string name="dope_play">Play</string>
+    <string name="dope_step_back">Previous frame</string>
+    <string name="dope_step_forward">Next frame</string>
+    <string name="dope_zoom_out">Show more of the film</string>
+    <string name="dope_zoom_in">Show less of the film</string>
     <string name="dope_stop">Stop</string>
     <string name="dope_slice">Play frame</string>
     <string name="dope_info">frame %1$d · %2$s</string>
