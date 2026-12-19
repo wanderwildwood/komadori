@@ -1074,6 +1074,7 @@
     <string name="no_neighbor">No neighbor to match</string>
     <string name="match_card">A title card has no exposure to match</string>
     <string name="match_failed">⚠ could not match this frame — it is unchanged</string>
+    <string name="match_failed_after_write">⚠ the frame was matched, but its exposure record or thumbnail could not be updated</string>
     <string name="timer_canceled">Timer canceled</string>
     <string name="away_canceled">Canceled while the app was away: %1$s</string>
     <string name="away_canceled_interval">Canceled while the app was away: %1$s — set the interval again</string>

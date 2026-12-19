@@ -9201,6 +9201,9 @@ class CaptureActivity : Activity() {
         // did, then went blind on the one frame most likely to be the worst jump: the
         // one just corrected.
         val keptExif = readExif(fs[i])
+        // Set once the matched picture has replaced the frame, so a failure in the
+        // steps after it (the EXIF, the thumbnail) is not reported as "unchanged".
+        var written = false
         Thread {
           try {
             val target = neighbours.mapNotNull { thumbFor(it, thumbs)?.let(Luma::of) }.average()
@@ -9261,6 +9264,7 @@ class CaptureActivity : Activity() {
                 }
                 return@Thread
             }
+            written = true
             writeExif(fs[i], keptExif)
             src.recycle(); out.recycle()
             File(dir, ".thumbs/${fs[i].name}").delete()
@@ -9274,9 +9278,19 @@ class CaptureActivity : Activity() {
           } catch (t: Throwable) {
             // Two full-size bitmaps of a large frame can run out of memory. `busy` is
             // only released by code that runs, and a throw on a bare thread ends the
-            // app; the frame is written last, so whatever failed left it as it was.
+            // app. A throw before the write left the frame as it was; one after it
+            // (rewriting the EXIF, remaking the thumbnail) comes once the matched
+            // picture is already in, so the line says that and the frame is shown again.
             android.util.Log.e("komadori", "exposure match failed", t)
-            runOnUiThread { busy = false; say(getString(R.string.match_failed), warn = true) }
+            runOnUiThread {
+                busy = false
+                if (written) {
+                    say(getString(R.string.match_failed_after_write), warn = true)
+                    showReviewFrame()
+                } else {
+                    say(getString(R.string.match_failed), warn = true)
+                }
+            }
           }
         }.start()
     }
