@@ -59,4 +59,31 @@ object Play {
         if (range.isEmpty()) 0
         else if (current in range) current
         else range.first
+
+    /** Where playback is: the frame, and which way a back-and-forth run is going. */
+    data class Cursor(val index: Int, val forward: Boolean)
+
+    /**
+     * The frame playback shows after [at] in the run [lo]..[hi]: round to [lo] again
+     * with [loop], else back and forth, turning at each end without showing the end
+     * frame twice. A line being recorded plays forward once, so it has no frame after
+     * [hi] and this is null there.
+     *
+     * One rule for the clock and for the worker that decodes ahead of it: the worker
+     * walks this same order, so the frame at the head of its ring is the one the
+     * clock asks for next.
+     */
+    fun next(at: Cursor, loop: Boolean, lo: Int, hi: Int, recording: Boolean): Cursor? {
+        if (lo > hi) return null
+        val i = at.index
+        val n = when {
+            recording -> if (i >= hi) return null else Cursor(i + 1, at.forward)
+            loop -> Cursor(if (i >= hi) lo else i + 1, at.forward)
+            at.forward && i >= hi -> Cursor((hi - 1).coerceAtLeast(lo), false)
+            !at.forward && i <= lo -> Cursor((lo + 1).coerceAtMost(hi), true)
+            at.forward -> Cursor(i + 1, true)
+            else -> Cursor(i - 1, false)
+        }
+        return n.copy(index = n.index.coerceIn(lo, hi))
+    }
 }

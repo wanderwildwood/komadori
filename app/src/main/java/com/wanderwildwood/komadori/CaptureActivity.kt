@@ -3125,7 +3125,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 514
+        val EXPECTED_CHECKS = 515
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -3617,7 +3617,12 @@ class CaptureActivity : Activity() {
                 dimWhilePlaying.isNotEmpty() && dimWhilePlaying.all { it.alpha < 1f },
                 dimWhilePlaying.joinToString(",") { "%.2f".format(it.alpha) })
             val iconWhile = ReviewButtons.iconOf(playButton)
+            val decodingAhead = playAhead.running
             togglePlay()
+            // The worker decoding frames ahead of the clock runs with playback and ends
+            // with it, so nothing it decodes can land on a stopped film.
+            check("play: frames are decoded ahead while it runs, and that stops with it",
+                decodingAhead && !playAhead.running, "running $decodingAhead then ${playAhead.running}")
             check("play: its icon is Stop's while it runs and Play's again after",
                 iconWhile == Icons.STOP && ReviewButtons.iconOf(playButton) == Icons.PLAY,
                 "$iconWhile then ${ReviewButtons.iconOf(playButton)}")
@@ -12149,6 +12154,8 @@ class CaptureActivity : Activity() {
         playJustStarted = false
         playFs = null
         ui.removeCallbacks(playTick)
+        // No frame decoded ahead lands after this, and none is kept.
+        playAhead.stop()
         // A line being recorded ends with the playback it was spoken over, and a line
         // being heard stops with it.
         endVoiceRecording()
@@ -12224,57 +12231,60 @@ class CaptureActivity : Activity() {
     private fun holdMs(i: Int): Long = (1000L * holdAt(i)) / baseFps
 
     /**
-     * Decodes the frame playback will show next while the one on screen is held, as
-     * QuickPlayer does for the viewfinder. Decoded on the UI thread at each tick, a
-     * frame that took longer to decode than its hold slowed the whole film: the clock
-     * kept the frames in step, but the picture fell behind it.
+     * Decodes the frames playback will show next on a worker, a few ahead of the clock,
+     * as QuickPlayer does for the viewfinder. Decoded on the UI thread at each tick, or
+     * one ahead with the tick waiting on it, a frame that took longer to decode than
+     * its hold slowed the whole film on a slow phone: the clock kept the frames in
+     * step, but the picture fell behind it.
      */
-    private val playDecoder = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val playAhead = PlayAhead<android.graphics.Bitmap>(free = { if (!it.isRecycled) it.recycle() })
 
-    /** The frame being decoded ahead, and its decode. */
-    private var playAhead: Pair<File, java.util.concurrent.Future<android.graphics.Bitmap?>>? = null
+    /** Whether the frame at [reviewIndex] is the picture on screen, or is still being decoded. */
+    private var playPictureUp = false
 
-    /** [f] at playback size: the one decoded ahead when it is that frame, else decoded now. */
-    private fun playBitmap(f: File): android.graphics.Bitmap? {
-        val ahead = playAhead
-        playAhead = null
-        if (ahead != null) {
-            if (ahead.first == f) runCatching { ahead.second.get() }.getOrNull()?.let { return it }
-            else ahead.second.cancel(false)
-        }
-        return small(f)
-    }
+    /** The last picture playback put up, recycled once the next one replaces it. */
+    private var playShown: android.graphics.Bitmap? = null
 
-    /** Start decoding [f], the frame playback expects to show next. */
-    private fun decodeAhead(f: File) {
-        playAhead?.second?.cancel(false)
-        playAhead = runCatching { f to playDecoder.submit<android.graphics.Bitmap?> { small(f) } }.getOrNull()
-    }
+    /** How soon a picture still being decoded is looked for again. */
+    private val PLAY_POLL_MS = 8L
 
-    /** Let go of a frame decoded ahead that will not be shown. */
-    private fun dropPlayAhead() {
-        playAhead?.second?.cancel(false)
-        playAhead = null
+    /** Start the ring at [from], walking the order the clock will take with the run as it is now. */
+    private fun startPlayAhead(fs: List<File>, from: Play.Cursor, lo: Int, hi: Int, recording: Boolean) {
+        val loop = playMode == PlayMode.LOOP
+        playAhead.start(from, skipBehind = recording,
+            after = { Play.next(it, loop, lo, hi, recording) },
+            decode = { i -> fs.getOrNull(i)?.let { small(it) } })
     }
 
     /**
-     * The frame the next tick will most likely show, worked out as playLoop's step does
-     * but without turning a ping-pong round. A guess: a line being recorded may pass
-     * over a frame, and then that one is decoded at the tick instead.
+     * Put [b] up as playback's picture. The one it replaces is recycled after the
+     * monitor has been given the new one, since the monitor draws the same bitmap. A
+     * frame that could not be decoded leaves the one before it held, as the viewfinder's
+     * Play does, rather than a blank.
      */
-    private fun nextPlayGuess(lo: Int, hi: Int): Int = when {
-        voiceRec != null -> reviewIndex + 1
-        playMode == PlayMode.LOOP -> if (reviewIndex >= hi) lo else reviewIndex + 1
-        playForward && reviewIndex >= hi -> (hi - 1).coerceAtLeast(lo)
-        !playForward && reviewIndex <= lo -> (lo + 1).coerceAtMost(hi)
-        playForward -> reviewIndex + 1
-        else -> reviewIndex - 1
-    }.coerceIn(lo, hi)
+    private fun showPlayBitmap(b: android.graphics.Bitmap?) {
+        if (b == null) return
+        reviewImage.setImageBitmap(b)
+        val old = playShown
+        playShown = b
+        monitorReviewFrame()
+        if (old != null && old !== b && !old.isRecycled) old.recycle()
+    }
 
-    /** Post the next tick for when the frame now on screen has been held its time. */
+    /**
+     * Post the next tick for when the frame now on screen has been held its time, or
+     * shortly while its picture is still being decoded. A line being recorded keeps to
+     * the clock even then, so its tick is never later than the frame's time.
+     */
     private fun postNextTick() {
         ui.removeCallbacks(playTick)
-        ui.postDelayed(playTick, (playClock + holdMs(reviewIndex) - SystemClock.uptimeMillis()).coerceAtLeast(0L))
+        val wait = playClock + holdMs(reviewIndex) - SystemClock.uptimeMillis()
+        val delay = when {
+            playPictureUp -> wait
+            voiceRec != null -> minOf(PLAY_POLL_MS, wait)
+            else -> PLAY_POLL_MS
+        }
+        ui.postDelayed(playTick, delay.coerceAtLeast(0L))
     }
 
     private fun playLoop() {
@@ -12284,66 +12294,92 @@ class CaptureActivity : Activity() {
             // time limit.
             if (voiceRec != null) haltPlayback()
             playFs = null
-            dropPlayAhead()
+            playAhead.stop()
             return
         }
-        if (playJustStarted) { playFs = null; dropPlayAhead() }
+        if (playJustStarted) { playFs = null; playAhead.stop() }
         val fs = playFs ?: frames().also { playFs = it }
-        if (fs.isEmpty()) { playing = false; return }
+        if (fs.isEmpty()) { playing = false; playAhead.stop(); return }
 
         // Play only the marked range when one is set: judging a two-second beat by
         // watching the whole film round again is most of why nobody does it.
         // A line is recorded over the film as it runs from its frame to the end, once,
         // whatever is marked.
-        val span = if (voiceRec != null) fs.indices else playSpan(fs.size)
+        val recording = voiceRec != null
+        val span = if (recording) fs.indices else playSpan(fs.size)
         val lo = span.first
         val hi = span.last
 
         // The first tick used to advance before drawing, so the frame playback was
-        // started on was never shown and a marked range played one frame short.
+        // started on was never shown and a marked range played one frame short. It is
+        // decoded here, once; the worker starts on the frame after it.
         if (playJustStarted) {
             playJustStarted = false
             reviewIndex = reviewIndex.coerceIn(lo, hi)
-            reviewImage.setImageBitmap(small(fs[reviewIndex]))
+            showPlayBitmap(small(fs[reviewIndex]))
+            playPictureUp = true
             updateReviewLabel(fs)
             followStrip()
             hearVoiceAt(reviewIndex)
             playClock = SystemClock.uptimeMillis()
-            decodeAhead(fs[nextPlayGuess(lo, hi)])
+            Play.next(Play.Cursor(reviewIndex, playForward), playMode == PlayMode.LOOP, lo, hi, recording)
+                ?.let { startPlayAhead(fs, it, lo, hi, recording) }
             postNextTick()
             return
         }
-        // The film's last frame has been held its time: the line ends there.
-        if (voiceRec != null && reviewIndex >= hi) { togglePlay(); return }
         val now = SystemClock.uptimeMillis()
-        var due = playClock + holdMs(reviewIndex)
-        reviewIndex = when {
-            voiceRec != null -> reviewIndex + 1
-            playMode == PlayMode.LOOP -> if (reviewIndex >= hi) lo else reviewIndex + 1
-            playForward && reviewIndex >= hi -> { playForward = false; (hi - 1).coerceAtLeast(lo) }
-            !playForward && reviewIndex <= lo -> { playForward = true; (lo + 1).coerceAtMost(hi) }
-            playForward -> reviewIndex + 1
-            else -> reviewIndex - 1
-        }.coerceIn(lo, hi)
-        if (voiceRec != null) {
-            // A line keeps to the film's clock: a frame whose whole time has already
-            // gone by is passed over, so the line is spoken over the frames it will be
-            // heard with in the movie, however slowly this phone draws them.
-            while (reviewIndex < hi && now >= due + holdMs(reviewIndex)) {
-                due += holdMs(reviewIndex)
-                reviewIndex++
+        // The clock moves on once the frame on screen has had its time. Without a line
+        // it waits for that frame's picture first, so every frame is seen for its hold;
+        // a line keeps to real time, picture or not.
+        if (playPictureUp || recording) {
+            var due = playClock + holdMs(reviewIndex)
+            if (now >= due) {
+                // Null only for a line at the film's last frame, held its time: the
+                // line ends there.
+                val nx = Play.next(Play.Cursor(reviewIndex, playForward), playMode == PlayMode.LOOP, lo, hi, recording)
+                    ?: run { togglePlay(); return }
+                reviewIndex = nx.index
+                playForward = nx.forward
+                if (recording) {
+                    // A line keeps to the film's clock: a frame whose whole time has
+                    // already gone by is passed over, so the line is spoken over the
+                    // frames it will be heard with in the movie, however slowly this
+                    // phone draws them. The worker is told to skip them too.
+                    while (reviewIndex < hi && now >= due + holdMs(reviewIndex)) {
+                        due += holdMs(reviewIndex)
+                        reviewIndex++
+                    }
+                    playAhead.floor = reviewIndex
+                }
+                playClock = due
+                playPictureUp = false
+                if (recording) {
+                    updateReviewLabel(fs)
+                    followStrip()
+                }
             }
-        } else if (now - due > holdMs(reviewIndex)) {
-            // More than a frame behind (a stall): carry on from now rather than rush
-            // through frames to catch up.
-            due = now
         }
-        playClock = due
-        reviewImage.setImageBitmap(playBitmap(fs[reviewIndex]))
-        updateReviewLabel(fs)
-        followStrip()
-        if (playForward) hearVoiceAt(reviewIndex)
-        decodeAhead(fs[nextPlayGuess(lo, hi)])
+        if (!playPictureUp) {
+            when (val got = playAhead.take(reviewIndex, dropEarlier = recording)) {
+                is PlayAhead.Take.Ready -> {
+                    showPlayBitmap(got.item)
+                    playPictureUp = true
+                    if (!recording) {
+                        // More than a frame behind (a stall): carry on from now rather
+                        // than rush through frames to catch up.
+                        if (now - playClock > holdMs(reviewIndex)) playClock = now
+                        updateReviewLabel(fs)
+                        followStrip()
+                        // Heard as its frame's picture goes up, so a line starts on it.
+                        if (playForward) hearVoiceAt(reviewIndex)
+                    }
+                }
+                // The mode, the marks or the line changed under the ring: it starts
+                // again at this frame, which then waits for its decode.
+                PlayAhead.Take.Elsewhere -> startPlayAhead(fs, Play.Cursor(reviewIndex, playForward), lo, hi, recording)
+                PlayAhead.Take.NotYet -> {}
+            }
+        }
         // Each frame is held for its own duration, so playback shows the real timing.
         // Removed before posting. Nine places set playing = false without removing a
         // queued tick, so pausing and playing again left the old chain queued and
@@ -15411,6 +15447,9 @@ class CaptureActivity : Activity() {
 
     private fun switchTo(dir: File) {
         if (blockedByWork("switch")) return
+        // Playback walks the frames it listed when it started: left running, it would go
+        // on decoding and showing the old film's pictures over the new one.
+        haltPlayback()
         if (pullActive) endPull(getString(R.string.pull_film_changed))
         clearIncrements()
         // A background write resolved .originals/ and .thumbs/ against whatever
@@ -18030,7 +18069,7 @@ class CaptureActivity : Activity() {
         // Queued frames still finish: shutdown lets them run and only refuses new ones.
         uprightWorker.shutdown()
         stripThumbLoader.shutdownNow()
-        playDecoder.shutdownNow()
+        playAhead.stop()
         runCatching { shutterSound.release() }
         if (::refVideo.isInitialized) refVideo.close()
         // A run still going ends here; what it took is saved and joins the film later.
