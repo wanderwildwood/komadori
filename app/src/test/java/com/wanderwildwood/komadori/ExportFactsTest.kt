@@ -170,4 +170,23 @@ class ExportFactsTest {
         assertEquals("/a/b", ExportFacts.shortPath("/a/b", null))
         assertEquals("/a/b", ExportFacts.shortPath("/a/b", ""))
     }
+
+    // ------------------------------------------------------------------ a document written over
+
+    @Test fun `a cancelled export keeps an earlier film the animator chose to write over`() {
+        assertFalse(ExportFacts.dropOnFailure(done = false, copyStarted = false, sizeAtPick = 5_000_000))
+        // A provider that cannot say the size: kept, not guessed empty.
+        assertFalse(ExportFacts.dropOnFailure(done = false, copyStarted = false, sizeAtPick = null))
+    }
+
+    @Test fun `a new empty document is removed after a failed export, and a finished one never`() {
+        assertTrue(ExportFacts.dropOnFailure(done = false, copyStarted = false, sizeAtPick = 0))
+        assertFalse(ExportFacts.dropOnFailure(done = true, copyStarted = true, sizeAtPick = 0))
+        assertFalse(ExportFacts.dropOnFailure(done = true, copyStarted = true, sizeAtPick = 9))
+    }
+
+    @Test fun `a copy that broke off part way is removed, since the old film is no longer whole`() {
+        assertTrue(ExportFacts.dropOnFailure(done = false, copyStarted = true, sizeAtPick = 5_000_000))
+        assertTrue(ExportFacts.dropOnFailure(done = false, copyStarted = true, sizeAtPick = null))
+    }
 }

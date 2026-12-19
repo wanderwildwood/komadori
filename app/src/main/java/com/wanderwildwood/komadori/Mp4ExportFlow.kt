@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -42,6 +43,10 @@ class Mp4ExportFlow(
     fun start(make: (File) -> FilmEncoder, extension: String, target: Uri) {
         val scratch = File(activity.externalCacheDir ?: activity.cacheDir, "export.$extension")
         val encoder = make(scratch)
+        // The picker also lets the animator tap an earlier film and confirm writing over it.
+        // That film must survive a cancel or a failed encode, so its size is noted now,
+        // before anything is written into it.
+        val sizeAtPick = sizeOf(target)
         val total = encoder.frameCount
 
         val text = TextView(activity).apply {
@@ -73,9 +78,12 @@ class Mp4ExportFlow(
         setBusy(true)
         Thread {
             var result = encoder.run()
+            var copyStarted = false
             if (result is Mp4Encoder.Result.Done) {
                 val copied = runCatching {
                     activity.contentResolver.openOutputStream(target, "wt")?.use { out ->
+                        // Opened with "wt", the document is cut to nothing from here on.
+                        copyStarted = true
                         scratch.inputStream().use { it.copyTo(out) }
                     } ?: error("the document could not be opened")
                 }
@@ -83,9 +91,10 @@ class Mp4ExportFlow(
                     copied.exceptionOrNull()?.message ?: "the film could not be saved")
             }
             runCatching { scratch.delete() }
-            // The document was created empty by the picker; a film that did not get
-            // made must not be left there as a zero-byte file that looks like one.
-            if (result !is Mp4Encoder.Result.Done) runCatching {
+            // A document the picker created empty must not be left there as a zero-byte
+            // file that looks like a film; one the animator chose to write over is kept,
+            // unless the copy into it had already begun and cut it short.
+            if (ExportFacts.dropOnFailure(result is Mp4Encoder.Result.Done, copyStarted, sizeAtPick)) runCatching {
                 DocumentsContract.deleteDocument(activity.contentResolver, target)
             }
             val r = result
@@ -102,6 +111,20 @@ class Mp4ExportFlow(
                 }
             }
         }.start()
+    }
+
+    /** The document's size in bytes, or null when the provider cannot say. */
+    private fun sizeOf(target: Uri): Long? {
+        val fromQuery = runCatching {
+            activity.contentResolver.query(target, arrayOf(OpenableColumns.SIZE), null, null, null)
+                ?.use { c ->
+                    if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else null
+                }
+        }.getOrNull()
+        if (fromQuery != null) return fromQuery
+        return runCatching {
+            activity.contentResolver.openFileDescriptor(target, "r")?.use { it.statSize }
+        }.getOrNull()?.takeIf { it >= 0 }
     }
 
     private fun offerShare(target: Uri, r: Mp4Encoder.Result.Done, extension: String) {

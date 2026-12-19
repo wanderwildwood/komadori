@@ -102,4 +102,13 @@ object ExportFacts {
         if (!root.isNullOrEmpty() && path.startsWith("$root/")) return path.removePrefix("$root/")
         return path
     }
+
+    /**
+     * Whether the chosen document is deleted after an export that did not finish. Only
+     * one known to have been empty when it was picked, or one the copy had already
+     * started to write into (it no longer holds the old film whole). A document of
+     * unknown size is left alone: losing an earlier film is worse than an empty file.
+     */
+    fun dropOnFailure(done: Boolean, copyStarted: Boolean, sizeAtPick: Long?): Boolean =
+        !done && (copyStarted || sizeAtPick == 0L)
 }
