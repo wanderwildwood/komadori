@@ -387,26 +387,47 @@ object Reorder {
     /**
      * Put every src_ name back under the number it came from. Derived files first,
      * so a kill part way leaves src_ frames behind and the next open does this again.
+     * Never over a name that is already taken: the rename replaces, and what holds
+     * that number is a frame too.
      */
     private fun rollBack(fs: Fs) {
         for (d in DERIVED + "") for (n in fs.list(d)) {
             when {
-                n.startsWith("src_") -> fs.rename(at(d, n), at(d, n.replaceFirst("src_", "frame_")))
+                n.startsWith("src_") -> {
+                    val to = at(d, n.replaceFirst("src_", "frame_"))
+                    if (!fs.exists(to)) fs.rename(at(d, n), to)
+                }
                 n.startsWith("new_") -> fs.delete(at(d, n))
             }
         }
     }
+
+    /**
+     * Whether some src_ name's old number is already filled: frames have been placed
+     * in an order nothing on disk can describe, so a rollback would put one picture
+     * over another. Before a plan is written that cannot happen; it means the plan
+     * was written and then lost (a power cut before its contents reached the card).
+     */
+    private fun placedPastRecall(fs: Fs): Boolean =
+        (DERIVED + "").any { d ->
+            fs.list(d).any { n -> n.startsWith("src_") && fs.exists(at(d, n.replaceFirst("src_", "frame_"))) }
+        }
 
     /** Bring an interrupted reorder to one side or the other. Safe to repeat. */
     fun recover(fs: Fs): Recovery {
         val text = fs.read(PLAN)
         if (text == null) {
             if (!staged(fs)) return Recovery.NothingToDo
+            if (placedPastRecall(fs)) return Recovery.Held
             rollBack(fs)
             return Recovery.RolledBack
         }
         val plan = Clip.decodePlan(text)
         if (plan == null) {
+            // Rolled back only while that is exact. Once frames have been placed, every
+            // picture is left where it lies, plan included, and the film is held:
+            // a gap and the wrong timing are better than a frame renamed over another.
+            if (placedPastRecall(fs)) return Recovery.Held
             rollBack(fs)
             fs.delete(PLAN)
             return Recovery.Unreadable

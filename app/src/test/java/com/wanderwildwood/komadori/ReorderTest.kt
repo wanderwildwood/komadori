@@ -279,6 +279,50 @@ class ReorderTest {
         checkInvariant("nudge in a long film", fs.files, 200, 0, pics, pics)
     }
 
+    /**
+     * A plan whose contents never reached the card (a power cut after the renames were
+     * journalled): at whatever step it happened, no picture is renamed over another.
+     */
+    @Test fun `a plan lost after frames were placed holds the film rather than overwriting a frame`() {
+        val order = Clip.orderAfterDelete(5, 2, 2)
+        val pics = order.map { "P${it + 1}" }
+        val clean = MemFs(film(5))
+        Reorder.apply(clean, order, pics.map { holdOf(it) }, pics.map { FrameMeta(label = it) }, commit = commitTo(clean))
+        for (k in 0..clean.steps) {
+            val fs = MemFs(film(5)).apply { killAt = k }
+            try {
+                Reorder.apply(fs, order, pics.map { holdOf(it) }, pics.map { FrameMeta(label = it) }, commit = commitTo(fs))
+            } catch (_: Killed) {}
+            fs.killAt = Int.MAX_VALUE
+            if (Reorder.PLAN in fs.files) fs.files[Reorder.PLAN] = ""
+            val r = Reorder.recover(fs)
+            val kept = fs.files.values.filter { it.startsWith("jpg:") }.map { it.removePrefix("jpg:") }
+            for (p in 1..5) assertTrue("killed before step $k ($r): P$p is gone", "P$p" in kept)
+            if (r == Reorder.Recovery.Held) assertTrue("killed before step $k: the plan went", Reorder.PLAN in fs.files)
+        }
+    }
+
+    @Test fun `a lost plan before anything was placed still rolls back`() {
+        val order = Clip.orderAfterDelete(5, 2, 2)
+        val pics = order.map { "P${it + 1}" }
+        val fs = MemFs(film(5))
+        val old = picturesAt(fs.files)
+        // Killed after the plan was written and before the first placement.
+        var k = 0
+        while (true) {
+            val probe = MemFs(film(5)).apply { killAt = k }
+            try {
+                Reorder.apply(probe, order, pics.map { holdOf(it) }, pics.map { FrameMeta(label = it) }, commit = commitTo(probe))
+            } catch (_: Killed) {}
+            if (Reorder.PLAN in probe.files) { fs.files.clear(); fs.files.putAll(probe.files); break }
+            k++
+        }
+        fs.files[Reorder.PLAN] = ""
+        assertEquals(Reorder.Recovery.Unreadable, Reorder.recover(fs))
+        assertEquals(old, picturesAt(fs.files))
+        assertTrue(Reorder.PLAN !in fs.files)
+    }
+
     /** The plan goes only once the timing is written: the kill this used to lose. */
     @Test fun `a timing that cannot be written keeps the plan`() {
         val fs = MemFs(film(4))
