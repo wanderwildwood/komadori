@@ -16872,10 +16872,18 @@ class CaptureActivity : Activity() {
             // A test shot is written aside and the sequence is left completely alone:
             // no numbering, no holds, no drift record.
             if (testMode) {
-                val t = File(testsDir() ?: dir, "test_%d.jpg".format(System.currentTimeMillis()))
+                val tests = testsDir()
+                val t = File(tests ?: dir, TestShots.name(System.currentTimeMillis()))
                 t.writeBytes(bytes)
+                // Only the newest TestShots.KEEP stay, and only inside .tests/: never
+                // the film's own folder, should the shot have fallen back to it.
+                if (tests != null) runCatching {
+                    tests.list()?.let { names ->
+                        for (n in TestShots.toRemove(names.toList())) File(tests, n).delete()
+                    }
+                }
                 flashShutter(true)
-                say("Test shot — not added to the film (${testsDir()?.listFiles()?.size ?: 0} tests)")
+                say("Test shot — not added to the film (${tests?.listFiles()?.size ?: 0} tests)")
                 return
             }
 
