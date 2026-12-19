@@ -733,8 +733,8 @@
         <item quantity="other">%1$d frames, %2$s, from %3$s</item>
     </plurals>
     <string name="range_clear_marks">Clear marks</string>
-    <string name="range_title_none">Range  ·  none</string>
-    <string name="range_title">Range  ·  %1$d-%2$d of %3$d</string>
+    <string name="range_title_none">"Range  ·  none"</string>
+    <string name="range_title">"Range  ·  %1$d-%2$d of %3$d"</string>
     <plurals name="cut_confirm_title">
         <item quantity="one">Cut %1$d frame?</item>
         <item quantity="other">Cut %1$d frames?</item>
@@ -759,7 +759,7 @@
     <string name="review_line_all">whole film</string>
     <string name="review_line_range">range</string>
     <string name="timing_extra_hold">Hold</string>
-    <string name="timing_extra_hold_mixed">Hold  ·  mixed across this range</string>
+    <string name="timing_extra_hold_mixed">"Hold  ·  mixed across this range"</string>
     <string name="review_cut_run">Cut frames %1$d–%2$d</string>
     <string name="review_paste_none">Paste (nothing copied yet)</string>
     <plurals name="review_paste">
