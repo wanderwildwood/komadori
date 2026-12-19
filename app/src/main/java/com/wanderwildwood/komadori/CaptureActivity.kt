@@ -9437,7 +9437,11 @@ class CaptureActivity : Activity() {
                 val fromLog = if (originalsKept) null else runCatching {
                     Flicker.lumasFromLog(File(dir, "applied.log").readLines(), fs.size)
                 }.getOrNull()
-                val measured: List<Double?> = fromLog ?: fs.mapIndexed { i, f -> if (isCard[i]) null else Luma.of(f, sample = 16) }
+                val progress = scanProgress(fs.size)
+                val measured: List<Double?> = fromLog ?: fs.mapIndexed { i, f ->
+                    progress(i + 1)
+                    if (isCard[i]) null else Luma.of(f, sample = 16)
+                }
                 // As the export will show them: a frame already corrected or adjusted is
                 // judged by what it will look like, not by the photograph.
                 val lumas = measured.mapIndexed { i, v ->
@@ -9579,7 +9583,8 @@ class CaptureActivity : Activity() {
             var d: Luma.Drift? = null
             var cause: String? = null
             try {
-            d = Luma.drift(fs.mapIndexed { i, f -> if (isCard[i]) null else f }, sample = 16)
+            val progress = scanProgress(fs.size)
+            d = Luma.drift(fs.mapIndexed { i, f -> if (isCard[i]) null else f }, sample = 16) { progress(it + 1) }
             cause = if (d == null) null else {
                 // Prefer the frames' own EXIF; fall back to the capture log, which
                 // knows focus and lens but is invalidated by renumbering.
@@ -9650,6 +9655,23 @@ class CaptureActivity : Activity() {
      * A puppet moving is not a jump. Nine patches are matched independently on each
      * pair and only a shift they all agree on counts.
      */
+    /**
+     * For a whole-film scan on a worker: how far it has got, on the status line, at
+     * most twice a second. A scan of a long film takes minutes with `busy` holding the
+     * shutter and every edit, and one line said once at its start looked the same as
+     * a scan that had stopped.
+     */
+    private fun scanProgress(total: Int): (Int) -> Unit {
+        var last = SystemClock.uptimeMillis()
+        return { done ->
+            val now = SystemClock.uptimeMillis()
+            if (now - last >= 500L) {
+                last = now
+                runOnUiThread { if (busy && !isDestroyed) say(getString(R.string.scan_progress, done, total)) }
+            }
+        }
+    }
+
     private fun reportMovement() {
         val fs = frames()
         if (fs.size < 2) { say("Need at least two frames."); return }
@@ -9673,8 +9695,10 @@ class CaptureActivity : Activity() {
             var worstAt = 0
             var comparisons = 0
             var prev: Triple<IntArray, Int, Int>? = null
+            val progress = scanProgress(fs.size)
             for ((i, f) in fs.withIndex()) {
                 if (generation != mutationGeneration) break
+                progress(i + 1)
                 if (isCard[i]) { prev = null; continue }
                 val cur = lumaOf(f)
                 val p = prev

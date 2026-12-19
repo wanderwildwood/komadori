@@ -108,14 +108,15 @@ object Luma {
      * -- is what made the reported frame number wrong in the first place: the holes have
      * to survive as far as the arithmetic, or the positions no longer mean anything.
      */
-    fun drift(files: List<File?>, sample: Int = 4): Drift? {
+    /** [onEach] is told each frame's position once it has been read, for a progress line. */
+    fun drift(files: List<File?>, sample: Int = 4, onEach: (Int) -> Unit = {}): Drift? {
         if (files.size < 2) return null
         // The ORIGINAL index is carried along. Dropping undecodable frames and then
         // indexing the survivors meant the reported frame number counted positions in
         // that shorter list -- so with any unreadable thumbnail the report named the
         // wrong frame, and the caller then read that frame's EXIF to explain a jump
         // that happened somewhere else.
-        val vals = files.mapIndexedNotNull { i, f -> f?.let { of(it, sample) }?.let { i to it } }
+        val vals = files.mapIndexedNotNull { i, f -> f?.let { of(it, sample) }.also { onEach(i) }?.let { i to it } }
         return worstJump(vals)?.copy(n = files.size)
     }
 }

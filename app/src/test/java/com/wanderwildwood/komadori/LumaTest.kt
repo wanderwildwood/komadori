@@ -95,4 +95,11 @@ class LumaTest {
         assertEquals(up.percent, down.percent, 1e-9)
         assertEquals(up.worstAt, down.worstAt)
     }
+
+    /** The progress line counts every slot of the film, the holes as well, so it reaches the end. */
+    @Test fun `drift reports every frame's position, holes included`() {
+        val seen = mutableListOf<Int>()
+        assertNull(Luma.drift(listOf(null, null, null)) { seen.add(it) })
+        assertEquals(listOf(0, 1, 2), seen)
+    }
 }
