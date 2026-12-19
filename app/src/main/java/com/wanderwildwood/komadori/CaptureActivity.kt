@@ -828,14 +828,33 @@ class CaptureActivity : Activity() {
      * app is not in front (onResume opens it with the monitor as it then is).
      */
     private fun reopenForMonitor() {
+        ui.removeCallbacks(monitorRetry)
         if (!inFront || !::preview.isInitialized || !preview.isAvailable) return
         if (controller.isCapturing || autoRun != null) {
-            ui.postDelayed({ reopenForMonitor() }, 1000)
+            // One retry waiting, not one per call: they all fired together when an
+            // auto-shoot run ended, each a reopen of its own.
+            ui.postDelayed(monitorRetry, 1000)
             return
         }
-        relockAfterOpen = controller.inForce()
-        relockAfterLens = current?.id
+        keepLockForReopen()
         current?.let { select(it) }
+    }
+
+    private val monitorRetry = Runnable { reopenForMonitor() }
+
+    /**
+     * Note the lock in force to put back once the camera has reopened.
+     *
+     * A second reopen asked for while the first is still opening finds no lock --
+     * closeNow has dropped it -- and overwriting the pending one with that null let the
+     * camera come back unlocked without a word. So a pending lock for this same lens is
+     * kept; one for another lens never is, since a Locked carries a focus distance.
+     */
+    private fun keepLockForReopen() {
+        val l = controller.inForce()
+        val lens = current?.id
+        if (l != null) { relockAfterOpen = l; relockAfterLens = lens }
+        else if (relockAfterLens != lens) { relockAfterOpen = null; relockAfterLens = lens }
     }
 
     /** Review's frame on the monitor while Review is up, or the live picture again. */
@@ -8276,8 +8295,7 @@ class CaptureActivity : Activity() {
             saveTimings()
             // The session is built around the still reader's size, so it has to be
             // rebuilt. Same handling as a DNG change, including putting the lock back.
-            relockAfterOpen = controller.inForce()
-            relockAfterLens = current?.id
+            keepLockForReopen()
             current?.let { select(it) }
             say("Shooting at ${sizeLabel(s)}")
         }
@@ -12326,8 +12344,7 @@ class CaptureActivity : Activity() {
         lastFrameSize = frames().lastOrNull()?.let { frameSize(it) }
         saveTimings()
         if (reopen) {
-            relockAfterOpen = controller.inForce()
-            relockAfterLens = current?.id
+            keepLockForReopen()
             current?.let { select(it) }
         }
         return want
@@ -14818,8 +14835,7 @@ class CaptureActivity : Activity() {
         // frame -- otherwise frame one lands at the size the last film was shot at,
         // and the size written into timing.txt is not the size on disk.
         if (sizeChanged) {
-            relockAfterOpen = controller.inForce()
-            relockAfterLens = current?.id
+            keepLockForReopen()
             current?.let { select(it) }
         }
         current?.let { idle(describe(it)) }
@@ -14880,8 +14896,7 @@ class CaptureActivity : Activity() {
             // when the camera is genuinely ready -- a fixed 1200ms delay was a guess
             // at how long an open takes, could not be cancelled, and fired against
             // whatever the camera had become by then.
-            relockAfterOpen = controller.inForce()
-            relockAfterLens = current?.id
+            keepLockForReopen()
             current?.let { select(it) }
         }
         // It also loads this sequence's key tolerances, which a live matte is showing
