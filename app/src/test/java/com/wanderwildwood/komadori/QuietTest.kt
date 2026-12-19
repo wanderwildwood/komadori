@@ -1,7 +1,9 @@
 package com.wanderwildwood.komadori
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class QuietTest {
@@ -54,5 +56,12 @@ class QuietTest {
     @Test fun nothingSavedOrNoLeaveMeansNothingIsWritten() {
         assertNull(QuietPutBack.back(QuietPutBack.NOT_OURS, granted = true, now = QuietPutBack.PRIORITY))
         assertNull(QuietPutBack.back(QuietPutBack.ALL, granted = false, now = QuietPutBack.PRIORITY))
+    }
+
+    @Test fun aRuleNamingTheCameraScreenIsPointedAtTheOpener() {
+        val opener = "com.wanderwildwood.komadori.QuietRuleActivity"
+        assertTrue(QuietRules.staleOpener("com.wanderwildwood.komadori.CaptureActivity", opener))
+        assertFalse(QuietRules.staleOpener(opener, opener))
+        assertFalse(QuietRules.staleOpener(null, opener))
     }
 }

@@ -101,6 +101,7 @@ class Quiet(
         val keep = pick.keep
         if (keep != null) {
             if (keep != stored) save { putString(KEY_RULE, keep) }
+            ours[keep]?.let { pointAtOpener(nm, keep, it) }
             return keep
         }
         if (stored != null) save { remove(KEY_RULE) }
@@ -110,12 +111,25 @@ class Quiet(
         return made
     }
 
+    /** What Settings opens when the rule is tapped; see [QuietRuleActivity] for why not the camera screen. */
+    private val opener = ComponentName(app, QuietRuleActivity::class.java)
+
+    /**
+     * A rule made by a test build before [QuietRuleActivity] named the camera screen itself,
+     * which Settings opened as a second copy over the first; it is pointed at the opener.
+     */
+    private fun pointAtOpener(nm: NotificationManager, id: String, rule: AutomaticZenRule) {
+        if (!QuietRules.staleOpener(rule.configurationActivity?.className, opener.className)) return
+        rule.configurationActivity = opener
+        runCatching { nm.updateAutomaticZenRule(id, rule) }
+    }
+
     private fun newRule(): AutomaticZenRule {
         val name = app.getString(R.string.quiet_rule_name)
         // No condition provider service: the app sets the rule's state itself, which
         // Android allows when the rule names one of the app's activities instead.
         // Settings opens that activity when the rule is tapped there.
-        val activity = ComponentName(app, CaptureActivity::class.java)
+        val activity = opener
         val filter = NotificationManager.INTERRUPTION_FILTER_PRIORITY
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM) {
             AutomaticZenRule.Builder(name, conditionId)
@@ -174,6 +188,12 @@ object QuietRules {
         val keep = if (stored != null && stored in matching) stored else matching.firstOrNull()
         return Pick(keep, matching.filter { it != keep })
     }
+
+    /**
+     * Whether a rule's configuration activity [current] must be changed to [wanted]. A rule
+     * naming no activity at all is left as it is: it was not made by this app's code.
+     */
+    fun staleOpener(current: String?, wanted: String): Boolean = current != null && current != wanted
 }
 
 /** The put-back 0.33.0 did on the way out, kept to undo a filter it left in force. */

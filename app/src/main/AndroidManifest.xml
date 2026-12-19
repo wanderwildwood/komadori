@@ -49,6 +49,15 @@
             </intent-filter>
         </activity>
 
+        <!-- Opened by the phone's Do Not Disturb settings when komadori's rule is tapped
+             there. It shows nothing and brings the one camera screen forward, so Settings
+             never lays a second copy of it over the first. Exported because Settings,
+             another app, starts it. -->
+        <activity
+            android:name=".QuietRuleActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay" />
+
         <!-- About and Licenses: the only Compose in the app. -->
         <activity
             android:name=".AboutActivity"
