@@ -10416,7 +10416,7 @@ class CaptureActivity : Activity() {
 
     private fun exportPicked(uri: android.net.Uri, make: Make) {
         val (ok, range) = takeSceneExport()
-        if (!ok) { say(getString(R.string.scene_export_changed), warn = true); return }
+        if (!ok) { mp4Flow.discard(uri); say(getString(R.string.scene_export_changed), warn = true); return }
         runMp4Export(uri, make, range)
     }
 
@@ -10452,10 +10452,10 @@ class CaptureActivity : Activity() {
      * headers froze the screen for seconds straight after the file picker closed,
      * with nothing yet saying the export had begun. Nothing follows when the screen
      * has gone or the film changed meanwhile, and the line then says nothing was made
-     * rather than going on saying the sizes are being read.
+     * rather than going on saying the sizes are being read; [dropped] then runs instead.
      */
-    private fun readFrameSizes(fs: List<File>, then: (List<Export.Size?>) -> Unit) {
-        val dir = projectDir ?: return
+    private fun readFrameSizes(fs: List<File>, dropped: () -> Unit = {}, then: (List<Export.Size?>) -> Unit) {
+        val dir = projectDir ?: return dropped()
         val gen = mutationGeneration
         busy = true
         say(getString(R.string.export_reading_sizes))
@@ -10463,9 +10463,9 @@ class CaptureActivity : Activity() {
             val sized = fs.map { runCatching { frameSize(it) }.getOrNull() }
             runOnUiThread {
                 busy = false
-                if (isDestroyed) return@runOnUiThread
+                if (isDestroyed) { dropped(); return@runOnUiThread }
                 if (projectDir != dir || gen != mutationGeneration) {
-                    say(getString(R.string.export_film_changed)); return@runOnUiThread
+                    dropped(); say(getString(R.string.export_film_changed)); return@runOnUiThread
                 }
                 then(sized)
             }
@@ -10479,9 +10479,12 @@ class CaptureActivity : Activity() {
      * until the export finishes, so the film cannot renumber under the worker.
      */
     private fun runMp4Export(target: android.net.Uri, make: Make, only: IntRange? = null) {
-        if (blockedByWork("export it")) return
+        // Every way out before the flow takes the document over lets it go again: the
+        // picker has already made it, and an empty file must not stay looking like a film.
+        val drop = { mp4Flow.discard(target) }
+        if (blockedByWork("export it")) return drop()
         val all = frames()
-        if (all.isEmpty()) { say(getString(R.string.mp4_no_frames)); return }
+        if (all.isEmpty()) { drop(); say(getString(R.string.mp4_no_frames)); return }
         // One scene: its frames only. The size is still the whole film's, so every
         // scene of a film comes out the same shape and they can be joined afterwards.
         val part = only?.takeIf { it.first >= 0 && it.last < all.size && it.first <= it.last } ?: all.indices
@@ -10490,9 +10493,9 @@ class CaptureActivity : Activity() {
         // lenses differ by sixteen pixels, and the encoder crops each one to this
         // shape rather than squashing it; the smaller frames of an auto-shoot run are
         // the same shape, and the encoder scales each one up to it.
-        readFrameSizes(all) { sized ->
+        readFrameSizes(all, drop) { sized ->
             val common = Export.fit(sized.filterNotNull())?.size
-                ?: run { say(getString(R.string.mp4_no_size), true); return@readFrameSizes }
+                ?: run { drop(); say(getString(R.string.mp4_no_size), true); return@readFrameSizes }
             val ratio = ASPECTS.getOrElse(aspectIndex) { ASPECTS[0] }.second
             val size = Mp4Plan.deliverySize(Mp4Plan.Dims(common.w, common.h), ratio)
             val holdList = part.map { holdAt(it) }
@@ -15864,13 +15867,15 @@ class CaptureActivity : Activity() {
      * without a pass gives the film's own picture, so the timing never slips.
      */
     private fun runPassExport(target: android.net.Uri, dark: Boolean) {
-        if (blockedByWork("export it")) return
-        val dir = projectDir ?: return
+        // As for the film's own export: the picker's empty document goes on every way out.
+        val drop = { mp4Flow.discard(target) }
+        if (blockedByWork("export it")) return drop()
+        val dir = projectDir ?: return drop()
         val fs = frames()
-        if (fs.isEmpty()) { say(getString(R.string.mp4_no_frames)); return }
-        readFrameSizes(fs) { sized ->
+        if (fs.isEmpty()) { drop(); say(getString(R.string.mp4_no_frames)); return }
+        readFrameSizes(fs, drop) { sized ->
             val common = Export.fit(sized.filterNotNull())?.size
-                ?: run { say(getString(R.string.mp4_no_size), true); return@readFrameSizes }
+                ?: run { drop(); say(getString(R.string.mp4_no_size), true); return@readFrameSizes }
             val ratio = ASPECTS.getOrElse(aspectIndex) { ASPECTS[0] }.second
             val size = Mp4Plan.deliverySize(Mp4Plan.Dims(common.w, common.h), ratio)
             val passDir = File(dir, if (dark) Passes.DARK else Passes.BRIGHT)
