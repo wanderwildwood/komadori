@@ -17288,7 +17288,9 @@ class CaptureActivity : Activity() {
         touchRest()
         val name = KeyEvent.keyCodeToString(code)
         val from = e?.device?.name ?: "?"
-        android.util.Log.i("komadori", "KEY $code ($name) from '$from'")
+        // Debug builds only: a keyboard's or remote's name is often its owner's, and a
+        // release build's log goes into any bug report the animator shares.
+        if (BuildConfig.DEBUG) android.util.Log.i("komadori", "KEY $code ($name) from '$from'")
         if (code in shutterKeys) {
             // Review is an editing screen and the strip is being scrubbed; a remote in
             // a pocket, or a key repeat, would otherwise append frames into a sequence
