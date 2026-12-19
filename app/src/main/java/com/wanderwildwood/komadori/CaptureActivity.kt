@@ -663,9 +663,27 @@ class CaptureActivity : Activity() {
                 R.string.voice_allowed else R.string.voice_refused))
             return
         }
-        if (r.isNotEmpty() && r[0] == PackageManager.PERMISSION_GRANTED) begin()
-        else status.text = "Camera permission is required."
+        // Once only: onResume may already have started it.
+        if (r.isNotEmpty() && r[0] == PackageManager.PERMISSION_GRANTED) { if (!begun) begin() }
+        else {
+            // A refusal is not the end of it: the line opens the app's settings page,
+            // and onResume starts the camera once it is allowed there. Nothing did,
+            // so a grant made in Settings came back to a black screen until the app
+            // was closed and opened again. Not asked again from onResume, which after
+            // "don't ask again" answers at once and would ask for ever.
+            status.text = getString(R.string.camera_not_allowed)
+            status.setOnClickListener {
+                runCatching {
+                    startActivity(android.content.Intent(
+                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.fromParts("package", packageName, null)))
+                }
+            }
+        }
     }
+
+    /** Set once [begin] has run: the camera may only be started after the permission. */
+    private var begun = false
 
     private fun goFullscreen() {
         // A shoot has long gaps where nobody touches the phone — repositioning a
@@ -15564,6 +15582,9 @@ class CaptureActivity : Activity() {
     // --------------------------------------------------------------- camera
 
     private fun begin() {
+        begun = true
+        status.setOnClickListener(null)
+        status.isClickable = false
         lenses = Lenses.discoverRear(cm)
         if (lenses.isEmpty()) { status.text = "No rear lens available."; return }
 
@@ -17334,6 +17355,10 @@ class CaptureActivity : Activity() {
             ?.registerDisplayListener(displayTurns, ui)
         // Reopen whatever lens was in use; the camera was released on pause.
         if (::preview.isInitialized && preview.isAvailable) current?.let { select(it) }
+        // Or start it for the first time, once the camera has been allowed in Settings
+        // after a refusal here.
+        if (!begun && ::status.isInitialized &&
+            checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) begin()
         // The light comes back with the camera; its two minutes start again with it.
         bash.stirred()
         if (quietAsking) {
