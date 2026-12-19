@@ -13540,6 +13540,8 @@ class CaptureActivity : Activity() {
         val dir = projectDir ?: run { refreshHistory(); return false }
         if (::stripDrag.isInitialized) stripDrag.cancel(null)
         FrameData.fit(frameMeta, holds.size)
+        val holdsBefore = holds.toList()
+        val metaBefore = frameMeta.toList()
         val fs = sequenceFs(dir)
         val walk = if (redo) History.redo(fs, commitTiming) else History.undo(fs, commitTiming)
         return when (walk) {
@@ -13571,6 +13573,7 @@ class CaptureActivity : Activity() {
                     return false
                 }
                 frameCount = frames().size
+                if (walk.what.kind == History.Kind.SHOT) shotWalkedInPlan(dir, redo, holdsBefore, metaBefore)
                 // To where the edit was, so what changed is what is on screen.
                 reviewIndex = ((walk.what.args.firstOrNull() ?: (reviewIndex + 1)) - 1)
                     .coerceIn(0, maxOf(0, frameCount - 1))
@@ -13590,6 +13593,21 @@ class CaptureActivity : Activity() {
                 return true
             }
         }
+    }
+
+    /**
+     * The dope sheet's plan follows a shot taken back or brought back: Undo gives the
+     * shot frames' notes back to the plan, Redo takes them again (DopePlan.givenBack).
+     */
+    private fun shotWalkedInPlan(dir: File, redo: Boolean, holdsBefore: List<Int>, metaBefore: List<FrameMeta>) {
+        FrameData.fit(frameMeta, holds.size)
+        val now = holds.toList()
+        val plan = DopePlan.read(dir, Timeline(now, baseFps))
+        val next = if (redo) DopePlan.takenAgain(plan, now, frameMeta.toList(), holdsBefore.size)
+            else if (now.size < holdsBefore.size && holdsBefore.subList(0, now.size) == now)
+                DopePlan.givenBack(plan, holdsBefore, metaBefore, now.size)
+            else plan
+        if (next != plan) DopePlan.write(dir, next)
     }
 
     /** "moved frames 8–10 to after 14": what a step did, for the quiet line. */

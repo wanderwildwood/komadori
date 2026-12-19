@@ -310,6 +310,34 @@ object DopePlan {
         return m
     }
 
+    /**
+     * Undo of a shot: the notes the frames from [kept] on had taken, given back to the
+     * plan at the beats those frames started on, where a reshoot takes them again.
+     * Without it the note went into the history step with the frame, the countdown
+     * moved past it and the frame shot in its place had none. [holds] and [meta] are
+     * the film before the undo; a beat the plan already has a note for keeps it.
+     */
+    fun givenBack(plan: Map<Long, String>, holds: List<Int>, meta: List<FrameMeta>, kept: Int): Map<Long, String> {
+        val tl = Timeline(holds, 1)
+        val next = plan.toMutableMap()
+        for (i in kept.coerceAtLeast(0) until minOf(holds.size, meta.size)) {
+            val label = meta[i].label
+            if (label.isNotEmpty()) next.putIfAbsent(tl.startBeat(i), label)
+        }
+        return next
+    }
+
+    /** Redo of a shot: the notes the frames from [from] on carry are taken from the plan again. [holds] and [meta] are the film after the redo. */
+    fun takenAgain(plan: Map<Long, String>, holds: List<Int>, meta: List<FrameMeta>, from: Int): Map<Long, String> {
+        val tl = Timeline(holds, 1)
+        val next = plan.toMutableMap()
+        for (i in from.coerceAtLeast(0) until minOf(holds.size, meta.size)) {
+            val b = tl.startBeat(i)
+            if (meta[i].label.isNotEmpty() && next[b] == meta[i].label) next.remove(b)
+        }
+        return next
+    }
+
     /** A note coming up: [shots] more frames to shoot before the one it lands on (0: the next one). */
     data class Cue(val shots: Int, val note: String)
 

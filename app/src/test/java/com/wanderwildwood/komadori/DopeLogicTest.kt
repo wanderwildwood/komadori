@@ -333,4 +333,18 @@ class DopeLogicTest {
         // A sliver of a frame keeps the least width.
         assertEquals(20f, DopeLogic.noteRight(10f, 12f, listOf(10f, 12f), 400f, 10f, 4f), 0f)
     }
+
+    @Test fun `undo of a shot gives its note back to the plan and redo takes it again`() {
+        // Three frames held 2, 1, 3 beats; the last, shot on beat 3, took "hand reaches the cup".
+        val holds = listOf(2, 1, 3)
+        val meta = listOf(FrameMeta.NONE, FrameMeta(label = "look"), FrameMeta(label = "hand reaches the cup"))
+        val plan = mapOf(10L to "blink")
+        val back = DopePlan.givenBack(plan, holds, meta, kept = 2)
+        assertEquals(mapOf(3L to "hand reaches the cup", 10L to "blink"), back)
+        // A note the plan already has at that beat is kept.
+        assertEquals(mapOf(3L to "other"), DopePlan.givenBack(mapOf(3L to "other"), holds, meta, kept = 2))
+        // Redo: the frame is back and takes its note again; a different note there stays.
+        assertEquals(plan, DopePlan.takenAgain(back, holds, meta, from = 2))
+        assertEquals(mapOf(3L to "other"), DopePlan.takenAgain(mapOf(3L to "other"), holds, meta, from = 2))
+    }
 }
