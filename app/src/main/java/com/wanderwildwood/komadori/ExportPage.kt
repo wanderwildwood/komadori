@@ -549,7 +549,10 @@ class ExportPage(private val host: ExportHost, private val onClosed: () -> Unit)
         messageView.visibility = View.GONE
         // The capture screen says how it went through note(); this only has to know
         // whether both files are there to be shared.
-        // Answered later: the frames' sizes are read on a worker first.
+        // Answered later: the frames' sizes are read on a worker first. Until then the
+        // files on disk are the last write's and are about to be replaced, or are left
+        // as they were if the film changes meanwhile, so Share and Copy wait for this one.
+        if (recipeReady) { setReady(false); filesView.text = act.getString(R.string.export_recipe_not_yet) }
         host.writeRecipe { written ->
             val ok = written && recipeFiles() != null
             setReady(ok)

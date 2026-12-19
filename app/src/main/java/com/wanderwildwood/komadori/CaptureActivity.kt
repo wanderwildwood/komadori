@@ -3149,6 +3149,11 @@ class CaptureActivity : Activity() {
             return
         }
         fun statusText() = status.text.toString()
+        // Two checks judge brightness in what the camera shot, and a set left dark (a
+        // run at night, the phone face down) gives pictures of sensor noise whose order
+        // means nothing. Said in the failure's detail so it is not taken for a regression.
+        fun tooDarkToJudge(luma: Double?): String =
+            if (luma != null && luma < 8.0) " (the picture is nearly black: light the set and run again)" else ""
 
         val steps = ArrayDeque<Pair<String, () -> Unit>>()
 
@@ -4412,7 +4417,12 @@ class CaptureActivity : Activity() {
             check("export choices: they are kept with the film",
                 exportOptions.make == Make.GIF && timing.contains("make=gif") &&
                     timing.contains("fadein=black") && timing.contains("fadeout=white"), timing.take(120))
+            // The recipe is written once the frames' sizes are read on a worker, under
+            // busy, so it is looked at in the next step, after the harness has waited.
             page?.write?.performClick()
+        })
+        steps.add("check the recipe holds the fades, and goes stale on a change" to {
+            val page = exportPage
             val cmd = projectDir?.let { File(it, "export-command.txt") }?.takeIf { it.isFile }?.readText() ?: ""
             check("export choices: the recipe holds the ends and fades over them",
                 cmd.contains("tpad=start_mode=clone") && cmd.contains("fade=t=in") && cmd.contains("fade=t=out"),
@@ -4459,8 +4469,15 @@ class CaptureActivity : Activity() {
             // The fade pictures each way at the film's own fps, and the three pictures between
             // (fewer if the camera gave two identical ones, which are written once).
             val fadePics = Fades.framesIn(faded, baseFps) + Fades.framesOut(faded, baseFps)
+            // On a near-black film the first steps of a fade from black round to the
+            // same picture and are written once, so the count comes out short with
+            // nothing wrong in the encoder. The detail says so, rather than the check
+            // passing on a film it could not judge.
+            val firstLuma = frames().firstOrNull()?.let { Luma.of(it, 16) }
             check("gif: it holds the fades and the film's pictures, once each",
-                gifFrames in (fadePics + 1)..(fadePics + 3), "$gifFrames at ${baseFps}fps, fades $fadePics")
+                gifFrames in (fadePics + 1)..(fadePics + 3),
+                "$gifFrames at ${baseFps}fps, fades $fadePics, first frame's luma $firstLuma" +
+                    tooDarkToJudge(firstLuma))
             val decoded = runCatching {
                 android.graphics.ImageDecoder.decodeDrawable(
                     android.graphics.ImageDecoder.createSource(gifFile!!))
@@ -4948,7 +4965,7 @@ class CaptureActivity : Activity() {
                     "dark=${dark?.length()} bright=${bright?.length()}")
             val l = listOf(dark, last, bright).map { f -> f?.takeIf { it.isFile }?.let { Luma.of(it, 16) } }
             check("passes: darker, the frame, brighter, in that order of brightness",
-                l.all { it != null } && l[0]!! < l[1]!! && l[1]!! < l[2]!!, "$l")
+                l.all { it != null } && l[0]!! < l[1]!! && l[1]!! < l[2]!!, "$l" + tooDarkToJudge(l[1]))
             check("passes: the Export page counts it among the frames with passes", passFrameCount() == 1,
                 "${passFrameCount()}")
             undoEdit()
@@ -4967,7 +4984,11 @@ class CaptureActivity : Activity() {
                 page?.countText?.let { it.contains("$n frame") && it.contains("${baseFps}fps") } == true,
                 "${page?.countText}")
             check("export: sharing and copying wait for a recipe written now", page?.recipeReady == false)
+            // Written once the sizes are read on a worker; checked after the harness's wait.
             page?.write?.performClick()
+        })
+        steps.add("check the recipe landed, and Back closes the page" to {
+            val page = exportPage
             val dir = projectDir
             val written = ExportPage.RECIPE.map { File(dir, it) }
             check("export: Write the recipe files writes both of them",
