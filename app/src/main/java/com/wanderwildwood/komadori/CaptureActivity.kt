@@ -9009,6 +9009,10 @@ class CaptureActivity : Activity() {
         val rt = retake ?: return
         clearAim()
         refreshOnion()
+        // The take's first frame is still going in on the film's worker: something was
+        // shot after all, and the old take stays among the kept takes, as after any
+        // retake that has frames.
+        if (filesMoving > 0) return
         if (rt.shot > 0) {
             say(getString(if (Takes.leftBehind(rt.out, rt.shot)) R.string.retake_done_left_behind
                 else R.string.retake_done, rt.number, rt.shot))
@@ -9145,17 +9149,18 @@ class CaptureActivity : Activity() {
      * frames up one by one and saving the timing afterwards left a window in which the
      * pictures had moved and their holds and per-frame data had not.
      *
-     * @return null if it could not be put in -- the film is then exactly as it was --
-     *   otherwise whether its raw was written
+     * [done] hears, once it has landed, null if it could not be put in -- the film is
+     * then exactly as it was -- otherwise whether its raw was written.
      */
     private fun insertFrame(
         dir: File, staged: File, dng: ByteArray?, at: Int, hold: Int, meta: FrameMeta, what: History.What,
-    ): Boolean? {
+        done: (Boolean?) -> Unit,
+    ) {
         val n = frames().size
         val order = Clip.orderAfterPaste(n, at.coerceIn(0, n), 1)
         FrameData.fit(frameMeta, holds.size)
-        return placeNew(dir, staged, dng, order, Clip.holdsAfter(order, holds.toList(), listOf(hold)),
-            FrameData.after(order, frameMeta, listOf(meta)), what)
+        placeNew(dir, staged, dng, order, Clip.holdsAfter(order, holds.toList(), listOf(hold)),
+            FrameData.after(order, frameMeta, listOf(meta)), what, done)
     }
 
     /**
@@ -9167,51 +9172,63 @@ class CaptureActivity : Activity() {
      * final: the old take is now kept in the film's history, with its raw and its
      * exposure backup, so Undo can give it back.
      */
-    private fun replaceFrame(dir: File, staged: File, dng: ByteArray?, at: Int, meta: FrameMeta, what: History.What): Boolean? {
+    private fun replaceFrame(dir: File, staged: File, dng: ByteArray?, at: Int, meta: FrameMeta, what: History.What,
+                             done: (Boolean?) -> Unit) {
         val n = frames().size
-        if (at !in 0 until n) { runCatching { staged.delete() }; return null }
+        if (at !in 0 until n) { runCatching { staged.delete() }; done(null); return }
         val order = Clip.identity(n).toMutableList().also { it[at] = -1 }
         FrameData.fit(frameMeta, holds.size)
-        return placeNew(dir, staged, dng, order, Clip.holdsAfter(order, holds.toList(), listOf(holdAt(at))),
-            FrameData.after(order, frameMeta, listOf(meta)), what)
+        placeNew(dir, staged, dng, order, Clip.holdsAfter(order, holds.toList(), listOf(holdAt(at))),
+            FrameData.after(order, frameMeta, listOf(meta)), what, done)
     }
 
     /**
      * One new picture, staged as new_0001 with its raw, put into the film as [order]
-     * says, as a step of its history.
+     * says, as a step of its history. The staging and the renames run on the film's
+     * worker (runFilmEdit); [done] hears the answer once it has landed.
      *
-     * @return null if it could not be put in -- the film is then exactly as it was --
-     *   otherwise whether its raw was written
+     * [done] hears null if it could not be put in -- the film is then exactly as it
+     * was -- otherwise whether its raw was written.
      */
     private fun placeNew(
         dir: File, staged: File, dng: ByteArray?, order: List<Int>,
         newHolds: List<Int>, newMeta: List<FrameMeta>, what: History.What,
-    ): Boolean? {
+        done: (Boolean?) -> Unit,
+    ) {
         // An earlier edit whose timing or history could not be written is finished
         // first, before anything is staged under a new_ name its plan might place.
         // Still pending, nothing is staged at all: its plan would put new_0001 over
         // the frame it brought in.
-        if (!earlierEditSettled(dir)) { runCatching { staged.delete() }; return null }
-        val newJpg = File(dir, "new_0001.jpg")
-        if (!placeStaged(staged, newJpg)) return null
-        val newRaw = File(dir, "new_0001.dng")
-        val rawOk = dng?.let { writeRaw(newRaw, it) } ?: run { newRaw.delete(); true }
-        File(dir, ".thumbs/new_0001.jpg").delete()
-        File(dir, ".originals/new_0001.jpg").delete()
-        for (d in Passes.DIRS) File(dir, "$d/new_0001.jpg").delete()
-        val out = History.edit(sequenceFs(dir), what, order, holds.toList(), frameMeta.toList(),
-            newHolds, newMeta, commitTiming)
-        if (out is Reorder.Outcome.Failed) {
-            android.util.Log.e("komadori", "placing a new frame failed: ${out.reason}")
-            noteRecovery(out.recovered, dir)
-            loadTimings()
+        if (!earlierEditSettled(dir)) { runCatching { staged.delete() }; done(null); return }
+        FrameData.fit(frameMeta, holds.size)
+        val oldHolds = holds.toList()
+        val oldMeta = frameMeta.toList()
+        runFilmEdit<Pair<Reorder.Outcome, Boolean>?>({
+            val newJpg = File(dir, "new_0001.jpg")
+            if (!placeStaged(staged, newJpg)) return@runFilmEdit null
+            val newRaw = File(dir, "new_0001.dng")
+            val rawOk = dng?.let { writeRaw(newRaw, it) } ?: run { newRaw.delete(); true }
+            File(dir, ".thumbs/new_0001.jpg").delete()
+            File(dir, ".originals/new_0001.jpg").delete()
+            for (d in Passes.DIRS) File(dir, "$d/new_0001.jpg").delete()
+            History.edit(sequenceFs(dir), what, order, oldHolds, oldMeta,
+                newHolds, newMeta, commitTiming) to rawOk
+        }) { placed ->
+            if (placed == null) { done(null); return@runFilmEdit }
+            val (out, rawOk) = placed
+            if (out is Reorder.Outcome.Failed) {
+                android.util.Log.e("komadori", "placing a new frame failed: ${out.reason}")
+                noteRecovery(out.recovered, dir)
+                loadTimings()
+                frameCount = frames().size
+                refreshHistory()
+                done(null)
+                return@runFilmEdit
+            }
             frameCount = frames().size
-            refreshHistory()
-            return null
+            refreshHistory("")
+            done(rawOk)
         }
-        frameCount = frames().size
-        refreshHistory("")
-        return rawOk
     }
 
     /**
@@ -10888,14 +10905,16 @@ class CaptureActivity : Activity() {
         mutationGeneration++
         // As a reshoot does: the card drawn before waits in the film's history, with
         // whatever backup it had, and the new one comes in with none.
-        if (replaceFrame(dir, staged, null, at, metaAt(at).copy(card = card),
-                History.What(History.Kind.CARD_EDIT, listOf(at + 1))) == null) {
-            runCatching { staged.delete() }
-            say(getString(R.string.card_failed), true); return
+        replaceFrame(dir, staged, null, at, metaAt(at).copy(card = card),
+                History.What(History.Kind.CARD_EDIT, listOf(at + 1))) { placed ->
+            if (placed == null) {
+                runCatching { staged.delete() }
+                say(getString(R.string.card_failed), true); return@replaceFrame
+            }
+            clearOnionCache()
+            showReviewFrame()
+            say(getString(R.string.card_updated))
         }
-        clearOnionCache()
-        showReviewFrame()
-        say(getString(R.string.card_updated))
     }
 
     /** The insert path, as a shutter press with Insert armed does it. */
@@ -10910,18 +10929,20 @@ class CaptureActivity : Activity() {
         // As the shutter's insert does, through Reorder: a card that could not be put
         // in leaves the film exactly as it was, and one that could lands with its hold
         // and its card data in the same order as the pictures.
-        val placed = insertFrame(dir, staged, null, at, hold, FrameMeta(card = card),
-            History.What(History.Kind.CARD_ADD, listOf(at + 1))) != null
-        if (!placed) runCatching { staged.delete() }
-        frameCount = frames().size
-        reviewIndex = at.coerceIn(0, maxOf(0, frameCount - 1))
-        clearOnionCache()
-        if (reviewBar.visibility == View.VISIBLE) showReviewFrame()
-        refreshOnion()
-        // Said last: showReviewFrame rewrites the review label, so a notice said before
-        // it was overwritten before it could be read.
-        if (placed) say(getString(R.string.card_added, at))
-        else say(getString(R.string.card_not_placed, target.name), true)
+        insertFrame(dir, staged, null, at, hold, FrameMeta(card = card),
+            History.What(History.Kind.CARD_ADD, listOf(at + 1))) { r ->
+            val placed = r != null
+            if (!placed) runCatching { staged.delete() }
+            frameCount = frames().size
+            reviewIndex = at.coerceIn(0, maxOf(0, frameCount - 1))
+            clearOnionCache()
+            if (reviewBar.visibility == View.VISIBLE) showReviewFrame()
+            refreshOnion()
+            // Said last: showReviewFrame rewrites the review label, so a notice said before
+            // it was overwritten before it could be read.
+            if (placed) say(getString(R.string.card_added, at))
+            else say(getString(R.string.card_not_placed, target.name), true)
+        }
     }
 
     // ------------------------------------------------------- review & playback
@@ -17106,15 +17127,19 @@ class CaptureActivity : Activity() {
                 // thread mutating a sequence, and wrap it so a throw here cannot kill the
                 // process from a camera callback mid-shoot.
                 runOnUiThread {
-                    try {
-                        runCatching { onFrameCaptured(lens, bytes, dng, tookAim, tookIndex, passed) }
-                            .onFailure {
-                                android.util.Log.e("komadori", "capture handling failed", it)
-                                status.text = "Could not save that frame: ${it.javaClass.simpleName}"
-                                flashShutter(false)
-                            }
-                    } finally {
-                        landing.decrementAndGet()
+                    // A frame that arrives while an edit's files are moving on the film's
+                    // worker -- an insert shot just before it, most often -- waits for it to
+                    // land, so frames are still filed one at a time and in order.
+                    filmEdits.whenIdle {
+                        var released = false
+                        val release = { if (!released) { released = true; landing.decrementAndGet() } }
+                        val failed = { t: Throwable ->
+                            android.util.Log.e("komadori", "capture handling failed", t)
+                            status.text = "Could not save that frame: ${t.javaClass.simpleName}"
+                            flashShutter(false)
+                        }
+                        runCatching { onFrameCaptured(lens, bytes, dng, tookAim, tookIndex, passed, failed, release) }
+                            .onFailure { failed(it); release() }
                     }
                 }
             } }
@@ -17128,11 +17153,23 @@ class CaptureActivity : Activity() {
     /** Turns delivered frames upright, one at a time and in order. */
     private val uprightWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
 
+    /**
+     * File a frame the camera handed over. An append is filed here and now. An insert or
+     * a reshoot renumbers the film, so its files move on the film's worker and the rest
+     * of the filing follows once it lands: [failed] hears a throw from that part, which
+     * the caller can no longer catch, and [release] is called once the frame is filed
+     * or given up on, whichever way it went.
+     */
     private fun onFrameCaptured(
         lens: Lens, bytes: ByteArray?, dng: ByteArray?,
         tookAim: Aim = aim, tookIndex: Int = aimIndex,
         passes: List<ByteArray?>? = null,
+        failed: (Throwable) -> Unit = { throw it },
+        release: () -> Unit = {},
     ) {
+        // Set once the filing has been handed to an edit's landing, which releases it.
+        var handedOn = false
+        try {
             // Named apart from the fields on purpose. Shadowing `aim` with a local
             // of the same name in a two-hundred-line function is how the last two
             // mistakes here were made: every read looks right whichever one it
@@ -17226,182 +17263,202 @@ class CaptureActivity : Activity() {
                     useIndex + 2
                 }
             }
+            // The rest of the filing, once the picture is in the film: at once for an
+            // append, and from the landing for an insert or a reshoot.
+            fun placed(insertedRaw: Boolean?) {
+                val file = File(dir, "frame_%04d.jpg".format(index))
+                // ⚠ Never clear the slot before the replacement is in it.
+                //
+                // This used to delete() the target first and then rename. On a RESHOOT
+                // that is a window with the old photograph already gone and the new one
+                // not yet placed -- and the copyTo fallback that ran inside it was
+                // unguarded, so a full card (the ordinary way for it to fail, and the
+                // reason this app tracks headroom at all) threw from inside the window
+                // and took a frame that cannot be shot again. The replacement was left in
+                // .pending.jpg, which nothing has ever looked for.
+                //
+                // rename(2) replaces an existing file atomically within a filesystem, so
+                // the slot never needs clearing first: either the new frame is there or
+                // the old one still is. copyTo(overwrite = true) remains the fallback for
+                // a filesystem that refuses the rename, and is now guarded -- a failure
+                // reaches the caller's handler, which says so and darkens the shutter.
+                if (useAim == Aim.APPEND && !placeStaged(staged, file)) {
+                    error("could not place ${file.name}")
+                }
+                // The per-frame data moves exactly where the holds do, and only here, so
+                // a placement that failed above has nothing of its own to undo.
+                FrameData.fit(frameMeta, holds.size)
+                when (useAim) {
+                    Aim.APPEND -> { frameCount++; holds.add(newHold); frameMeta.add(DopePlan.takeFor(dir, holds.dropLast(1), baseFps, hold = newHold)) }
+                    // A reshot card is a photograph now; anything else about the frame
+                    // survives, as its hold does. Saved by replaceFrame, as an insert is.
+                    Aim.REPLACE -> {}
+                    Aim.INSERT_AFTER -> {}   // counted and saved by insertFrame
+                }
+                if (useAim == Aim.APPEND) saveTimings()
+                File(dir, ".thumbs/${file.name}").delete()   // stale if this slot was reused
+                // A reshoot replaces the photograph, so the exposure backup kept for the
+                // old one is no longer the original of anything. Left in place it still
+                // claimed to be this frame's original, and "Restore original exposure"
+                // would copy the discarded picture over the frame that was just reshot --
+                // then delete the backup, leaving no copy of either. It also travelled
+                // through every later renumber and could land on a third frame.
+                originalsDir()?.let { File(it, file.name).delete() }
+                // The exposure passes shot with it, or none: a reshoot's old passes are
+                // of the picture that was replaced.
+                Passes.DIRS.forEachIndexed { i, d ->
+                    val f = File(File(dir, d), file.name)
+                    val b = passes?.getOrNull(i)
+                    if (b == null) f.delete()
+                    else runCatching { f.parentFile?.mkdirs(); f.writeBytes(b) }
+                        .onFailure { android.util.Log.e("komadori", "could not keep an exposure pass", it) }
+                }
+                val thumb = thumbFor(file)
+
+                // Compare against the frame before, while there is still a rig set up to
+                // do something about it.
+                val luma = thumb?.let { Luma.of(it) }
+                val drift = if (luma != null && lastLuma != null && lastLuma!! > 0)
+                    100.0 * kotlin.math.abs(luma - lastLuma!!) / lastLuma!! else null
+                // Only an appended frame moves the baseline. A reshoot replaces a frame
+                // that already has neighbours, so letting it set the baseline made the
+                // NEXT appended frame's drift a comparison against a frame that is not the
+                // one before it.
+                if (aimTaken == Aim.APPEND) lastLuma = luma ?: lastLuma
+                // From the bytes already in memory rather than re-reading the file: this
+                // runs on every shutter press.
+                val size = bytes?.let {
+                    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(it, 0, it.size, o)
+                    if (o.outWidth > 0 && o.outHeight > 0) Export.Size(o.outWidth, o.outHeight) else null
+                }
+                // The decision itself lives in Export, where it is unit tested.
+                val note = Export.sizeChangeNote(lastFrameSize, size)
+                val sizeNote = note?.plus(" · ") ?: ""
+                if (size != null) lastFrameSize = size
+                // Same stem as the JPEG, so a frame and its raw stay obviously paired and
+                // ffmpeg's frame_%04d.jpg glob still matches only the JPEGs.
+                val rawTarget = File(dir, "frame_%04d.dng".format(index))
+                val rawOk = insertedRaw ?: dng?.let { writeRaw(rawTarget, it) } ?: run {
+                    rawTarget.delete()  // a replaced frame must not keep the old raw
+                    true
+                }
+                // Same rule: consume only the arm this press took.
+                if (aim == tookAim && aimIndex == tookIndex) {
+                    // A retake goes on: the next frame after this one, the aim kept.
+                    val rt = retake
+                    if (rt != null && useAim == Aim.INSERT_AFTER) {
+                        aimIndex = tookIndex + 1
+                        retake = rt.copy(shot = rt.shot + 1)
+                    } else clearAim()
+                }
+                // And if this frame really did land as a reshoot, the resume notice must
+                // not go on to say the reshoot was cancelled: a capture delivered across
+                // onPause DOES overwrite its target now, and telling the animator it did
+                // not is how they lose a second frame trying again.
+                if (aimTaken != Aim.APPEND) {
+                    // Not said here: this function writes status.text unconditionally a
+                    // few lines later, so the announcement was overwritten on every path
+                    // that could reach it. It is folded into that final line instead.
+                    aimStoppedByPause = false
+                }
+                runCatching {
+                    File(dir, "applied.log").appendText(
+                        "%04d %s luma=%s\n".format(
+                            index, controller.appliedSummary(),
+                            luma?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "?"))
+                }
+                // Last, once the photograph, its raw and its log line are all in place. A raw
+                // that failed leaves the mark where it was, so a resume says this frame is
+                // unfinished.
+                if (rawOk) {
+                    Bookmark.write(dir, Bookmark.Mark(index, frameCount, controller.dngEnabled))
+                }
+                // And then into the film's history, so Undo shot and Undo can take it back.
+                // After it has landed, not before: a kill in between leaves a frame the
+                // history has not heard of, and the next open writes it down (History.sync).
+                if (aimTaken == Aim.APPEND) {
+                    History.recordGrowth(sequenceFs(dir, sync = false), History.Kind.SHOT, holds.toList(), frameMeta.toList(), added = 1)
+                    refreshHistory("")
+                }
+                flashShutter(true)
+                // Only an appended frame is part of a pull; a reshoot re-takes a frame
+                // that has already had its focus and must not push the run along.
+                val pullEnded = if (aimTaken == Aim.APPEND) advancePull() else null
+                if (aimTaken == Aim.APPEND) checkRigMoved(dir, index)
+                if (aimTaken == Aim.APPEND) advanceIncrement()
+                updateHeadroom()
+                refreshOnion()
+                // Review can still be open here -- a frame in flight when it was opened, or
+                // one landing from an interval. Its strip and its displayed frame were both
+                // built from the listing as it was, and an insert has just renumbered
+                // everything after the insertion point, so reviewIndex now names a
+                // different photograph than the one on screen. Delete and Move would then
+                // act on that other frame, and only the last delete is recoverable.
+                if (reviewBar.visibility == View.VISIBLE) {
+                    val n = frames().size
+                    if (n == 0) closeReview()
+                    else { reviewIndex = reviewIndex.coerceIn(0, n - 1); showReviewFrame() }
+                }
+                val done = (if (moveJustCompleted) {
+                    moveJustCompleted = false
+                    " · move complete (${marks.incrementCount} frames)"
+                } else "") + (pullEnded?.let { " · $it" } ?: "")
+                // Through say(), with the flag. Writing status.text here meant the drift
+                // warning -- the first one named in the fix that was supposed to protect
+                // it -- never armed the hold and was erased by the next scheduled repaint.
+                val warned = drift != null && drift > Luma.WARN_PERCENT
+                val reshot = if (aimTaken == Aim.REPLACE) "Frame ${useIndex + 1} reshot · " else ""
+                // A raw that could not be written is said at the shutter, holds the line,
+                // and goes first. The photograph survived and the frame is real -- but the
+                // card is almost certainly full, so the NEXT press is the one that loses
+                // something, and this is the only warning before it.
+                val rawNote = if (rawOk) "" else "⚠ no raw for this frame — the card may be full · "
+                // A pass that timed out or failed was simply not written, and nothing said
+                // so; the frame itself is fine, so this is a note, not a stop.
+                val passNote = if (passes != null && passes.any { it == null }) getString(R.string.pass_not_kept) else ""
+                // The size note goes first and arms the hold itself: it is a structural
+                // fact about the film, where the drift figure is a measurement, and a
+                // sequence that mixes sizes stays wrong until frames are reshot.
+                say(rawNote + passNote + reshot + sizeNote + when {
+                    drift == null -> describe(lens) + done
+                    warned -> "⚠ brightness jumped %.1f%% from the last frame — check the light".format(drift) + done
+                    else -> "%.2f%% drift · %s".format(drift, describe(lens)) + done
+                }, warn = warned || note != null || !rawOk || passNote.isNotEmpty())
+            }
+            // Whatever the landing's part throws is said as the caller says a throw from
+            // here, and the frame stops counting as landing either way.
+            fun afterPlace(then: () -> Unit) {
+                try { runCatching(then).onFailure(failed) } finally { release() }
+            }
             // An insert renumbers everything after it, so it goes through Reorder like
             // any other change of order: the frames and their timing land together or
             // not at all, whatever moment the process dies at.
             // A reshoot goes the same way, so the take it replaces waits in the film's
             // history rather than being renamed over: Undo gives it back.
-            val insertedRaw: Boolean? = when (useAim) {
-                Aim.INSERT_AFTER -> insertFrame(dir, staged, dng, useIndex + 1,
-                    if (retakeHere != null) newHold else 1,
-                    retakeHere?.let { Takes.newTakeMeta(it.out, it.shot, TakeTag(it.group, it.number)) }
-                        ?: FrameMeta.NONE,
-                    History.What(History.Kind.INSERT, listOf(useIndex + 2)))
-                    ?: error("could not insert frame_%04d.jpg".format(index))
-                Aim.REPLACE -> replaceFrame(dir, staged, dng, useIndex,
-                    metaAt(useIndex).copy(card = null), History.What(History.Kind.RESHOOT, listOf(useIndex + 1)))
-                    ?: error("could not place frame_%04d.jpg".format(index))
-                Aim.APPEND -> null
-            }
-            val file = File(dir, "frame_%04d.jpg".format(index))
-            // ⚠ Never clear the slot before the replacement is in it.
-            //
-            // This used to delete() the target first and then rename. On a RESHOOT
-            // that is a window with the old photograph already gone and the new one
-            // not yet placed -- and the copyTo fallback that ran inside it was
-            // unguarded, so a full card (the ordinary way for it to fail, and the
-            // reason this app tracks headroom at all) threw from inside the window
-            // and took a frame that cannot be shot again. The replacement was left in
-            // .pending.jpg, which nothing has ever looked for.
-            //
-            // rename(2) replaces an existing file atomically within a filesystem, so
-            // the slot never needs clearing first: either the new frame is there or
-            // the old one still is. copyTo(overwrite = true) remains the fallback for
-            // a filesystem that refuses the rename, and is now guarded -- a failure
-            // reaches the caller's handler, which says so and darkens the shutter.
-            if (useAim == Aim.APPEND && !placeStaged(staged, file)) {
-                error("could not place ${file.name}")
-            }
-            // The per-frame data moves exactly where the holds do, and only here, so
-            // a placement that failed above has nothing of its own to undo.
-            FrameData.fit(frameMeta, holds.size)
             when (useAim) {
-                Aim.APPEND -> { frameCount++; holds.add(newHold); frameMeta.add(DopePlan.takeFor(dir, holds.dropLast(1), baseFps, hold = newHold)) }
-                // A reshot card is a photograph now; anything else about the frame
-                // survives, as its hold does. Saved by replaceFrame, as an insert is.
-                Aim.REPLACE -> {}
-                Aim.INSERT_AFTER -> {}   // counted and saved by insertFrame
+                Aim.INSERT_AFTER -> {
+                    handedOn = true
+                    insertFrame(dir, staged, dng, useIndex + 1,
+                        if (retakeHere != null) newHold else 1,
+                        retakeHere?.let { Takes.newTakeMeta(it.out, it.shot, TakeTag(it.group, it.number)) }
+                            ?: FrameMeta.NONE,
+                        History.What(History.Kind.INSERT, listOf(useIndex + 2))) { r ->
+                        afterPlace { placed(r ?: error("could not insert frame_%04d.jpg".format(index))) }
+                    }
+                }
+                Aim.REPLACE -> {
+                    handedOn = true
+                    replaceFrame(dir, staged, dng, useIndex,
+                        metaAt(useIndex).copy(card = null), History.What(History.Kind.RESHOOT, listOf(useIndex + 1))) { r ->
+                        afterPlace { placed(r ?: error("could not place frame_%04d.jpg".format(index))) }
+                    }
+                }
+                Aim.APPEND -> placed(null)
             }
-            if (useAim == Aim.APPEND) saveTimings()
-            File(dir, ".thumbs/${file.name}").delete()   // stale if this slot was reused
-            // A reshoot replaces the photograph, so the exposure backup kept for the
-            // old one is no longer the original of anything. Left in place it still
-            // claimed to be this frame's original, and "Restore original exposure"
-            // would copy the discarded picture over the frame that was just reshot --
-            // then delete the backup, leaving no copy of either. It also travelled
-            // through every later renumber and could land on a third frame.
-            originalsDir()?.let { File(it, file.name).delete() }
-            // The exposure passes shot with it, or none: a reshoot's old passes are
-            // of the picture that was replaced.
-            Passes.DIRS.forEachIndexed { i, d ->
-                val f = File(File(dir, d), file.name)
-                val b = passes?.getOrNull(i)
-                if (b == null) f.delete()
-                else runCatching { f.parentFile?.mkdirs(); f.writeBytes(b) }
-                    .onFailure { android.util.Log.e("komadori", "could not keep an exposure pass", it) }
-            }
-            val thumb = thumbFor(file)
-
-            // Compare against the frame before, while there is still a rig set up to
-            // do something about it.
-            val luma = thumb?.let { Luma.of(it) }
-            val drift = if (luma != null && lastLuma != null && lastLuma!! > 0)
-                100.0 * kotlin.math.abs(luma - lastLuma!!) / lastLuma!! else null
-            // Only an appended frame moves the baseline. A reshoot replaces a frame
-            // that already has neighbours, so letting it set the baseline made the
-            // NEXT appended frame's drift a comparison against a frame that is not the
-            // one before it.
-            if (aimTaken == Aim.APPEND) lastLuma = luma ?: lastLuma
-            // From the bytes already in memory rather than re-reading the file: this
-            // runs on every shutter press.
-            val size = bytes?.let {
-                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeByteArray(it, 0, it.size, o)
-                if (o.outWidth > 0 && o.outHeight > 0) Export.Size(o.outWidth, o.outHeight) else null
-            }
-            // The decision itself lives in Export, where it is unit tested.
-            val note = Export.sizeChangeNote(lastFrameSize, size)
-            val sizeNote = note?.plus(" · ") ?: ""
-            if (size != null) lastFrameSize = size
-            // Same stem as the JPEG, so a frame and its raw stay obviously paired and
-            // ffmpeg's frame_%04d.jpg glob still matches only the JPEGs.
-            val rawTarget = File(dir, "frame_%04d.dng".format(index))
-            val rawOk = insertedRaw ?: dng?.let { writeRaw(rawTarget, it) } ?: run {
-                rawTarget.delete()  // a replaced frame must not keep the old raw
-                true
-            }
-            // Same rule: consume only the arm this press took.
-            if (aim == tookAim && aimIndex == tookIndex) {
-                // A retake goes on: the next frame after this one, the aim kept.
-                val rt = retake
-                if (rt != null && useAim == Aim.INSERT_AFTER) {
-                    aimIndex = tookIndex + 1
-                    retake = rt.copy(shot = rt.shot + 1)
-                } else clearAim()
-            }
-            // And if this frame really did land as a reshoot, the resume notice must
-            // not go on to say the reshoot was cancelled: a capture delivered across
-            // onPause DOES overwrite its target now, and telling the animator it did
-            // not is how they lose a second frame trying again.
-            if (aimTaken != Aim.APPEND) {
-                // Not said here: this function writes status.text unconditionally a
-                // few lines later, so the announcement was overwritten on every path
-                // that could reach it. It is folded into that final line instead.
-                aimStoppedByPause = false
-            }
-            runCatching {
-                File(dir, "applied.log").appendText(
-                    "%04d %s luma=%s\n".format(
-                        index, controller.appliedSummary(),
-                        luma?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "?"))
-            }
-            // Last, once the photograph, its raw and its log line are all in place. A raw
-            // that failed leaves the mark where it was, so a resume says this frame is
-            // unfinished.
-            if (rawOk) {
-                Bookmark.write(dir, Bookmark.Mark(index, frameCount, controller.dngEnabled))
-            }
-            // And then into the film's history, so Undo shot and Undo can take it back.
-            // After it has landed, not before: a kill in between leaves a frame the
-            // history has not heard of, and the next open writes it down (History.sync).
-            if (aimTaken == Aim.APPEND) {
-                History.recordGrowth(sequenceFs(dir, sync = false), History.Kind.SHOT, holds.toList(), frameMeta.toList(), added = 1)
-                refreshHistory("")
-            }
-            flashShutter(true)
-            // Only an appended frame is part of a pull; a reshoot re-takes a frame
-            // that has already had its focus and must not push the run along.
-            val pullEnded = if (aimTaken == Aim.APPEND) advancePull() else null
-            if (aimTaken == Aim.APPEND) checkRigMoved(dir, index)
-            if (aimTaken == Aim.APPEND) advanceIncrement()
-            updateHeadroom()
-            refreshOnion()
-            // Review can still be open here -- a frame in flight when it was opened, or
-            // one landing from an interval. Its strip and its displayed frame were both
-            // built from the listing as it was, and an insert has just renumbered
-            // everything after the insertion point, so reviewIndex now names a
-            // different photograph than the one on screen. Delete and Move would then
-            // act on that other frame, and only the last delete is recoverable.
-            if (reviewBar.visibility == View.VISIBLE) {
-                val n = frames().size
-                if (n == 0) closeReview()
-                else { reviewIndex = reviewIndex.coerceIn(0, n - 1); showReviewFrame() }
-            }
-            val done = (if (moveJustCompleted) {
-                moveJustCompleted = false
-                " · move complete (${marks.incrementCount} frames)"
-            } else "") + (pullEnded?.let { " · $it" } ?: "")
-            // Through say(), with the flag. Writing status.text here meant the drift
-            // warning -- the first one named in the fix that was supposed to protect
-            // it -- never armed the hold and was erased by the next scheduled repaint.
-            val warned = drift != null && drift > Luma.WARN_PERCENT
-            val reshot = if (aimTaken == Aim.REPLACE) "Frame ${useIndex + 1} reshot · " else ""
-            // A raw that could not be written is said at the shutter, holds the line,
-            // and goes first. The photograph survived and the frame is real -- but the
-            // card is almost certainly full, so the NEXT press is the one that loses
-            // something, and this is the only warning before it.
-            val rawNote = if (rawOk) "" else "⚠ no raw for this frame — the card may be full · "
-            // A pass that timed out or failed was simply not written, and nothing said
-            // so; the frame itself is fine, so this is a note, not a stop.
-            val passNote = if (passes != null && passes.any { it == null }) getString(R.string.pass_not_kept) else ""
-            // The size note goes first and arms the hold itself: it is a structural
-            // fact about the film, where the drift figure is a measurement, and a
-            // sequence that mixes sizes stays wrong until frames are reshot.
-            say(rawNote + passNote + reshot + sizeNote + when {
-                drift == null -> describe(lens) + done
-                warned -> "⚠ brightness jumped %.1f%% from the last frame — check the light".format(drift) + done
-                else -> "%.2f%% drift · %s".format(drift, describe(lens)) + done
-            }, warn = warned || note != null || !rawOk || passNote.isNotEmpty())
+        } finally {
+            if (!handedOn) release()
+        }
     }
 
 
