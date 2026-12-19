@@ -6410,13 +6410,25 @@ class CaptureActivity : Activity() {
     private fun resumeOrDefer() {
         // A duplicate the process died inside leaves its staging directory behind.
         // It is dotted, so it never listed as a sequence, but it can be gigabytes.
+        // So it is only renamed aside here, which is instant, and erased on a worker:
+        // this runs before the first frame is drawn, and unlinking thousands of frames
+        // on this thread held a blank window for seconds. The new name is not
+        // .copying-, so a duplicate started meanwhile under the same name cannot have
+        // its staging erased from under it; one cleared by a process that died part
+        // way is found again under its .clearing- name next time.
         runCatching {
-            projectsRoot().listFiles { f: File -> f.isDirectory && f.name.startsWith(".copying-") }
+            val root = projectsRoot()
+            val doomed = root.listFiles { f: File -> f.isDirectory &&
+                (f.name.startsWith(".copying-") || f.name.startsWith(".clearing-")) }
                 ?.filter { synchronized(copying) { it.absolutePath !in copying } }
-                ?.forEach {
+                ?.map {
                     android.util.Log.w("komadori", "clearing an abandoned copy: ${it.name}")
-                    it.deleteRecursively()
-                }
+                    if (it.name.startsWith(".clearing-")) it else {
+                        val aside = File(root, ".clearing-${System.nanoTime()}-${it.name.removePrefix(".copying-")}")
+                        if (it.renameTo(aside)) aside else it
+                    }
+                }.orEmpty()
+            if (doomed.isNotEmpty()) Thread { doomed.forEach { runCatching { it.deleteRecursively() } } }.start()
         }
         // A range edit takes EVERY frame out to a src_ name before putting any
         // back, so a sequence the process died inside has no frame_ files at all and
