@@ -309,6 +309,13 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
         hint.setTextColor(if (warn) Earth.CLAY_EDGE else Earth.QUIET)
     }
 
+    /** Take [msg] down again if it is still what the hint line says, and show the page's own hint. */
+    fun withdraw(msg: String) {
+        if (closed || said != msg) return
+        said = null
+        refresh()
+    }
+
     // ------------------------------------------------------------- the film, read again
 
     /** Read the film again after anything changed it, and show the page as it now stands. */

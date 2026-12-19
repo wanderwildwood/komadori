@@ -43,6 +43,9 @@ class FilmEdits(
     /** Edits asked for and not yet landed, counted from the ask to the end of [run]'s landed. */
     private val inFlight = AtomicInteger(0)
 
+    /** Of those, the ones that write a plan the next open's recovery would read ([run]'s writesPlan). */
+    private val planning = AtomicInteger(0)
+
     /** Asked to wait until no edit is in flight, in the order they were asked; main thread only. */
     private val idleWaiters = ArrayDeque<() -> Unit>()
 
@@ -60,15 +63,20 @@ class FilmEdits(
      * throw from [work] is thrown again on the main thread, as it would have been when
      * the edit ran there, so a broken edit still ends the process and the next open's
      * recovery finds the film as the kill left it.
+     *
+     * [writesPlan] is false for work that leaves no plan for a recovery to take for a
+     * kill's, an import: [awaitPlans] does not wait for it.
      */
-    fun <T> run(work: () -> T, landed: (T) -> Unit): Ticket {
+    fun <T> run(work: () -> T, writesPlan: Boolean = true, landed: (T) -> Unit): Ticket {
         val ticket = Ticket()
         inFlight.incrementAndGet()
+        if (writesPlan) planning.incrementAndGet()
         try {
             worker.execute {
                 val r = runCatching(work)
                 hand(Runnable {
                     try { landed(r.getOrThrow()) } finally {
+                        if (writesPlan) planning.decrementAndGet()
                         inFlight.decrementAndGet()
                         ticket.landed = true
                         wakeIdle()
@@ -76,6 +84,7 @@ class FilmEdits(
                 })
             }
         } catch (t: Throwable) {
+            if (writesPlan) planning.decrementAndGet()
             inFlight.decrementAndGet()
             throw t
         }
@@ -126,6 +135,17 @@ class FilmEdits(
      */
     fun awaitIdle() {
         while (running) { hops.poll(20, TimeUnit.MILLISECONDS)?.run() }
+        drain()
+    }
+
+    /**
+     * As [awaitIdle], but only until no edit that writes a plan is in flight, the ones
+     * their landings start included. A screen made again over a running import goes on
+     * at once rather than waiting out a long batch or a slow download: the closed
+     * screen's import stops after the picture in hand and lands on its own.
+     */
+    fun awaitPlans() {
+        while (planning.get() > 0) { hops.poll(20, TimeUnit.MILLISECONDS)?.run() }
         drain()
     }
 

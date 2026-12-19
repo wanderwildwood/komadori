@@ -128,4 +128,27 @@ class FilmEditsTest {
         edits.awaitIdle()
         assertEquals(listOf("first landed", "a", "a's edit landed", "b"), seen)
     }
+
+    @Test fun waiting_for_plans_does_not_wait_out_an_import() {
+        val gate = CountDownLatch(1)
+        var imported = false
+        edits.run({ gate.await(5, TimeUnit.SECONDS) }, writesPlan = false) { imported = true }
+        edits.awaitPlans()
+        assertFalse("the import is still in flight", imported)
+        assertTrue(edits.running)
+        gate.countDown()
+        edits.awaitIdle()
+        assertTrue(imported)
+    }
+
+    @Test fun waiting_for_plans_waits_for_an_edit_and_the_one_its_landing_starts() {
+        val seen = mutableListOf<String>()
+        edits.run({ Thread.sleep(20) }) {
+            seen.add("edit landed")
+            edits.run({ Thread.sleep(20) }) { seen.add("put back landed") }
+        }
+        edits.awaitPlans()
+        assertEquals(listOf("edit landed", "put back landed"), seen)
+        assertFalse(edits.running)
+    }
 }

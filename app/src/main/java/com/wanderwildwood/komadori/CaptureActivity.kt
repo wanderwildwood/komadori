@@ -3069,6 +3069,8 @@ class CaptureActivity : Activity() {
             races = { it.startsWith("start a match") },
             failed = { failures++ },
             tally = { made to failures },
+            // Every edit after the run, ended or cancelled, runs as the animator's do again.
+            ended = { editsAwaited = false },
         ).start()
     }
 
@@ -6393,6 +6395,7 @@ class CaptureActivity : Activity() {
             blockers = ::harnessBlockers,
             failed = { failures++ },
             tally = { made to failures },
+            ended = { editsAwaited = false },
         ).start()
     }
 
@@ -6534,8 +6537,11 @@ class CaptureActivity : Activity() {
         // film and leaves the broken one sitting in the catalogue showing 0 frames.
         // An edit a screen before this one left running in this process is waited for
         // before its film is looked at: the recovery below would otherwise take its plan
-        // for a kill's and move its frames while the worker is still moving them.
-        filmEdits.awaitIdle()
+        // for a kill's and move its frames while the worker is still moving them. An
+        // import is not waited for: it writes no plan, the closed screen's import stops
+        // after the picture in hand, and a long batch or one slow cloud picture would
+        // otherwise hold this screen blank until it was done.
+        filmEdits.awaitPlans()
         val latest = Projects.resumeTarget(
             allProjects(),
             getPreferences(MODE_PRIVATE).getString("sequence", null),
@@ -8985,7 +8991,15 @@ class CaptureActivity : Activity() {
         val order = Takes.outOrder(n, r)
         applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
                 FrameData.after(order, frameMeta, emptyList()), fromClipboard = false,
-                what = History.What(History.Kind.TAKE_OUT, listOf(r.first, r.last - r.first + 1, n))) { ok ->
+                what = History.What(History.Kind.TAKE_OUT, listOf(r.first, r.last - r.first + 1, n)),
+                // The screen was let go of while the old take was being set aside (a turn
+                // the manifest does not cover, or the system closing it): no way out will
+                // run on it now, so the old take is put back here, as that way out would.
+                // The next screen waits for the put-back before it looks at the film.
+                whenGone = { ok ->
+                    if (ok) keptTakes().filter { Takes.groupOfKept(it) == group }.maxByOrNull { it.id }
+                        ?.let { back -> swapTake(r.first, 0, back) }
+                }) { ok ->
             if (!ok) {
                 frameMeta.clear(); frameMeta.addAll(before)
                 return@applyOrder
@@ -12080,7 +12094,25 @@ class CaptureActivity : Activity() {
     private var committingEdit = false
 
     /** The quiet line an edit that takes more than a moment puts up while it runs. */
-    private val editProgress = Runnable { if (filesMoving > 0) say(getString(R.string.edit_working)) }
+    private val editProgress = Runnable {
+        if (filesMoving > 0) { editProgressShown = true; say(getString(R.string.edit_working)) }
+    }
+
+    /** Whether [editProgress] has put its line up and nothing has taken it down yet. */
+    private var editProgressShown = false
+
+    /**
+     * Take the working line down wherever it was put: the capture line goes back to its
+     * idle words, and Review's label and the Frames page's hint to theirs, unless
+     * something else has been said there since.
+     */
+    private fun withdrawEditProgress() {
+        editProgressShown = false
+        val working = getString(R.string.edit_working)
+        if (status.text?.startsWith(working) == true) repaintStatus()
+        if (reviewOpen() && reviewLabel.text?.startsWith(working) == true) updateReviewLabel(frames())
+        framesPage?.withdraw(working)
+    }
 
     /**
      * Run an edit's file work on the film's worker and [landed] back on this thread.
@@ -12096,12 +12128,17 @@ class CaptureActivity : Activity() {
      * [awaited] waits for the landing here, holding the screen as the edit always did:
      * only for the rare edit a film switch or the way out must see finished before it
      * goes on, such as a retake's old take put back.
+     *
+     * [whenGone] lands instead of [landed] on a screen the system has already let go
+     * of, for the rare edit whose film still needs something more without a screen.
      */
-    private fun <T> runFilmEdit(work: () -> T, awaited: Boolean = false, landed: (T) -> Unit) {
+    private fun <T> runFilmEdit(work: () -> T, awaited: Boolean = false,
+                                whenGone: ((T) -> Unit)? = null, landed: (T) -> Unit) {
         busy = true
         filesMoving++
         ui.removeCallbacks(editProgress)
-        ui.postDelayed(editProgress, EDIT_QUIET_MS)
+        // A closed screen has no line to put it on, and its callbacks are already cleared.
+        if (!isDestroyed) ui.postDelayed(editProgress, EDIT_QUIET_MS)
         val ticket = filmEdits.run(work) { r ->
             filesMoving--
             if (filesMoving == 0) ui.removeCallbacks(editProgress)
@@ -12110,7 +12147,10 @@ class CaptureActivity : Activity() {
             if (filesMoving == 0 && timingSaveOwed) { timingSaveOwed = false; saveTimings() }
             // A screen the system has already let go of shows nothing; the film itself
             // was finished by the worker and its timing by the hand-back.
-            if (isDestroyed) return@run
+            if (isDestroyed) { whenGone?.invoke(r); return@run }
+            // The working line is taken down before the landing says anything, so an
+            // edit whose landing writes no line of its own does not leave it standing.
+            if (filesMoving == 0 && editProgressShown) withdrawEditProgress()
             landed(r)
         }
         if (awaited || editsAwaited) filmEdits.await(ticket)
@@ -13139,6 +13179,8 @@ class CaptureActivity : Activity() {
         stage: (() -> Unit)? = null,
         // Waited for where it is asked; see runFilmEdit.
         awaited: Boolean = false,
+        // Heard instead of [done] on a screen let go of before the edit landed; see runFilmEdit.
+        whenGone: ((Boolean) -> Unit)? = null,
         done: (Boolean) -> Unit = {},
     ) {
         val clipCount = if (fromClipboard) order.count { it < 0 } else 0
@@ -13197,7 +13239,7 @@ class CaptureActivity : Activity() {
                 Reorder.Outcome.Failed(copyFailed.toString(), Reorder.recover(sequenceFs(dir)))
             else History.edit(sequenceFs(dir), what, order, oldHolds, oldMeta,
                 newHolds, newMeta, commitTiming, take = take, at = at)
-        }, awaited) { outcome ->
+        }, awaited, whenGone?.let { gone -> { outcome -> gone(outcome !is Reorder.Outcome.Failed) } }) { outcome ->
             if (outcome is Reorder.Outcome.Failed) {
                 android.util.Log.e("komadori", "range edit failed: ${outcome.reason}")
                 noteRecovery(outcome.recovered)
@@ -14856,7 +14898,7 @@ class CaptureActivity : Activity() {
                 }
             }
             Triple(added, normalised, failed)
-        }) { (added, normalised, failed) ->
+        }, writesPlan = false) { (added, normalised, failed) ->
             busy = false
             if (projectDir != dir) return@run
             // The screen went while pictures were landing: the ones in are still given
@@ -15607,6 +15649,10 @@ class CaptureActivity : Activity() {
      */
     private fun applyRename(raw: String, from: File? = projectDir): Boolean {
         val dir = from ?: run { say("No film yet — take a frame first"); return false }
+        // Asked here as well as where the dialog opens: the Films page and a dialog left
+        // open can both be reached while an edit's files are moving on the film's worker,
+        // and renaming the folder then would pull it from under the worker's paths.
+        if (dir == projectDir && blockedByWork("rename it")) return false
         // Strip anything that would make a troublesome directory or, later, a
         // troublesome filename in an ffmpeg command.
         val clean = raw.trim()

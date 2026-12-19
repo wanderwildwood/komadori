@@ -42,6 +42,8 @@ internal class HarnessPump(
     private val tally: () -> Pair<Int, Int>,
     private val waitLimitMs: Long = WAIT_LIMIT_MS,
     private val stepLimitMs: Long = STEP_LIMIT_MS,
+    /** Called once on the main thread when the run is over, however it ended, to undo what it set for itself. */
+    private val ended: () -> Unit = {},
 ) {
     private val ui = Handler(Looper.getMainLooper())
     private var waitedMs = 0L
@@ -59,9 +61,16 @@ internal class HarnessPump(
         pump()
     }
 
+    /** The run is over: said once, and [ended] heard once. */
+    private fun finish() {
+        if (over) return
+        over = true
+        ended()
+    }
+
     private fun stop(why: String) {
         failed()
-        over = true
+        finish()
         Log.e(tag, "FAIL  harness: $why")
         val (made, failures) = tally()
         Log.i(tag, "$failures CHECK(S) FAILED (of $made) -- the run stopped there")
@@ -74,7 +83,7 @@ internal class HarnessPump(
             return
         }
         val next = steps.removeFirstOrNull()
-        if (next == null) { over = true; return }
+        if (next == null) { finish(); return }
         val holding = if (races(next.first)) emptyList() else blockers()
         if (holding.isNotEmpty()) {
             if (waitedMs >= waitLimitMs) {
@@ -100,7 +109,7 @@ internal class HarnessPump(
             Log.e(tag, "FAIL  harness: \"${next.first}\" took " +
                 "${(android.os.SystemClock.uptimeMillis() - runningSince) / 1000}s, past the ${stepLimitMs / 1000}s a step may")
         }
-        if (steps.isEmpty()) { over = true; return }
+        if (steps.isEmpty()) { finish(); return }
         ui.postDelayed({ pump() }, gapMs)
     }
 
