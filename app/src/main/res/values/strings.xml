@@ -188,6 +188,10 @@
     <string name="export_reading_sizes">Reading the frames\' sizes…</string>
     <string name="export_film_changed">The film changed while its frames were read — nothing exported</string>
     <string name="scan_progress">Still checking: frame %1$d of %2$d…</string>
+    <string name="scan_checking">Checking %1$d frames…</string>
+    <string name="scan_stop">Stop</string>
+    <string name="scan_stopping">Stopping…</string>
+    <string name="scan_stopped">Stopped at frame %1$d of %2$d.</string>
     <string name="share_film">Share the film</string>
     <string name="share_none">No app on this phone can take the film</string>
     <string name="no_picker">No file picker available</string>

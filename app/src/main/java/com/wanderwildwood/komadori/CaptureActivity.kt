@@ -421,6 +421,11 @@ class CaptureActivity : Activity() {
     private lateinit var intervalText: TextView
     private lateinit var intervalStop: TextView
 
+    /** A whole-film scan's progress and Stop, over the foot of Review; see startScan. */
+    private lateinit var scanBar: LinearLayout
+    private lateinit var scanText: TextView
+    private lateinit var scanStop: TextView
+
     private var intervalStoppedByPause = false
 
     /**
@@ -7308,6 +7313,38 @@ class CaptureActivity : Activity() {
             // picture's foot than it has to.
             addView(reviewLabel, LinearLayout.LayoutParams(-2, -2))
         }
+        // A whole-film scan's own bar, made like the interval and Auto shoot bar: how
+        // far it has got, and a Stop. The scans hold `busy` for minutes on a long film,
+        // and before this the only way out was to wait.
+        scanText = TextView(this).apply {
+            textSize = 14f
+            setTextColor(Earth.TEXT)
+            maxLines = 2
+            setPadding(dp(12), 0, dp(12), 0)
+        }
+        scanStop = TextView(this).apply {
+            text = getString(R.string.scan_stop)
+            textSize = 15f
+            gravity = Gravity.CENTER
+            typeface = EarthViews.face(this@CaptureActivity, 500)
+            dress()
+            setPadding(dp(18), 0, dp(18), 0)
+            setOnClickListener { stopScan() }
+        }
+        scanBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = EarthViews.surface(this@CaptureActivity, radiusDp = 10f)
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            // Taps beside Stop are not taps on the picture underneath.
+            isClickable = true
+            visibility = View.GONE
+            addView(scanText, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(scanStop, LinearLayout.LayoutParams(-2, dp(48)))
+        }
+        reviewCaption.addView(scanBar, 0, LinearLayout.LayoutParams(-1, -2).apply {
+            leftMargin = dp(10); rightMargin = dp(10); bottomMargin = dp(6)
+        })
         root.addView(reviewCaption, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM or Gravity.START))
         reviewDock = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -9466,13 +9503,15 @@ class CaptureActivity : Activity() {
         val isCard = fs.indices.map { metaAt(it).card != null }
         scanningDrift = true
         busy = true
+        val run = startScan(fs.size)
         Thread {
             var report: Flicker.Report? = null
+            var stopped = false
             try {
                 val fromLog = if (originalsKept) null else runCatching {
                     Flicker.lumasFromLog(File(dir, "applied.log").readLines(), fs.size)
                 }.getOrNull()
-                val progress = scanProgress(fs.size)
+                val progress = scanProgress(run)
                 val measured: List<Double?> = fromLog ?: fs.mapIndexed { i, f ->
                     progress(i + 1)
                     if (isCard[i]) null else Luma.of(f, sample = 16)
@@ -9483,13 +9522,20 @@ class CaptureActivity : Activity() {
                     v?.let { Flicker.effective(it, metaAt(i).adjust) }
                 }
                 report = Flicker.analyseFilm(lumas, isCard)
+            } catch (s: ScanStopped) {
+                stopped = true
             } catch (t: Throwable) {
                 android.util.Log.e("komadori", "flicker scan failed", t)
             } finally {
                 val r = report
+                val wasStopped = stopped
                 runOnUiThread {
                     busy = false
                     scanningDrift = false
+                    endScan(run)
+                    if (wasStopped) {
+                        say(getString(R.string.scan_stopped, run.at, run.total)); return@runOnUiThread
+                    }
                     if (generation != mutationGeneration) {
                         say(getString(R.string.flicker_changed)); return@runOnUiThread
                     }
@@ -9608,6 +9654,7 @@ class CaptureActivity : Activity() {
         val isCard = fs.indices.map { metaAt(it).card != null }
         scanningDrift = true
         busy = true
+        val run = startScan(fs.size)
         Thread {
             // Measured from the frames themselves rather than through the thumbnail
             // cache. Going via the cache meant this worker WROTE into .thumbs/ while a
@@ -9617,8 +9664,9 @@ class CaptureActivity : Activity() {
             // been served for ever. One decode instead of two and a write.
             var d: Luma.Drift? = null
             var cause: String? = null
+            var stopped = false
             try {
-            val progress = scanProgress(fs.size)
+            val progress = scanProgress(run)
             d = Luma.drift(fs.mapIndexed { i, f -> if (isCard[i]) null else f }, sample = 16) { progress(it + 1) }
             cause = if (d == null) null else {
                 // Prefer the frames' own EXIF; fall back to the capture log, which
@@ -9651,6 +9699,8 @@ class CaptureActivity : Activity() {
                 }
                 listOfNotNull(gap, why).joinToString("; ")
             }
+            } catch (s: ScanStopped) {
+                stopped = true
             } catch (t: Throwable) {
                 // Held as a flag rather than a lock, `busy` is only released by code
                 // that runs. A throw in here used to be impossible to reach; making
@@ -9659,9 +9709,14 @@ class CaptureActivity : Activity() {
             } finally {
             val dd = d
             val cc = cause
+            val wasStopped = stopped
             runOnUiThread {
                 busy = false
                 scanningDrift = false
+                endScan(run)
+                if (wasStopped) {
+                    say(getString(R.string.scan_stopped, run.at, run.total)); return@runOnUiThread
+                }
                 // Refuse to speak about a sequence that moved under the measurement,
                 // rather than describing the film that used to be there.
                 if (generation != mutationGeneration) {
@@ -9685,15 +9740,69 @@ class CaptureActivity : Activity() {
      * shutter and every edit, and one line said once at its start looked the same as
      * a scan that had stopped.
      */
-    private fun scanProgress(total: Int): (Int) -> Unit {
+    private fun scanProgress(run: ScanRun): (Int) -> Unit {
         var last = SystemClock.uptimeMillis()
         return { done ->
+            run.at = done
+            // Thrown from inside the scan's own loop, wherever that loop lives (Luma.drift
+            // for one), so a Stop is noticed within one frame's decode.
+            if (run.stopped) throw ScanStopped()
             val now = SystemClock.uptimeMillis()
             if (now - last >= 500L) {
                 last = now
-                runOnUiThread { if (busy && !isDestroyed) say(getString(R.string.scan_progress, done, total)) }
+                runOnUiThread {
+                    if (!busy || isDestroyed || run.stopped) return@runOnUiThread
+                    val line = getString(R.string.scan_progress, done, run.total)
+                    // On the scan's bar while Review shows it; on the status line when
+                    // Review was closed during the scan, as before the bar existed.
+                    if (scanRun === run && scanBar.isShown) scanText.text = line else say(line)
+                }
             }
         }
+    }
+
+    /**
+     * One whole-film scan, for its Stop to reach. The worker reads `stopped` at each
+     * frame and writes `at`, so the line that ends a stopped scan can say how far it got.
+     */
+    private class ScanRun(val total: Int) {
+        @Volatile var stopped = false
+        @Volatile var at = 0
+    }
+
+    /** Leaves a scan's loop from its progress callback once Stop has been tapped. */
+    private class ScanStopped : RuntimeException()
+
+    /** The scan whose bar is up; read and written on the UI thread only. */
+    private var scanRun: ScanRun? = null
+
+    /** Shows the scan's bar with Stop. The caller has already taken `busy`. */
+    private fun startScan(total: Int): ScanRun {
+        val run = ScanRun(total)
+        scanRun = run
+        scanText.text = getString(R.string.scan_checking, total)
+        scanStop.isEnabled = true
+        scanBar.visibility = View.VISIBLE
+        return run
+    }
+
+    /**
+     * Asks the running scan to stop. It ends on its worker at the next frame and
+     * releases `busy` the way it would at the end, so nothing is left held; until then
+     * the bar says it is stopping, and a second tap does nothing more.
+     */
+    private fun stopScan() {
+        val run = scanRun ?: return
+        run.stopped = true
+        scanStop.isEnabled = false
+        scanText.text = getString(R.string.scan_stopping)
+    }
+
+    /** Takes the bar down, if it is still this scan's. On the UI thread. */
+    private fun endScan(run: ScanRun) {
+        if (scanRun !== run) return
+        scanRun = null
+        scanBar.visibility = View.GONE
     }
 
     /**
@@ -9718,6 +9827,7 @@ class CaptureActivity : Activity() {
         scanningMovement = true
         busy = true
         say("checking ${fs.size} frames for camera movement…")
+        val run = startScan(fs.size)
         val generation = mutationGeneration
         // Title cards are not photographs of the set, as reportFlicker says: a pair
         // with a card in it would read the cut to the card as the camera moving.
@@ -9730,7 +9840,7 @@ class CaptureActivity : Activity() {
             var worstAt = 0
             var comparisons = 0
             var prev: Triple<IntArray, Int, Int>? = null
-            val progress = scanProgress(fs.size)
+            val progress = scanProgress(run)
             for ((i, f) in fs.withIndex()) {
                 if (generation != mutationGeneration) break
                 progress(i + 1)
@@ -9751,6 +9861,7 @@ class CaptureActivity : Activity() {
             runOnUiThread {
                 busy = false
                 scanningMovement = false
+                endScan(run)
                 when {
                     generation != mutationGeneration -> say(getString(R.string.drift_changed))
                     comparisons == 0 -> say("Could not compare these frames.")
@@ -9765,10 +9876,15 @@ class CaptureActivity : Activity() {
                     }
                 }
             }
+          } catch (s: ScanStopped) {
+            runOnUiThread {
+                busy = false; scanningMovement = false; endScan(run)
+                say(getString(R.string.scan_stopped, run.at, run.total))
+            }
           } catch (t: Throwable) {
             // busy gates the shutter now, so it has to be released however this exits.
             android.util.Log.e("komadori", "movement scan failed", t)
-            runOnUiThread { busy = false; scanningMovement = false; say("Could not check these frames.") }
+            runOnUiThread { busy = false; scanningMovement = false; endScan(run); say("Could not check these frames.") }
           }
         }.start()
     }
