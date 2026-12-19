@@ -67,4 +67,16 @@ object Increments {
             pointAt(points, Pull.shape(i.toFloat() / (count - 1), ease))
         }
     }
+
+    /**
+     * After a frame of a move of [count] increments, [step] of them shot before it:
+     * how many are shot now, and whether this frame finished the move. Counting stops
+     * at the end, so the move is said to be complete once, on its last frame, and not
+     * again on every frame shot after it.
+     */
+    fun advance(step: Int, count: Int): Pair<Int, Boolean> {
+        if (step >= count) return count to false
+        val next = step + 1
+        return next to (next == count)
+    }
 }

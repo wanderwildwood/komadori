@@ -1342,14 +1342,15 @@ class CaptureActivity : Activity() {
 
     private fun advanceIncrement() {
         if (marks.incrementCount <= 1) return
-        incrementStep++
+        val (step, finished) = Increments.advance(incrementStep, marks.incrementCount)
+        incrementStep = step
         marks.incrementCurrent = incrementStep.coerceIn(0, marks.incrementCount - 1)
         rememberIncrements()
         // Recorded, not said. Deferring it meant it landed on top of whatever the
         // frame's status line had become -- including the brightness-drift and
         // camera-moved warnings, which are the two things that must not be missed. It
         // is appended to that line instead.
-        if (incrementStep >= marks.incrementCount) moveJustCompleted = true
+        if (finished) moveJustCompleted = true
     }
 
     /** Increments belong to the strokes they were drawn against. */

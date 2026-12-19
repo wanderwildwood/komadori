@@ -90,4 +90,13 @@ class IncrementsTest {
         assertEquals(0f to 0f, Increments.pointAt(line, -3f))
         assertEquals(10f to 0f, Increments.pointAt(line, 4f))
     }
+
+    @Test
+    fun `a move is complete once, on its last frame`() {
+        assertEquals(1 to false, Increments.advance(0, 3))
+        assertEquals(3 to true, Increments.advance(2, 3))
+        // Frames shot after the move neither count on nor say it again.
+        assertEquals(3 to false, Increments.advance(3, 3))
+        assertEquals(3 to false, Increments.advance(7, 3))
+    }
 }
