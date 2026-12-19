@@ -169,6 +169,12 @@ class MonitorScreen(private val activity: Activity, private val host: Host) {
     private fun show(d: Display) {
         val s = Screen(d)
         screen = s
+        // A Presentation takes itself down when its display's size or density changes
+        // (a monitor waking at another mode, say), and Android goes back to mirroring.
+        // Unnoticed, this still thought the clean picture was up: the phone's chip to
+        // bring it back stayed hidden and the camera kept feeding a dead window. Our own
+        // dismiss() lets go of [screen] first, so only a window gone by itself gets here.
+        s.setOnDismissListener { if (screen === s) tapped() }
         runCatching { s.show() }.onFailure {
             // A display gone between being listed and being shown: there is nothing
             // to show on, and nothing to undo but the window.
