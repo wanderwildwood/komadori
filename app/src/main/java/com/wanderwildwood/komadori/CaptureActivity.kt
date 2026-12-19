@@ -3117,7 +3117,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 513
+        val EXPECTED_CHECKS = 514
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -3548,15 +3548,19 @@ class CaptureActivity : Activity() {
             check("strip: stripFrom is the window's first frame",
                 fs.isEmpty() || stripFrom == from, "$stripFrom vs $from")
         })
+        // The frame given a hole, for the step after to find its slot.
+        var stripHole = -1
         steps.add("force one thumbnail to fail inside the window" to {
             val fs = frames()
             val enough = fs.size >= 3
+            stripHole = -1
             check("strip: enough frames to put a hole in", enough, "${fs.size}")
             val from = (reviewIndex - 24).coerceAtLeast(0)
             val to = (reviewIndex + 24).coerceAtMost(fs.lastIndex)
             var holeName = "<none>"
             if (enough) {
                 val hole = ((from + to) / 2).coerceIn(from, to)
+                stripHole = hole
                 holeName = fs[hole].name
                 thumbFailFor = holeName
                 // Drop any cached thumbnail too, or the failure never gets a chance
@@ -3569,6 +3573,13 @@ class CaptureActivity : Activity() {
                 "${stripRow.childCount} children for ${to - from + 1} frames, hole at $holeName")
             check("strip: stripFrom is unmoved by the hole",
                 !enough || stripFrom == from, "$stripFrom vs $from")
+        })
+        // A step later, because the missing thumbnail is built on the strip's loader
+        // and its slot is marked only when that answers.
+        steps.add("check the failed thumbnail's slot is marked unreadable" to {
+            val iv = if (stripHole >= 0) stripRow.getChildAt(stripHole - stripFrom) else null
+            check("strip: the slot whose thumbnail failed is marked unreadable",
+                stripHole < 0 || iv?.tag == true, "hole at $stripHole, tag ${iv?.tag}")
             thumbFailFor = null
             closeReview()
         })
@@ -9645,17 +9656,6 @@ class CaptureActivity : Activity() {
     }
 
     /**
-     * Walk the finished sequence looking for places the camera moved.
-     *
-     * The per-frame warning catches a knock while the rig is still standing, which is
-     * when it is cheapest to fix. This is the other occasion it matters: before
-     * handing the film to an editor, when knowing that frames 34 and 78 jump is the
-     * difference between stabilising two shots and re-shooting a sequence.
-     *
-     * A puppet moving is not a jump. Nine patches are matched independently on each
-     * pair and only a shift they all agree on counts.
-     */
-    /**
      * For a whole-film scan on a worker: how far it has got, on the status line, at
      * most twice a second. A scan of a long film takes minutes with `busy` holding the
      * shutter and every edit, and one line said once at its start looked the same as
@@ -9672,6 +9672,17 @@ class CaptureActivity : Activity() {
         }
     }
 
+    /**
+     * Walk the finished sequence looking for places the camera moved.
+     *
+     * The per-frame warning catches a knock while the rig is still standing, which is
+     * when it is cheapest to fix. This is the other occasion it matters: before
+     * handing the film to an editor, when knowing that frames 34 and 78 jump is the
+     * difference between stabilising two shots and re-shooting a sequence.
+     *
+     * A puppet moving is not a jump. Nine patches are matched independently on each
+     * pair and only a shift they all agree on counts.
+     */
     private fun reportMovement() {
         val fs = frames()
         if (fs.size < 2) { say("Need at least two frames."); return }
@@ -10436,17 +10447,12 @@ class CaptureActivity : Activity() {
     }
 
     /**
-     * Snapshot the film and hand it to the encoder.
-     *
-     * The frames, holds and rate are copied now, and `busy` holds every edit off
-     * until the export finishes, so the film cannot renumber under the worker.
-     */
-    /**
      * Every frame's size from its header, read on a worker under `busy`, then [then]
      * on the UI thread. On the UI thread the read of a long film's two thousand
      * headers froze the screen for seconds straight after the file picker closed,
      * with nothing yet saying the export had begun. Nothing follows when the screen
-     * has gone or the film changed meanwhile.
+     * has gone or the film changed meanwhile, and the line then says nothing was made
+     * rather than going on saying the sizes are being read.
      */
     private fun readFrameSizes(fs: List<File>, then: (List<Export.Size?>) -> Unit) {
         val dir = projectDir ?: return
@@ -10457,12 +10463,21 @@ class CaptureActivity : Activity() {
             val sized = fs.map { runCatching { frameSize(it) }.getOrNull() }
             runOnUiThread {
                 busy = false
-                if (isDestroyed || projectDir != dir || gen != mutationGeneration) return@runOnUiThread
+                if (isDestroyed) return@runOnUiThread
+                if (projectDir != dir || gen != mutationGeneration) {
+                    say(getString(R.string.export_film_changed)); return@runOnUiThread
+                }
                 then(sized)
             }
         }.start()
     }
 
+    /**
+     * Snapshot the film and hand it to the encoder.
+     *
+     * The frames, holds and rate are copied now, and `busy` holds every edit off
+     * until the export finishes, so the film cannot renumber under the worker.
+     */
     private fun runMp4Export(target: android.net.Uri, make: Make, only: IntRange? = null) {
         if (blockedByWork("export it")) return
         val all = frames()
@@ -11280,14 +11295,26 @@ class CaptureActivity : Activity() {
     private fun thumbAsync(frame: File, dir: File?, skip: () -> Boolean, then: (android.graphics.Bitmap?) -> Unit) {
         val gen = mutationGeneration
         val film = projectDir
+        // The harness's forced failure is read here, on this thread, when the load is
+        // asked for: read on the worker, it was often already switched off again.
+        val forceFail = BuildConfig.DEBUG && frame.name == thumbFailFor
         runCatching { stripThumbLoader.execute {
             if (skip()) return@execute
-            val bm = if (BuildConfig.DEBUG && frame.name == thumbFailFor) null else runCatching {
+            // What the decode is made from, to tell afterwards whether the frame was
+            // rewritten in place while it ran.
+            val stamp = frame.lastModified() to frame.length()
+            val bm = if (forceFail) null else runCatching {
                 BitmapFactory.decodeFile(frame.absolutePath, BitmapFactory.Options().apply { inSampleSize = 16 })
             }.getOrNull()
             runOnUiThread {
                 if (isDestroyed || gen != mutationGeneration || projectDir != film) return@runOnUiThread
-                if (bm != null && dir != null) writeThumb(bm, frame, dir)
+                // Only into an empty slot, and only from the picture still there. A match
+                // rewrites a frame without renumbering anything and builds its own
+                // thumbnail; a decode of the old picture landing after that, or between
+                // its delete and its build, would file the old picture for good.
+                if (bm != null && dir != null &&
+                    !File(dir, frame.name).let { it.isFile && it.length() > 0L } &&
+                    stamp == (frame.lastModified() to frame.length())) writeThumb(bm, frame, dir)
                 then(bm)
             }
         } }
@@ -14373,7 +14400,8 @@ class CaptureActivity : Activity() {
             var failed = 0
             for ((n, u) in uris.withIndex()) {
                 // A closed screen gets no more pictures; what has landed already is
-                // written down by History.sync when the film is next opened.
+                // given its holds at the end below and written into the history by
+                // History.sync when the film is next opened.
                 if (isDestroyed) break
                 if (n > 0) runOnUiThread { status.text = getString(R.string.import_progress, n, uris.size) }
                 val bytes = runCatching {
@@ -14406,15 +14434,35 @@ class CaptureActivity : Activity() {
             }
             runOnUiThread {
                 busy = false
-                if (isDestroyed || projectDir != dir) return@runOnUiThread
+                if (projectDir != dir) return@runOnUiThread
+                // The screen went while pictures were landing: the ones in are still given
+                // their holds on disk, or the next open reads the timing file as damaged
+                // when it is only short. History.sync records them when the film opens.
+                if (isDestroyed) {
+                    if (added > 0) runCatching { fitHoldsToImport(); saveTimings() }
+                        .onFailure { android.util.Log.e("komadori", "an interrupted import's timing could not be saved", it) }
+                    return@runOnUiThread
+                }
                 importLanded(dir, wasEmpty, added, normalised, failed)
             }
         }.start()
     }
 
+    /**
+     * Give each imported frame a hold of one, by padding the holds to the film as it
+     * now lies rather than adding one per picture. Review can be opened while an
+     * import runs, and its loadTimings pads the holds to the frames already in; adding
+     * a hold for every picture afterwards left the list longer than the film.
+     */
+    private fun fitHoldsToImport() {
+        val n = frames().size
+        while (holds.size < n) holds.add(1)
+        frameCount = n
+    }
+
     /** The UI-thread end of an import: count the frames in, time them, write the history step and say how it went. */
     private fun importLanded(dir: File, wasEmpty: Boolean, added: Int, normalised: Int, failed: Int) {
-        repeat(added) { frameCount++; holds.add(1) }
+        fitHoldsToImport()
         saveTimings()
         if (added > 0) {
             History.recordGrowth(sequenceFs(dir, sync = false), History.Kind.IMPORT, holds.toList(), frameMeta.toList(), added = added)

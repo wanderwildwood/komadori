@@ -107,8 +107,8 @@ object Luma {
      * not be built. Compacting that list before calling -- `mapNotNull { thumbFor(it) }`
      * -- is what made the reported frame number wrong in the first place: the holes have
      * to survive as far as the arithmetic, or the positions no longer mean anything.
+     * [onEach] is told each frame's position once it has been read, for a progress line.
      */
-    /** [onEach] is told each frame's position once it has been read, for a progress line. */
     fun drift(files: List<File?>, sample: Int = 4, onEach: (Int) -> Unit = {}): Drift? {
         if (files.size < 2) return null
         // The ORIGINAL index is carried along. Dropping undecodable frames and then
