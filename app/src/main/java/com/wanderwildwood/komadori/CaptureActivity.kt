@@ -1393,7 +1393,7 @@ class CaptureActivity : Activity() {
     private fun runFileMutationTest() {
         val tag = "komadori.filetest"
         /** Measured, then pinned. Update deliberately when checks are added. */
-        val EXPECTED_CHECKS = 706
+        val EXPECTED_CHECKS = 708
         fun md5(f: File): String = runCatching {
             val d = java.security.MessageDigest.getInstance("MD5")
             f.inputStream().use { ins ->
@@ -3068,7 +3068,7 @@ class CaptureActivity : Activity() {
             invariant("shape: Undo takes the paste back", s0)
         })
 
-        // 24 checks. Last of the edits, since a release starts the film's history again.
+        // 26 checks. Last of the edits, since a release starts the film's history again.
         steps.add("a film held by a plan that cannot be read takes no shot until it is released" to {
             val dir = projectDir!!
             val s0 = frames().map { md5(it) }
@@ -3098,6 +3098,8 @@ class CaptureActivity : Activity() {
             check("release: the timing is as it was", holds.toList() == h0, "${holds.toList()} vs $h0")
             check("release: shots are taken again", !refusedByHold() && !heldUnreadable())
             invariant("release: the frames are exactly as they lay", s0)
+            check("release: the picture set aside is offered in Kept cuts, and only it",
+                releasedPictures().map { it.stem } == listOf("src_0001"), "${releasedPictures()}")
             RecentlyDeleted.deleteTree(File(dir, RELEASED_DIR))
 
             // A plan lost altogether, not just unreadable, after a frame was placed: held
@@ -3112,6 +3114,8 @@ class CaptureActivity : Activity() {
             check("release: and shots are taken again after it",
                 !Reorder.staged(sequenceFs(dir)) && !refusedByHold() && !heldUnreadable())
             check("release: the frames are still exactly as they lay", frames().map { md5(it) } == s0)
+            check("release: and that picture is offered in Kept cuts too",
+                releasedPictures().map { it.stem } == listOf("src_0001"), "${releasedPictures()}")
             RecentlyDeleted.deleteTree(File(dir, RELEASED_DIR))
         })
 
@@ -9144,7 +9148,7 @@ class CaptureActivity : Activity() {
      * moves anything over the first one's.
      */
     private fun releaseHeldFilm(dir: File, done: (Boolean) -> Unit) {
-        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmmss", java.util.Locale.US).format(java.util.Date())
+        val stamp = java.text.SimpleDateFormat(Released.STAMP, java.util.Locale.US).format(java.util.Date())
         val aside = "$RELEASED_DIR/$stamp"
         runFilmEdit({ Reorder.releaseHold(sequenceFs(dir), aside) }) { ok ->
             android.util.Log.w("komadori", "released the hold on ${dir.name}: $ok")
@@ -12901,7 +12905,7 @@ class CaptureActivity : Activity() {
     /** The name a range operation's plan is written under, inside the sequence. */
     private val RANGE_PLAN = Reorder.PLAN
     /** Where a released hold puts what the lost edit had not put back, inside the film's folder. */
-    private val RELEASED_DIR = ".released"
+    private val RELEASED_DIR = Released.DIR
 
     private fun readClip(): Clip.Manifest? {
         val f = File(clipRoot(), "manifest.txt")
@@ -14223,19 +14227,94 @@ class CaptureActivity : Activity() {
             Takes.numberOfKept(c) ?: 0, c.count, c.after + 1)
         else resources.getQuantityString(R.plurals.kept_cut_row, c.count, c.count, c.after)
 
-    /** More › Kept cuts: each cut, then what to do with it. */
+    /** The pictures a released hold set aside in the film's folder (Released); none when there are none. */
+    private fun releasedPictures(): List<Released.Picture> =
+        projectDir?.let { d -> runCatching { Released.pictures(sequenceFs(d)) }.getOrNull() } ?: emptyList()
+
+    /**
+     * More › Kept cuts: each cut, then what to do with it. After them, any picture a
+     * released hold set aside, which nothing else shows.
+     */
     private fun openKeptCuts() {
         val cuts = keptCuts()
-        if (cuts.isEmpty()) { say(getString(R.string.kept_cuts_empty)); return }
+        val released = releasedPictures()
+        if (cuts.isEmpty() && released.isEmpty()) { say(getString(R.string.kept_cuts_empty)); return }
         val today = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
         val time = java.text.DateFormat.getTimeInstance(java.text.DateFormat.SHORT)
         val day = java.text.DateFormat.getDateInstance(java.text.DateFormat.SHORT)
+        fun made(at: Long) = if (at <= 0L) "" else Date(at).let { d ->
+            " · " + (if (SimpleDateFormat("yyyyMMdd", Locale.US).format(d) == today) time else day).format(d)
+        }
         showMenuInBar(getString(R.string.kept_cuts_title), cuts.map { c ->
-            val made = if (c.at <= 0L) "" else Date(c.at).let { d ->
-                " · " + (if (SimpleDateFormat("yyyyMMdd", Locale.US).format(d) == today) time else day).format(d)
-            }
-            MenuItem(cutRow(c) + made) { openKeptCut(c) }
+            MenuItem(cutRow(c) + made(c.at)) { openKeptCut(c) }
+        } + released.map { p ->
+            MenuItem(getString(R.string.kept_released_row) + made(Released.madeAt(p))) { openReleased(p) }
         })
+    }
+
+    /** A picture a release set aside: put back where it came from, as a lost take is, or dropped. */
+    private fun openReleased(p: Released.Picture) {
+        val at = Released.place(p, frames().size)
+        showMenuInBar(getString(R.string.kept_released_row), listOf(
+            MenuItem(getString(R.string.kept_take_put_back, at + 1)) {
+                putBackReleased(p) { ok -> if (ok) say(resources.getQuantityString(R.plurals.bring_back_done, 1, 1)) }
+            },
+            MenuItem(getString(R.string.kept_cut_drop)) { confirmDropReleased(p) }))
+    }
+
+    /**
+     * [p] into the film as one frame at its place, through the journaled path a paste
+     * takes, so Undo takes it out again. Its copies are staged under new_ names on the
+     * film's worker; the ones under .released are let go of only once it has landed.
+     */
+    private fun putBackReleased(p: Released.Picture, done: (Boolean) -> Unit = {}) {
+        if (blockedByWork("put the picture back")) { done(false); return }
+        val dir = projectDir ?: run { done(false); return }
+        if (!sequenceFs(dir).exists(p.path)) { say(getString(R.string.kept_released_gone)); done(false); return }
+        val n = frames().size
+        val at = Released.place(p, n)
+        FrameData.fit(frameMeta, holds.size)
+        val order = Clip.orderAfterPaste(n, at, 1)
+        applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), listOf(1)),
+                FrameData.after(order, frameMeta, listOf(FrameMeta.NONE)), fromClipboard = false,
+                what = History.What(History.Kind.PASTE, listOf(at + 1, at + 1)),
+                stage = { Released.stage(sequenceFs(dir), p) }) { ok ->
+            if (!ok) { done(false); return@applyOrder }
+            // In the film now: the copies under .released go. Killed first, the picture
+            // is still listed, and dropping it then leaves the film as it is.
+            runFilmEdit({ runCatching { Released.clearUp(sequenceFs(dir), p) } }) {
+                if (reviewOpen()) {
+                    reviewIndex = at.coerceAtMost(frames().size - 1).coerceAtLeast(0)
+                    showReviewFrame()
+                }
+                done(true)
+            }
+        }
+    }
+
+    private fun confirmDropReleased(p: Released.Picture) {
+        show(AlertDialog.Builder(this)
+            .setTitle(R.string.drop_cut_title)
+            .setMessage(resources.getQuantityString(R.plurals.drop_cut_message, 1, 1, RecentlyDeleted.DAYS))
+            .setPositiveButton(R.string.drop_cut) { _, _ -> dropReleased(p) }
+            .setNegativeButton(R.string.cancel, null))
+    }
+
+    /**
+     * [p] to Recently deleted as a film of its own, as a kept cut goes (Released.drop),
+     * on the film's worker since its raw may be large. The film itself is not changed.
+     */
+    private fun dropReleased(p: Released.Picture, done: (Boolean) -> Unit = {}) {
+        if (blockedByWork("drop the cut")) { done(false); return }
+        val dir = projectDir ?: run { done(false); return }
+        val bin = deletedRoot()
+        val name = CutDrop.name(SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date()), dir.name)
+        val now = System.currentTimeMillis()
+        runFilmEdit({ runCatching { Released.drop(dir, p, bin, name, now) }.getOrNull() != null }) { ok ->
+            say(if (ok) resources.getQuantityString(R.plurals.drop_cut_done, 1, 1)
+                else getString(R.string.drop_cut_failed), warn = !ok)
+            done(ok)
+        }
     }
 
     private fun openKeptCut(c: History.Cut) {

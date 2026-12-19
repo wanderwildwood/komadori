@@ -92,6 +92,9 @@ object Reorder {
     private const val THUMBS = ".thumbs"
     private val DERIVED = listOf(THUMBS, ".originals") + Passes.DIRS
 
+    /** The folders beside the film that hold copies of its frames under the frames' names. */
+    val derivedDirs: List<String> get() = DERIVED
+
     /**
      * What beside a frame is kept with it, not made again: the exposure backup and the
      * exposure passes. Each with the tag its parked name carries ("0001.orig.jpg") and

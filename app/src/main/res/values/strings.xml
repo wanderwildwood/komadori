@@ -539,6 +539,8 @@
         <item quantity="one">Take %1$d · 1 frame, from frame %3$d</item>
         <item quantity="other">Take %1$d · %2$d frames, from frame %3$d</item>
     </plurals>
+    <string name="kept_released_row">1 frame, set aside when the hold was released</string>
+    <string name="kept_released_gone">That picture is no longer there</string>
     <string name="kept_take_put_back">Put back at frame %1$d</string>
     <string name="kept_take_back">Take %1$d is back in the film</string>
     <string name="kept_cut_drop">Drop</string>
