@@ -11823,11 +11823,15 @@ class CaptureActivity : Activity() {
         // The cached thumbnail when there is one. A missing one is built on the strip's
         // loader and shown if the scrub is still on that frame when it lands: built
         // here, a film without a cache decoded a full frame per scroll event.
+        // It is not shown once a sharper picture has gone up: the decode can sit behind
+        // the strip's own loads and land after settleReview, and would then put the
+        // blurry thumbnail back over the frame being judged.
         val cached = cachedThumb(fs[idx], thumbsDir())?.let { BitmapFactory.decodeFile(it.absolutePath) }
         if (cached != null) reviewImage.setImageBitmap(cached)
         else {
-            thumbAsync(fs[idx], thumbsDir(), skip = { reviewIndex != idx }) { bm ->
-                if (bm != null && reviewIndex == idx && !playing) reviewImage.setImageBitmap(bm)
+            val shown = sharpShown
+            thumbAsync(fs[idx], thumbsDir(), skip = { reviewIndex != idx || sharpShown != shown }) { bm ->
+                if (bm != null && reviewIndex == idx && !playing && sharpShown == shown) reviewImage.setImageBitmap(bm)
             }
         }
         noteMarkingMoved()
@@ -11867,11 +11871,18 @@ class CaptureActivity : Activity() {
         ui.postDelayed({ scrollingProgrammatically = false }, 350)
     }
 
+    /**
+     * Counted up whenever Review puts a full picture of its frame up, so a scrub's
+     * thumbnail that lands later knows it would cover something sharper.
+     */
+    @Volatile private var sharpShown = 0
+
     private val settleReview = Runnable {
         // The finger has stopped: the next scrub lists the film afresh.
         scrubList = null
         val fs = frames()
         if (reviewIndex in fs.indices && reviewImage.visibility == View.VISIBLE) {
+            sharpShown++
             reviewImage.setImageBitmap(
                 if (pixelPeek) pixelCrop(fs[reviewIndex]) ?: medium(fs[reviewIndex])
                 else medium(fs[reviewIndex]))
@@ -11939,6 +11950,7 @@ class CaptureActivity : Activity() {
         val fs = frames()
         if (fs.isEmpty()) { closeReview(); return }
         reviewIndex = reviewIndex.coerceIn(0, fs.lastIndex)
+        sharpShown++
         reviewImage.setImageBitmap(
             if (pixelPeek) pixelCrop(fs[reviewIndex]) ?: medium(fs[reviewIndex])
             else medium(fs[reviewIndex]))
