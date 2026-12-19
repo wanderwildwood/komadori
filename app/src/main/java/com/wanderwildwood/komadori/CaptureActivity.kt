@@ -14497,7 +14497,11 @@ class CaptureActivity : Activity() {
      *
      * Anything already upright and already the right size is passed through
      * untouched — that is the common case, importing frames this app shot — so no
-     * quality is spent on a re-encode that would change nothing.
+     * quality is spent on a re-encode that would change nothing. Only a JPEG is,
+     * though: the picker offers every kind of picture, and a PNG or HEIC written as it
+     * is under a frame's .jpg name would be a frame that tools trusting the name, the
+     * desktop recipe among them, cannot read. Anything else is made a JPEG, and a
+     * transparent picture is laid on black first, as a letterboxed one is.
      *
      * @return the bytes to write, the same array when nothing needed doing
      */
@@ -14519,7 +14523,8 @@ class CaptureActivity : Activity() {
 
         val needsTurn = Upright.turnFor(orientation) != null
         val needsResize = target != null && (uprightW != target.width || uprightH != target.height)
-        if (!needsTurn && !needsResize) return bytes
+        val needsJpeg = bounds.outMimeType != "image/jpeg"
+        if (!needsTurn && !needsResize && !needsJpeg) return bytes
 
         val src = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
         val turned = if (!needsTurn) src else {
@@ -14550,12 +14555,23 @@ class CaptureActivity : Activity() {
                       (target.width + dw) / 2f, (target.height + dh) / 2f),
                 android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG))
             turned.recycle()
+            // Drawn on black, so nothing shows through: not laid on black a second time below.
+            out.setHasAlpha(false)
+            out
+        }
+        val opaque = if (!fitted.hasAlpha()) fitted else {
+            val out = android.graphics.Bitmap.createBitmap(
+                fitted.width, fitted.height, android.graphics.Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(out)
+            canvas.drawColor(Color.BLACK)
+            canvas.drawBitmap(fitted, 0f, 0f, null)
+            fitted.recycle()
             out
         }
 
         val buf = java.io.ByteArrayOutputStream()
-        fitted.compress(android.graphics.Bitmap.CompressFormat.JPEG, 98, buf)
-        fitted.recycle()
+        opaque.compress(android.graphics.Bitmap.CompressFormat.JPEG, 98, buf)
+        opaque.recycle()
         return buf.toByteArray()
     }
 
