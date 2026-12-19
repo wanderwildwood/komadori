@@ -199,6 +199,7 @@
     <string name="sound_replace">Replace…</string>
     <string name="sound_remove">Remove</string>
     <string name="sound_importing">Bringing in the sound…</string>
+    <string name="import_progress">Importing pictures, %1$d of %2$d done…</string>
     <string name="sound_added">Sound track added — %1$s, kept as it came</string>
     <string name="sound_added_converted">Sound track added — %1$s, converted to AAC</string>
     <string name="sound_cancelled">Sound import canceled</string>

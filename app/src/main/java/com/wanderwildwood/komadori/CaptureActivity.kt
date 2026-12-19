@@ -14134,40 +14134,66 @@ class CaptureActivity : Activity() {
                 .let { if (it.outWidth > 0 && it.outHeight > 0) Size(it.outWidth, it.outHeight) else null }
         }
 
-        var added = 0
-        var normalised = 0
-        var failed = 0
-        for (u in uris) {
-            val bytes = runCatching {
-                contentResolver.openInputStream(u)?.use { it.readBytes() }
-            }.getOrNull() ?: run { failed++; continue }
+        // The reading, turning and writing run on a worker under `busy`, which holds
+        // the shutter and every edit off until it is done. On the UI thread a batch of
+        // sixty phone photographs froze the screen for a minute and raised the "isn't
+        // responding" dialog, and a single picture from a cloud provider did the same
+        // while it downloaded. Only the counting, the timing and the history step come
+        // back to this thread at the end.
+        // The number is worked out once and counted up, not listed again per picture:
+        // a listing of a long film for every picture made a big import O(k x n).
+        var next = Projects.appendNumber(frames().map { it.name }, frameCount)
+        val thumbs = thumbsDir()
+        busy = true
+        status.text = getString(R.string.import_progress, 0, uris.size)
+        Thread {
+            var added = 0
+            var normalised = 0
+            var failed = 0
+            for ((n, u) in uris.withIndex()) {
+                // A closed screen gets no more pictures; what has landed already is
+                // written down by History.sync when the film is next opened.
+                if (isDestroyed) break
+                if (n > 0) runOnUiThread { status.text = getString(R.string.import_progress, n, uris.size) }
+                val bytes = runCatching {
+                    contentResolver.openInputStream(u)?.use { it.readBytes() }
+                }.getOrNull() ?: run { failed++; continue }
 
-            val out = runCatching { normaliseImport(bytes, target) }.getOrNull()
-                ?: run { failed++; continue }
-            if (out !== bytes) normalised++
+                val out = runCatching { normaliseImport(bytes, target) }.getOrNull()
+                    ?: run { failed++; continue }
+                if (out !== bytes) normalised++
 
-            // Staged, then renamed. writeBytes truncates the target before writing, so
-            // a failure part way -- a full card, which is why this app tracks headroom
-            // at all -- left a zero-length frame_XXXX.jpg in the sequence, counted by
-            // frames() and handed to ffmpeg. The capture path already stages for this
-            // reason; the import path did not.
-            val f = File(dir, "frame_%04d.jpg".format(
-                Projects.appendNumber(frames().map { it.name }, frameCount)))
-            val staged = File(dir, ".pending-import.jpg")
-            if (runCatching { staged.writeBytes(out) }.isFailure) {
-                runCatching { staged.delete() }; failed++; continue
+                // Staged, then renamed. writeBytes truncates the target before writing, so
+                // a failure part way -- a full card, which is why this app tracks headroom
+                // at all -- left a zero-length frame_XXXX.jpg in the sequence, counted by
+                // frames() and handed to ffmpeg. The capture path already stages for this
+                // reason; the import path did not.
+                val f = File(dir, "frame_%04d.jpg".format(next))
+                val staged = File(dir, ".pending-import.jpg")
+                if (runCatching { staged.writeBytes(out) }.isFailure) {
+                    runCatching { staged.delete() }; failed++; continue
+                }
+                if (!placeStaged(staged, f)) { failed++; continue }
+                next++
+                thumbFor(f, thumbs)
+                added++
+                if (target == null) {
+                    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(f.absolutePath, o)
+                    if (o.outWidth > 0 && o.outHeight > 0) target = Size(o.outWidth, o.outHeight)
+                }
             }
-            if (!placeStaged(staged, f)) { failed++; continue }
-            frameCount++
-            holds.add(1)
-            thumbFor(f)
-            added++
-            if (target == null) {
-                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(f.absolutePath, o)
-                if (o.outWidth > 0 && o.outHeight > 0) target = Size(o.outWidth, o.outHeight)
+            runOnUiThread {
+                busy = false
+                if (isDestroyed || projectDir != dir) return@runOnUiThread
+                importLanded(dir, wasEmpty, added, normalised, failed)
             }
-        }
+        }.start()
+    }
+
+    /** The UI-thread end of an import: count the frames in, time them, write the history step and say how it went. */
+    private fun importLanded(dir: File, wasEmpty: Boolean, added: Int, normalised: Int, failed: Int) {
+        repeat(added) { frameCount++; holds.add(1) }
         saveTimings()
         if (added > 0) {
             History.recordGrowth(sequenceFs(dir, sync = false), History.Kind.IMPORT, holds.toList(), frameMeta.toList(), added = added)
