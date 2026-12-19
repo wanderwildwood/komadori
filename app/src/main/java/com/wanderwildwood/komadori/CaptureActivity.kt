@@ -12222,6 +12222,9 @@ class CaptureActivity : Activity() {
         if (!applyOrder(dir, order, newHolds, FrameData.after(order, frameMeta, pastedMeta),
                 what = History.What(History.Kind.PASTE, listOf(at + 1, at + clip.holds.size)))) return false
         reviewIndex = at
+        // applyOrder painted the old place; the picture, the count and the strip follow
+        // the index here, before the line below is written, so it is not written over.
+        if (reviewOpen()) showReviewFrame()
         val adopted = if (fs.isEmpty()) adoptFirstFrameSize(reopen = true) else null
         say("Pasted ${clip.holds.size} frame${if (clip.holds.size == 1) "" else "s"} " +
             "after frame $at" + (adopted?.let { " · this film now shoots at $it" } ?: ""))
@@ -12383,6 +12386,8 @@ class CaptureActivity : Activity() {
         if (!applyOrder(dir, order, newHolds, what = History.What(History.Kind.MOVE_RANGE,
                 listOf(range.first + 1, range.last + 1, reviewIndex + 1)))) return
         reviewIndex = dest
+        // As after a paste: the picture follows the index before the line is written.
+        if (reviewOpen()) showReviewFrame()
         say("Moved ${range.last - range.first + 1} frames")
     }
 
