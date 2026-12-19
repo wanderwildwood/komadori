@@ -10745,11 +10745,14 @@ class CaptureActivity : Activity() {
         val left = (bounds.outWidth - w) / 2
         val top = (bounds.outHeight - h) / 2
         return runCatching {
-            // newInstance is nullable on older API levels even though it rarely is.
-            val dec = android.graphics.BitmapRegionDecoder.newInstance(f.inputStream(), false)
-                ?: return@runCatching null
-            dec.decodeRegion(android.graphics.Rect(left, top, left + w, top + h), null)
-                .also { dec.recycle() }
+            // Opened by path, so there is no stream left open per frame visited, and let
+            // go of in finally, so a damaged JPEG does not keep its native decoder.
+            val dec = android.graphics.BitmapRegionDecoder.newInstance(f.absolutePath)
+            try {
+                dec.decodeRegion(android.graphics.Rect(left, top, left + w, top + h), null)
+            } finally {
+                dec.recycle()
+            }
         }.getOrNull()
     }
 
