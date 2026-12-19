@@ -647,6 +647,7 @@ class CaptureActivity : Activity() {
         projectDir?.let { syncHistory(it) }
 
         setContentView(buildUi())
+        builtAt = metricsNow()
         refreshHistory()
         AutoRun.orphan = autoOrphan
         goFullscreen()
@@ -18122,6 +18123,35 @@ class CaptureActivity : Activity() {
         super.onConfigurationChanged(newConfig)
         // The relayout that follows drives the actual re-fit, via the layout listener.
         goFullscreen()
+        rescaleInPlace()
+    }
+
+    /** The font scale and density the views on screen were built at. */
+    private var builtAt: ConfigScale.Metrics? = null
+
+    // scaledDensity is what a size in sp is worked out from on API 31, the Kompakt's.
+    @Suppress("DEPRECATION")
+    private fun metricsNow() = resources.displayMetrics.let { ConfigScale.Metrics(it.density, it.scaledDensity) }
+
+    /**
+     * A font size or display size change is handled in place (fontScale and density in
+     * the manifest), so Review and an open page stay where they were. What was sized
+     * when it was built is moved to the new scale (ConfigScale), and Review, the bar and
+     * the strip are laid out again from scratch: their arrangement is worked out from the
+     * font scale and dp, and a size equal to the last one would otherwise be passed over.
+     */
+    private fun rescaleInPlace() {
+        val was = builtAt ?: return
+        val now = metricsNow()
+        if (now == was) return
+        builtAt = now
+        val content = findViewById<ViewGroup>(android.R.id.content) ?: return
+        for (i in 0 until content.childCount) ConfigScale.apply(content.getChildAt(i), was, now)
+        reviewPlaced = emptyList()
+        fitBar()
+        applyBarInsets()
+        arrangeReview()
+        if (::reviewBar.isInitialized && reviewBar.visibility == View.VISIBLE) rebuildStrip()
     }
 
     override fun onPause() {
