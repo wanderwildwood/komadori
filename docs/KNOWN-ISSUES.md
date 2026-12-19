@@ -35,6 +35,10 @@ the kind of confident wrong answer it was written to replace.
   sequence's geometry from its first frame and rescales the rest silently at any log
   level. That is the tele-lens squash again, by design rather than by accident. The
   interval reaches down to 0.3s instead and the panel states the measured ceiling.
+  Full stills stay capped there. **Auto shoot is the deliberate exception**: it takes
+  8 to 30 fps off the video stream, and the two sizes are made safe by the exports,
+  which bring the run's smaller frames up to the film's size (the recipe through its
+  scale pre-pass). Those smaller frames are by design, not a bug to remove.
 
 ## Missing
 

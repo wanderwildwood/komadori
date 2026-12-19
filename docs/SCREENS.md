@@ -20,7 +20,8 @@ to run out still reach the screen while the controls are hidden, and a running i
 shows a bar with a Stop.
 
 The look is plain: a charcoal ground, surfaces with a thin edge, clay for the shutter
-and the one main action, moss for anything switched on, set in the phone's own font.
+and the one main action, moss for anything switched on, set in Zen Kaku Gothic New, which
+the app carries (SIL Open Font License 1.1); About and Licenses keep the phone's own font.
 Every pair that has to be told apart is measured for lightness, so it reads on an
 E Ink screen too.
 
@@ -216,9 +217,10 @@ files under the films folder and nothing else.
   measurement
 - **Sound track and dope sheet**: add a sound file (kept as it came, or converted to AAC)
   and it is cut at the film's end in the export. The dope sheet lays the film against the
-  waveform, with a ruler and a cell for each frame; you can mark beats and write a label
-  of up to twelve characters, such as a mouth shape, on a frame. Frames not shot yet can
-  carry planning labels, and the sheet says "not shot yet" for them
+  waveform, with a ruler and a cell for each frame; you can mark beats and write a note
+  of up to 80 characters, such as a mouth shape, on a frame. A silent film has a dope
+  sheet too. Frames not shot yet can carry planning notes, the sheet says "not shot yet"
+  for them, and the camera counts down to the next note
 
 Settings are arranged by the moment they are wanted, in three short places:
 

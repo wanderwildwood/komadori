@@ -11,8 +11,9 @@ plugins {
 
 // A real keystore in signing/ signs every build type when it is present, so the
 // very first install is already release-signed and a later update can never hit
-// INSTALL_FAILED_UPDATE_INCOMPATIBLE. It is gitignored; there is no fallback, so a
-// build without it comes out unsigned rather than silently signed with a debug key.
+// INSTALL_FAILED_UPDATE_INCOMPATIBLE. It is gitignored; there is no fallback for a
+// release, so a release build without it comes out unsigned rather than silently signed
+// with a debug key. A debug build without it keeps the Android tools' own debug key.
 val signingProperties = Properties().apply {
     val f = rootProject.file("signing/signing.properties")
     if (f.exists()) f.inputStream().use { load(it) }

@@ -72,7 +72,9 @@ shutter presses at 40ms produced six frames. Turning raw off moves it to roughly
 not to 24, and 1920x1080 sustains the same 3.2-4.0 — the cost is the capture pipeline,
 not the encode or the write. So a time-lapse faster than that would have to come off
 the preview stream at a smaller size, which puts two frame sizes in one film; the
-interval reaches down to 0.3s instead and says the ceiling on screen.
+interval reaches down to 0.3s instead and says the ceiling on screen. Auto shoot later
+did take that road on purpose, at 8 to 30 fps off the video stream, made safe by the
+exports bringing its smaller frames up to the film's size.
 
 **Raw is cheap here.** DngCreator writes losslessly compressed DNGs: 4.6MB for a
 4096x3072 16-bit frame, not the 25MB the arithmetic suggests.
@@ -163,8 +165,9 @@ nothing at all. It logs what it did now, like the others.
 
 The release build is minified and shrunk with R8, and ships arm64-v8a and armeabi-v7a.
 
-Signing keys live in `signing/`, which is gitignored. A build without them comes out
-unsigned rather than silently debug-signed.
+Signing keys live in `signing/`, which is gitignored. A release build without them comes
+out unsigned rather than silently debug-signed; a debug build without them is signed with
+the Android tools' own debug key, and will not install over a release.
 
 Some phones (HyperOS, for one) refuse `adb install` for a new package without a SIM;
 install once by tapping the APK on the device, after which `adb install -r` updates are
