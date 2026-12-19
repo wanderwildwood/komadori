@@ -15716,10 +15716,10 @@ class CaptureActivity : Activity() {
                 // by exactly this line, which is the bug warningUntil was added for and
                 // did not actually cover. A FAILED open always speaks, because why the
                 // camera did not come back matters more than any warning.
-                if (!ok) status.text = "${lens.label} — $msg"
                 // Down until an open succeeds; a failed one can be tried again from the
                 // picture or the shutter, as a lost camera can.
                 cameraDownLine = if (ok) null else getString(R.string.camera_open_failed, lens.label, msg)
+                if (!ok) status.text = cameraDownLine
                 else if (SystemClock.uptimeMillis() >= warningUntil) idle(describe(lens))
                 tintStatus()
                 refreshToggles()
