@@ -8271,7 +8271,7 @@ class CaptureActivity : Activity() {
      */
     private fun openResolutionPanel() {
         val sizes = commonSizes()
-        val started = frames().isNotEmpty()
+        var started = frames().isNotEmpty()
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(4), dp(16), dp(4))
@@ -8283,6 +8283,11 @@ class CaptureActivity : Activity() {
              else sizeLabel(controller.captureSize))
 
         fun choose(s: Size?) {
+            // Asked again at the tap, not taken from when the panel opened: a frame
+            // from the interval or the self-timer can land while it is up, and the
+            // film would then take a second size. One still on its way waits.
+            started = frames().isNotEmpty()
+            if (!started && blockedByWork("change the size")) return
             defaultSize = s
             remember("defaultSizeW", s?.width ?: 0)
             remember("defaultSizeH", s?.height ?: 0)
