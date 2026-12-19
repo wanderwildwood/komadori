@@ -574,8 +574,12 @@ class CaptureActivity : Activity() {
                 // still set up. say() takes it as an argument rather than sniffing the
                 // text precisely so a warning cannot be one by accident and not by
                 // another.
-                say("Camera lost — $msg. Another app may have taken it; tap the lens to reopen.",
-                    warn = true)
+                // The picture and the shutter reopen it (reopenLostCamera): the lens
+                // pill this used to point at does not exist on a one-lens phone, and on
+                // others it was still held for a lock the camera had already dropped.
+                cameraDownLine = getString(R.string.camera_lost, msg)
+                say(cameraDownLine!!, warn = true)
+                tintStatus(); refreshToggles(); updateManualGating()
             }
         }
 
@@ -833,6 +837,7 @@ class CaptureActivity : Activity() {
      */
     private fun focusAtTap(x: Float, y: Float, lock: Boolean) {
         if (!frameRect.contains(x, y)) return
+        if (cameraDownLine != null) { reopenLostCamera(); return }
         // Once focus is locked a stray tap must not move it -- the screen is being
         // touched constantly while the rig is worked. Only another deliberate hold
         // places it somewhere new.
@@ -5425,6 +5430,8 @@ class CaptureActivity : Activity() {
                 warningUntil > SystemClock.uptimeMillis(), "$warningUntil")
             check("lost: the frames already taken are still there",
                 frames().size == before, "${frames().size} vs $before")
+            // The camera was never really lost, so the steps after this one shoot.
+            cameraDownLine = null
         })
 
         steps.add("Play covers the last few frames when it is asked to" to {
@@ -15651,6 +15658,9 @@ class CaptureActivity : Activity() {
                 // did not actually cover. A FAILED open always speaks, because why the
                 // camera did not come back matters more than any warning.
                 if (!ok) status.text = "${lens.label} — $msg"
+                // Down until an open succeeds; a failed one can be tried again from the
+                // picture or the shutter, as a lost camera can.
+                cameraDownLine = if (ok) null else getString(R.string.camera_open_failed, lens.label, msg)
                 else if (SystemClock.uptimeMillis() >= warningUntil) idle(describe(lens))
                 tintStatus()
                 refreshToggles()
@@ -15833,7 +15843,23 @@ class CaptureActivity : Activity() {
     /** Repaint the idle status line, unless a warning is still owed the animator. */
     private fun repaintStatus() {
         if (SystemClock.uptimeMillis() < warningUntil) return
+        // A lost camera stays said until it is back: the eight-second expiry wrote the
+        // ordinary idle line over a frozen preview, which read as a camera that was fine.
+        cameraDownLine?.let { status.text = it; return }
         current?.let { idle(describe(it)) }
+    }
+
+    /**
+     * Set while the camera is lost or would not open, to what the line says about it;
+     * null while it is working. A tap on the picture or the shutter then reopens it.
+     */
+    private var cameraDownLine: String? = null
+
+    private fun reopenLostCamera() {
+        val lens = current ?: return
+        cameraDownLine = null
+        say(getString(R.string.camera_reopening))
+        select(lens)
     }
 
     /** Write the idle line (the lens, the lock, the film): not news, so it raises nothing while the controls are hidden. */
@@ -16124,6 +16150,7 @@ class CaptureActivity : Activity() {
 
     private fun shoot(): Boolean {
         val lens = current ?: return false
+        if (cameraDownLine != null) { reopenLostCamera(); return false }
         // The shutter was the one mutation of a sequence with no such guard. Delete,
         // move, insert, match and restore all take it; shoot() relied only on the
         // camera's own in-flight check, which knows nothing about a background worker.
