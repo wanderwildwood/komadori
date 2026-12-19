@@ -16593,7 +16593,13 @@ class CaptureActivity : Activity() {
     /** What Short play goes back to after the whole film. */
     private var lastShortCount = QuickPlay.DEFAULT_COUNT
 
-    private fun reviewOpen() = ::reviewBar.isInitialized && reviewBar.visibility == View.VISIBLE
+    /**
+     * Review is up, with its bar or as the picture alone. Picture only hides the bar, so
+     * the bar's visibility alone read a bare Review as closed: a remote shot a frame
+     * under it and the keypad's Delete took the film's last frame, not the one shown.
+     * Code that is about the bar itself (its layout, the undo offer) still asks the bar.
+     */
+    private fun reviewOpen() = ::reviewBar.isInitialized && (reviewBar.visibility == View.VISIBLE || bare)
 
     /**
      * A page over the camera (the films, Settings, the Frames view, the dope sheet,
@@ -16866,7 +16872,7 @@ class CaptureActivity : Activity() {
             // Review is an editing screen and the strip is being scrubbed; a remote in
             // a pocket, or a key repeat, would otherwise append frames into a sequence
             // whose indices are being moved about underneath.
-            if (::reviewBar.isInitialized && reviewBar.visibility == View.VISIBLE) {
+            if (reviewOpen()) {
                 say("Close Review before shooting")
                 return true
             }
