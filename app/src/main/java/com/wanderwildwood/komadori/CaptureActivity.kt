@@ -8521,7 +8521,7 @@ class CaptureActivity : Activity() {
         //
         // The old file is kept if the new one cannot be placed: timing that is one
         // change out of date is worth incomparably more than no timing at all.
-        val wrote = timingFile()?.let { f -> writeWholeOrNothing(f, keepExistingOnFailure = true) { t ->
+        val wrote = timingFile()?.let { f -> writeWholeOrNothing(f, keepExistingOnFailure = true, sync = true) { t ->
             t.writeText(
             "fps=$baseFps\ndng=${if (controller.dngEnabled) 1 else 0}\n" +
             (if (sequenceNote.isBlank()) "" else "note=$sequenceNote\n") +
@@ -9682,9 +9682,16 @@ class CaptureActivity : Activity() {
     private fun writeWholeOrNothing(
         target: File,
         keepExistingOnFailure: Boolean = false,
+        // Forced to disk before the rename, for the small records a reorder's safety
+        // rests on (the plan, the history, timing.txt). Without it a power cut can
+        // leave the rename journalled and the contents not, which reads as an empty file.
+        sync: Boolean = false,
         write: (File) -> Unit,
     ): Boolean {
         val staged = File(target.parentFile, ".pending." + target.name)
+        // Where the old file waits while a refused rename is tried again, so a second
+        // refusal can put it back instead of leaving neither.
+        val aside = File(target.parentFile, ".aside." + target.name)
         val ok = runCatching {
             // Matched on the PATH, not the name. A frame and its exposure backup share
             // a filename -- .originals/frame_0003.jpg beside frame_0003.jpg -- so a
@@ -9695,11 +9702,23 @@ class CaptureActivity : Activity() {
                 if (target.path.contains(it)) error("forced write failure")
             }
             write(staged)
+            if (sync) java.io.FileOutputStream(staged, true).use { it.fd.sync() }
             if (!staged.renameTo(target)) {
                 // Some filesystems refuse a rename onto an existing name; only then is
-                // the old entry removed, the same order thumbFor settled on.
-                target.delete()
-                if (!staged.renameTo(target)) error("could not place ${target.name}")
+                // the old entry removed, the same order thumbFor settled on. A file
+                // that must outlive a failure is moved aside rather than deleted, and
+                // comes back if the second rename is refused as well.
+                if (keepExistingOnFailure && target.exists()) {
+                    if (!target.renameTo(aside)) error("could not place ${target.name}")
+                    if (!staged.renameTo(target)) {
+                        aside.renameTo(target)
+                        error("could not place ${target.name}")
+                    }
+                    aside.delete()
+                } else {
+                    target.delete()
+                    if (!staged.renameTo(target)) error("could not place ${target.name}")
+                }
             }
             true
         }.getOrDefault(false)
@@ -12277,7 +12296,7 @@ class CaptureActivity : Activity() {
             t.parentFile?.mkdirs()
             // The history's head is the one record here whose old contents are worth
             // more than nothing: without it, every step it names is unreachable.
-            return writeWholeOrNothing(t, keepExistingOnFailure = path == History.HEAD) { it.writeText(text) }
+            return writeWholeOrNothing(t, keepExistingOnFailure = path == History.HEAD, sync = true) { it.writeText(text) }
         }
         override fun read(path: String): String? =
             File(dir, path).takeIf { it.exists() }?.let { f -> runCatching { f.readText() }.getOrNull() }
