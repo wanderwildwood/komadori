@@ -37,6 +37,10 @@ class FilmChoice(val dir: File, val name: String, val frames: Int, val current: 
  * What the Frames view needs from the capture screen. Every edit is the capture
  * screen's own code -- one journaled step of the film's history each -- and answers
  * whether it happened; the page only asks and then reads the film again.
+ *
+ * An edit that moves files answers through its done, on the main thread, once its
+ * files have moved on the film's worker and the film has landed; a refusal answers
+ * at once. The page acts on the answer there and not before.
  */
 interface FramesHost {
     val activity: Activity
@@ -54,18 +58,18 @@ interface FramesHost {
     fun open(index: Int, play: Boolean)
     /** How many frames wait on the clipboard, 0 for none. */
     fun clipCount(): Int
-    fun copy(picked: List<Int>): Boolean
-    fun cut(picked: List<Int>): Boolean
-    fun delete(picked: List<Int>): Boolean
+    fun copy(picked: List<Int>, done: (Boolean) -> Unit)
+    fun cut(picked: List<Int>, done: (Boolean) -> Unit)
+    fun delete(picked: List<Int>, done: (Boolean) -> Unit)
     /** Lift [picked] out and set them down at [gap] (before the frame at that position, as the film stands). */
-    fun move(picked: List<Int>, gap: Int): Boolean
+    fun move(picked: List<Int>, gap: Int, done: (Boolean) -> Unit)
     fun setHold(picked: List<Int>, value: Int): Boolean
     /** Turn [picked] round in their places (Reverse › Flip in place). */
-    fun reverse(picked: List<Int>): Boolean
+    fun reverse(picked: List<Int>, done: (Boolean) -> Unit)
     /** A backwards copy of [picked] after the last of them (Reverse › Add reversed copy). */
-    fun reversedCopy(picked: List<Int>): Boolean
+    fun reversedCopy(picked: List<Int>, done: (Boolean) -> Unit)
     /** Put the clipboard in at [gap]. */
-    fun paste(gap: Int): Boolean
+    fun paste(gap: Int, done: (Boolean) -> Unit)
     fun canUndo(): Boolean
     /** Take the last edit back. What was undone, in words ("Undone: cut 4 frames"), or null when nothing was. */
     fun undo(): String?
@@ -73,7 +77,7 @@ interface FramesHost {
     fun films(): List<FilmChoice>
     fun poster(dir: File): Bitmap?
     /** Open [dir] and put the clipboard at its end. False when it was refused; the open film is then unchanged. */
-    fun pasteInto(dir: File): Boolean
+    fun pasteInto(dir: File, done: (Boolean) -> Unit)
     /** Open [dir], for a place in it to be chosen. False when it was refused. */
     fun openFilm(dir: File): Boolean
 }
@@ -440,11 +444,14 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
         val p = pick.sorted()
         if (p.isEmpty()) return
         said = null
-        if (!host.copy(p)) { refresh(); return }
-        // What the copy said is said by the header now ("4 frames copied").
-        said = null
-        pick.clear()
-        startPlace(null, p.size, act.resources.getQuantityString(R.plurals.frames_copied, p.size, p.size))
+        host.copy(p) { ok ->
+            if (closed) return@copy
+            if (!ok) { refresh(); return@copy }
+            // What the copy said is said by the header now ("4 frames copied").
+            said = null
+            pick.clear()
+            startPlace(null, p.size, act.resources.getQuantityString(R.plurals.frames_copied, p.size, p.size))
+        }
     }
 
     private fun cut() {
@@ -462,12 +469,14 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
     fun cutNow(p: List<Int> = pick.sorted()) {
         if (closed || p.isEmpty()) return
         said = null
-        val ok = host.cut(p)
-        if (ok) said = null
-        reload()
-        if (!ok) return
-        edited = true
-        startPlace(null, p.size, act.resources.getQuantityString(R.plurals.frames_were_cut, p.size, p.size))
+        host.cut(p) { ok ->
+            if (closed) return@cut
+            if (ok) said = null
+            reload()
+            if (!ok) return@cut
+            edited = true
+            startPlace(null, p.size, act.resources.getQuantityString(R.plurals.frames_were_cut, p.size, p.size))
+        }
     }
 
     private fun move() {
@@ -492,10 +501,12 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
     fun deleteNow(p: List<Int> = pick.sorted()) {
         if (closed || p.isEmpty()) return
         said = null
-        val ok = host.delete(p)
-        if (ok) { edited = true; pick.clear(); mode = Mode.BROWSE }
-        reload()
-        if (ok) note(act.resources.getQuantityString(R.plurals.frames_deleted, p.size, p.size))
+        host.delete(p) { ok ->
+            if (closed) return@delete
+            if (ok) { edited = true; pick.clear(); mode = Mode.BROWSE }
+            reload()
+            if (ok) note(act.resources.getQuantityString(R.plurals.frames_deleted, p.size, p.size))
+        }
     }
 
     /** Hold every picked frame for [value] beats. */
@@ -518,13 +529,15 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
         val p = pick.sorted()
         if (closed || p.size < 2) return
         said = null
-        val ok = host.reverse(p)
-        if (ok) edited = true
         choosingReverse = false
-        frames = host.frames()
-        adapter.notifyDataSetChanged()
-        refresh()
-        if (ok) note(act.resources.getQuantityString(R.plurals.frames_reversed, p.size, p.size))
+        host.reverse(p) { ok ->
+            if (closed) return@reverse
+            if (ok) edited = true
+            frames = host.frames()
+            adapter.notifyDataSetChanged()
+            refresh()
+            if (ok) note(act.resources.getQuantityString(R.plurals.frames_reversed, p.size, p.size))
+        }
     }
 
     /** Reverse › Add reversed copy: the copy goes in after the last picked frame, the turn not repeated. */
@@ -532,11 +545,13 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
         val p = pick.sorted()
         if (closed || p.size < 2) return
         said = null
-        val ok = host.reversedCopy(p)
-        if (ok) { edited = true; pick.clear(); mode = Mode.BROWSE }
         choosingReverse = false
-        reload()
-        if (ok) note(act.resources.getQuantityString(R.plurals.frames_reversed_copy, p.size - 1, p.size - 1, p.last() + 1))
+        host.reversedCopy(p) { ok ->
+            if (closed) return@reversedCopy
+            if (ok) { edited = true; pick.clear(); mode = Mode.BROWSE }
+            reload()
+            if (ok) note(act.resources.getQuantityString(R.plurals.frames_reversed_copy, p.size - 1, p.size - 1, p.last() + 1))
+        }
     }
 
     private fun startPlace(moving: List<Int>?, count: Int, title: String) {
@@ -569,7 +584,10 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
         refresh()
     }
 
-    /** Put what is waiting at the marker: "Paste 4 here", "Move 4 here". */
+    /**
+     * Put what is waiting at the marker: "Paste 4 here", "Move 4 here". True when it
+     * was asked for; the page follows once it lands, and stays placing if it is refused.
+     */
     fun place(): Boolean {
         val p = placing ?: return false
         val at = p.gap ?: return false
@@ -577,8 +595,15 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
         said = null
         val moving = p.moving
         val landed = if (moving != null) PickOrders.landing(frames.size, moving, at) else at
-        val ok = if (moving != null) host.move(moving, at) else host.paste(at)
-        if (!ok) { reload(); return false }
+        val then: (Boolean) -> Unit = { ok -> placed(p, moving, landed, ok) }
+        if (moving != null) host.move(moving, at, then) else host.paste(at, then)
+        return true
+    }
+
+    /** What follows a paste or a move put in at the marker, once it has landed. */
+    private fun placed(p: Placing, moving: List<Int>?, landed: Int, ok: Boolean) {
+        if (closed) return
+        if (!ok) { reload(); return }
         edited = true
         placing = null
         pick.clear()
@@ -588,7 +613,6 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
         note(act.resources.getQuantityString(
             if (moving != null) R.plurals.frames_moved else R.plurals.frames_pasted, p.count, p.count, list(numbers)))
         grid.post { if (!closed) grid.smoothScrollToPosition(landed.coerceIn(0, maxOf(0, frames.lastIndex))) }
-        return true
     }
 
     /** The films, to choose one to paste into. */
@@ -604,14 +628,17 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
         val p = placing ?: return false
         if (closed) return false
         said = null
-        if (!host.pasteInto(dir)) { refresh(); return false }
-        edited = true
-        placing = null
-        pick.clear()
-        mode = Mode.BROWSE
-        reload()
-        note(act.resources.getQuantityString(R.plurals.frames_pasted_into, p.count, p.count, host.filmName()))
-        grid.post { if (!closed) grid.setSelection(maxOf(0, frames.lastIndex)) }
+        host.pasteInto(dir) { ok ->
+            if (closed) return@pasteInto
+            if (!ok) { refresh(); return@pasteInto }
+            edited = true
+            placing = null
+            pick.clear()
+            mode = Mode.BROWSE
+            reload()
+            note(act.resources.getQuantityString(R.plurals.frames_pasted_into, p.count, p.count, host.filmName()))
+            grid.post { if (!closed) grid.setSelection(maxOf(0, frames.lastIndex)) }
+        }
         return true
     }
 

@@ -62,6 +62,8 @@ class CaptureActivity : Activity() {
         const val INTERVAL_BAR_TOP_DP = 134
         /** How long the lens pill waits, on finding the lock gone, to see whether it comes straight back. */
         const val LENS_RELEASE_MS = 400L
+        /** An edit that has not landed after this long says on the line that it is still working. */
+        const val EDIT_QUIET_MS = 600L
         /** Review's corner shows the film's name cut to this many letters: no wider than the line under it, so Undo and Redo keep their room. */
         const val REVIEW_NAME_MAX = 12
         /** Recently deleted, on disk. The old name, kept so films deleted before still show. */
@@ -1390,7 +1392,7 @@ class CaptureActivity : Activity() {
     private fun runFileMutationTest() {
         val tag = "komadori.filetest"
         /** Measured, then pinned. Update deliberately when checks are added. */
-        val EXPECTED_CHECKS = 642
+        val EXPECTED_CHECKS = 662
         fun md5(f: File): String = runCatching {
             val d = java.security.MessageDigest.getInstance("MD5")
             f.inputStream().use { ins ->
@@ -2250,6 +2252,7 @@ class CaptureActivity : Activity() {
             // the film should contain, so anything that comes out different is the
             // renumbering and nothing else.
             val order = Clip.identity(n0)
+            // Waited for where it is asked (editsAwaited), so the checks below see it landed.
             applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
                 what = History.What(History.Kind.MOVE_FRAME, listOf(1, 1)))
             invariant("after renumbering a gapped sequence", before)
@@ -2553,7 +2556,7 @@ class CaptureActivity : Activity() {
             fun drag(step: String, from: Int, to: Int) {
                 want = moved(want, from, to)
                 wantHolds = moved(wantHolds, from, to)
-                check("drag: $step reports that it moved", moveFrameTo(from, to))
+                check("drag: $step reports that it moved", answered { moveFrameTo(from, to, it) })
                 invariant("after dragging $step", want)
                 followed(step, wantHolds)
             }
@@ -2565,24 +2568,24 @@ class CaptureActivity : Activity() {
             // Dropped where it already is: no order, so not one rename and no write.
             val gen = mutationGeneration
             val stamp = timingFile()?.lastModified()
-            check("drag: a frame dropped where it is reports no move", !moveFrameTo(2, 2))
+            check("drag: a frame dropped where it is reports no move", !answered { moveFrameTo(2, 2, it) })
             check("drag: and nothing was written for it",
                 mutationGeneration == gen && timingFile()?.lastModified() == stamp &&
                     !File(dir, RANGE_PLAN).exists(), "generation $gen -> $mutationGeneration")
             // The guards the range edits have: another edit running, and a position
             // that is not in the film.
             busy = true
-            val refused = !moveFrameTo(0, 2)
+            val refused = !answered { moveFrameTo(0, 2, it) }
             busy = false
             check("drag: refused while another edit is still running", refused)
-            check("drag: a position outside the film is refused", !moveFrameTo(0, n))
+            check("drag: a position outside the film is refused", !answered { moveFrameTo(0, n, it) })
             invariant("after the drags that were refused", start)
 
             // A move that fails for real: the plan cannot be written, so Reorder puts
             // back the frames it had taken out and reports it. Nothing is staged by
             // hand here -- the failure travels the path a full card would send it down.
             rawFailFor = RANGE_PLAN
-            val failed = !moveFrameTo(0, n - 1)
+            val failed = !answered { moveFrameTo(0, n - 1, it) }
             rawFailFor = null
             check("drag: a move whose plan could not be written reports no move", failed)
             val line = (if (reviewBar.visibility == View.VISIBLE) reviewLabel.text else status.text).toString()
@@ -2597,6 +2600,40 @@ class CaptureActivity : Activity() {
             for (i in frameMeta.indices) frameMeta[i] = FrameMeta.NONE
             for (i in holds.indices) holds[i] = holdsBefore.getOrElse(i) { 1 }
             saveTimings()
+        })
+
+        // ------------------------------------------------- an edit on the film's worker
+        //
+        // Every other step waits for its edits where it asks for them (editsAwaited).
+        // These two do not: the move runs on the worker while the screen goes on, as it
+        // does for the animator, and the next step finds it landed (the pump waits for
+        // busy). Five checks while it runs, fifteen once it has landed.
+        var workerBefore = emptyList<String>()
+        var workerAnswer: Boolean? = null
+        steps.add("an edit on the worker holds the film while its files move" to {
+            editsAwaited = false
+            try {
+                workerBefore = frames().map { md5(it) }
+                workerAnswer = null
+                moveFrameTo(0, 1) { workerAnswer = it }
+                // The landing needs this thread, which this step is holding, so the
+                // answer cannot be in yet however fast the worker was.
+                check("worker: the move has not answered before it lands", workerAnswer == null, "$workerAnswer")
+                check("worker: busy is held while its files move", busy && filesMoving == 1, "busy=$busy moving=$filesMoving")
+                check("worker: a delete asked meanwhile is refused", !answered { deleteCurrent(it) })
+                check("worker: and so is the shutter", blockedByWork("shoot", evenWhileLanding = false))
+                saveTimings()
+                check("worker: a timing write asked meanwhile waits for the landing", timingSaveOwed)
+            } finally {
+                editsAwaited = true
+            }
+        })
+        steps.add("the edit on the worker landed whole, and Undo takes it back" to {
+            check("worker: the move answered once it landed", workerAnswer == true, "$workerAnswer")
+            invariant("worker: frame 1 is now second", listOf(workerBefore[1], workerBefore[0]) + workerBefore.drop(2))
+            check("worker: the timing write that waited was made as it landed", !timingSaveOwed)
+            check("worker: Undo takes the move back", undoEdit())
+            invariant("worker: the move undone", workerBefore)
         })
 
         // ------------------------------------------------- the film's history
@@ -2751,7 +2788,7 @@ class CaptureActivity : Activity() {
             invariant("picked: the hold moved no picture", s0)
 
             // Cut: the copies first, then one reorder that takes both out.
-            val cut = copyPicked(picked, cut = true)
+            val cut = answered { copyPicked(picked, cut = true, it) }
             check("picked: the cut of frames 1 and 3 went through", cut)
             invariant("picked: after the cut, the others closed up in order", rest.map { s0[it] })
             check("picked: the holds of the frames left stayed with them",
@@ -2775,7 +2812,7 @@ class CaptureActivity : Activity() {
             invariant("picked: back again", s0)
 
             // Delete: the same reorder without a clipboard.
-            val deleted = deletePicked(picked)
+            val deleted = answered { deletePicked(picked, it) }
             check("picked: a delete of the two is one step, named as a delete of two frames",
                 deleted && historyState.undo == History.What(History.Kind.DELETE_SET, listOf(1, 2)),
                 "$deleted ${historyState.undo}")
@@ -2785,7 +2822,7 @@ class CaptureActivity : Activity() {
             check("picked: holds and data with them", holds.toList() == h1 && frameMeta.toList() == m0)
 
             // Move: lifted out together and set down at the end, in the order they stood.
-            val moved = movePicked(picked, s0.size)
+            val moved = answered { movePicked(picked, s0.size, it) }
             val after = rest + picked
             check("picked: a move of the two to the end is one step",
                 moved && historyState.undo == History.What(History.Kind.MOVE_SET, listOf(1, 2, s0.size)),
@@ -2819,11 +2856,11 @@ class CaptureActivity : Activity() {
             }
             val o0 = framesIn(other).map { md5(it) }
 
-            val copied = copyPicked(listOf(1, 3), cut = false)
+            val copied = answered { copyPicked(listOf(1, 3), cut = false, it) }
             check("other film: frames 2 and 4 copied", copied && readClip()?.holds?.size == 2)
             invariant("other film: the copy changed nothing in the film it was made in", s0)
 
-            val pasted = pasteIntoFilm(other)
+            val pasted = answered { pasteIntoFilm(other, it) }
             check("other film: Paste at end opens that film", pasted && projectDir == other, "${projectDir?.name}")
             invariant("other film: the two frames landed at its end, in order", o0 + listOf(s0[1], s0[3]))
             check("other film: with the holds they had",
@@ -2989,7 +3026,7 @@ class CaptureActivity : Activity() {
             File(root, "manifest.txt").writeText(Clip.encodeManifest(
                 fake.copy(width = fake.width / 2, height = fake.height / 2)))
             reviewIndex = frames().lastIndex
-            val pasted = pasteClip()
+            val pasted = answered { pasteClip(done = it) }
             check("shape: frames of the same shape and another size are taken", pasted)
             check("shape: and are in the film, after its last frame",
                 frames().map { md5(it) } == s0 + s0.take(2), "${frames().size} vs ${s0.size + 2}")
@@ -3023,6 +3060,9 @@ class CaptureActivity : Activity() {
         // Each step waits for any background write to finish first, the same way the UI
         // refuses while busy -- except the contention step, whose whole point is to
         // arrive while the write is still running. No wait is without end (HarnessPump).
+        // Each edit a step asks for is waited for where it is asked, so the step can
+        // check it straight after; the edit still runs on the film's worker.
+        editsAwaited = true
         HarnessPump(tag, steps, gapMs = 2500, pollMs = 400,
             cancelled = { selfTestCancelled },
             blockers = ::harnessBlockers,
@@ -3030,6 +3070,17 @@ class CaptureActivity : Activity() {
             failed = { failures++ },
             tally = { made to failures },
         ).start()
+    }
+
+    /**
+     * What an edit answered, for a harness step that checks it straight after: the
+     * harness waits for each edit where it is asked (editsAwaited), so the answer is
+     * in by the time [start] returns. False when it never answered.
+     */
+    private fun answered(start: ((Boolean) -> Unit) -> Unit): Boolean {
+        var got = false
+        start { got = it }
+        return got
     }
 
     /** What holds a harness step up now, by name: a write, a frame being taken, frames landing. */
@@ -6335,6 +6386,8 @@ class CaptureActivity : Activity() {
                 else "$failures CHECK(S) FAILED (of $made)")
         })
 
+        // As in the other harness: each edit is waited for where a step asks for it.
+        editsAwaited = true
         HarnessPump(tag, steps, gapMs = 1600, pollMs = 300,
             cancelled = { selfTestCancelled },
             blockers = ::harnessBlockers,
@@ -6479,6 +6532,10 @@ class CaptureActivity : Activity() {
         // back, so a sequence the process died inside has no frame_ files at all and
         // frameCountIn reads it as empty. Without this the app resumes some other
         // film and leaves the broken one sitting in the catalogue showing 0 frames.
+        // An edit a screen before this one left running in this process is waited for
+        // before its film is looked at: the recovery below would otherwise take its plan
+        // for a kill's and move its frames while the worker is still moving them.
+        filmEdits.awaitIdle()
         val latest = Projects.resumeTarget(
             allProjects(),
             getPreferences(MODE_PRIVATE).getString("sequence", null),
@@ -7018,13 +7075,14 @@ class CaptureActivity : Activity() {
                 reviewIndex = dragHome
                 // A move that did not happen has said why; the strip goes back to
                 // where it was without the label being repainted over the reason.
-                if (!moveFrameTo(from, to)) rebuildStrip()
+                moveFrameTo(from, to) { moved -> if (!moved) rebuildStrip() }
             }
             override fun delete(from: Int) {
                 val before = this@CaptureActivity.frames().size
                 reviewIndex = from
-                deleteWithUndo()
-                if (this@CaptureActivity.frames().size == before) { reviewIndex = dragHome; rebuildStrip() }
+                deleteWithUndo {
+                    if (this@CaptureActivity.frames().size == before) { reviewIndex = dragHome; rebuildStrip() }
+                }
             }
             override fun cancelled(said: String?) {
                 reviewIndex = dragHome.coerceIn(0, maxOf(0, this@CaptureActivity.frames().size - 1))
@@ -8474,6 +8532,10 @@ class CaptureActivity : Activity() {
      * honest and the timing editable after the fact.
      */
     private fun loadTimings() {
+        // Never while an edit's files are moving on the film's worker: its plan is on
+        // disk, and the recovery below would take it for a kill's and move the frames
+        // the worker is moving. The edit lands with its own timing (commitTiming).
+        if (filesMoving > 0) return
         // An edit whose timing could not be written left its plan, which knows the holds
         // and per-frame data of the order on disk better than timing.txt does. It is
         // finished and adopted here, as an open would, before the file is read: loaded
@@ -8691,6 +8753,11 @@ class CaptureActivity : Activity() {
     )
 
     private fun saveTimings() {
+        // While an edit's files are moving on the worker, its plan is on disk and the
+        // holds in hand are the old ones. A write from here would settle that plan
+        // before the frames are in place, so it waits for the landing, which makes it
+        // with the edit's holds. The edit's own timing write (commitTiming) is let through.
+        if (filesMoving > 0 && !committingEdit) { timingSaveOwed = true; return }
         // The lock goes in with the sequence's other settings, because it belongs to
         // the film rather than to the app: every frame already taken was shot under
         // it. Written only while one is actually held, so a deliberate unlock clears
@@ -8825,6 +8892,9 @@ class CaptureActivity : Activity() {
      * plan carries the new timing and the history's new head, so the two land together.
      */
     private fun editMeta(newHolds: List<Int>, newMeta: List<FrameMeta>, what: History.What): Boolean {
+        // Not while an edit's files are moving on the film's worker: its plan is on disk,
+        // and settling it from here would rename frames the worker is renaming.
+        if (filesMoving > 0 && blockedByWork(getString(R.string.edit_busy))) return false
         val dir = projectDir ?: return false
         if (!earlierEditSettled(dir)) { say(holdNotice(dir), warn = true); return false }
         FrameData.fit(frameMeta, holds.size)
@@ -8913,20 +8983,25 @@ class CaptureActivity : Activity() {
         val before = frameMeta.toList()
         frameMeta.clear(); frameMeta.addAll(tagged)
         val order = Takes.outOrder(n, r)
-        if (!applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
+        applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
                 FrameData.after(order, frameMeta, emptyList()), fromClipboard = false,
-                what = History.What(History.Kind.TAKE_OUT, listOf(r.first, r.last - r.first + 1, n)))) {
-            frameMeta.clear(); frameMeta.addAll(before)
-            return
+                what = History.What(History.Kind.TAKE_OUT, listOf(r.first, r.last - r.first + 1, n))) { ok ->
+            if (!ok) {
+                frameMeta.clear(); frameMeta.addAll(before)
+                return@applyOrder
+            }
+            val number = Takes.nextNumber(group, frameMeta, keptTakes())
+            closeReview()
+            retake = Retake(group, number, r.first, 0, r.map { before[it] })
+            // Left while the old take was being set aside: the way out found no retake
+            // to end, so it is ended here as the way out would have, the old take put back.
+            if (!inFront) { endRetake(); clearAim(); return@applyOrder }
+            aim = Aim.INSERT_AFTER
+            aimIndex = r.first - 1
+            refreshOnion()
+            say(getString(R.string.retake_started, outNumber, number))
+            status.text = getString(R.string.retake_status, number, 0)
         }
-        val number = Takes.nextNumber(group, frameMeta, keptTakes())
-        closeReview()
-        retake = Retake(group, number, r.first, 0, r.map { before[it] })
-        aim = Aim.INSERT_AFTER
-        aimIndex = r.first - 1
-        refreshOnion()
-        say(getString(R.string.retake_started, outNumber, number))
-        status.text = getString(R.string.retake_status, number, 0)
     }
 
     /** Leaving a retake (opening Review): with nothing shot, the old take comes back. */
@@ -8940,7 +9015,9 @@ class CaptureActivity : Activity() {
             return
         }
         val back = keptTakes().filter { Takes.groupOfKept(it) == rt.group }.maxByOrNull { it.id } ?: return
-        swapTake(rt.first, 0, back)
+        // Waited for: a film switch, a new film and the way out all go on from here
+        // expecting the old take back in the film they are leaving.
+        swapTake(rt.first, 0, back, awaited = true)
         say(getString(R.string.retake_nothing))
     }
 
@@ -8963,28 +9040,35 @@ class CaptureActivity : Activity() {
             .setItems(labels.toTypedArray()) { _, i ->
                 val e = entries[i]
                 val c = e.kept ?: return@setItems
-                if (swapTake(run.first, run.last - run.first + 1, c))
-                    say(getString(R.string.takes_swapped, e.number))
+                swapTake(run.first, run.last - run.first + 1, c) { ok ->
+                    if (ok) say(getString(R.string.takes_swapped, e.number))
+                }
             }
             .setNegativeButton(getString(R.string.bar_close), null))
     }
 
-    /** Kept take [c] in at [at], in place of the [outCount] frames there, which are kept in turn. */
-    private fun swapTake(at: Int, outCount: Int, c: History.Cut): Boolean {
-        if (blockedByWork("swap takes")) return false
-        val dir = projectDir ?: return false
+    /**
+     * Kept take [c] in at [at], in place of the [outCount] frames there, which are kept
+     * in turn. [done] hears whether it went in, once it has landed.
+     */
+    private fun swapTake(at: Int, outCount: Int, c: History.Cut, awaited: Boolean = false,
+                         done: (Boolean) -> Unit = {}) {
+        if (blockedByWork("swap takes")) { done(false); return }
+        val dir = projectDir ?: run { done(false); return }
         val n = frames().size
-        if (at !in 0..n || at + outCount > n) return false
+        if (at !in 0..n || at + outCount > n) { done(false); return }
         FrameData.fit(frameMeta, holds.size)
         val order = Takes.swapOrder(n, at, outCount, c.count)
-        if (!applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), c.holds),
+        applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), c.holds),
                 FrameData.after(order, frameMeta, c.meta), fromClipboard = false,
-                what = History.What(History.Kind.TAKE_SWAP, listOf(at, c.count, outCount)), take = c.id)) return false
-        if (reviewOpen()) {
-            reviewIndex = at.coerceAtMost(frames().size - 1).coerceAtLeast(0)
-            showReviewFrame()
+                what = History.What(History.Kind.TAKE_SWAP, listOf(at, c.count, outCount)), take = c.id,
+                awaited = awaited) { ok ->
+            if (ok && reviewOpen()) {
+                reviewIndex = at.coerceAtMost(frames().size - 1).coerceAtLeast(0)
+                showReviewFrame()
+            }
+            done(ok)
         }
-        return true
     }
 
     /**
@@ -9173,11 +9257,13 @@ class CaptureActivity : Activity() {
         // swapped, holds and per-frame data not -- a hold of 12 on the wrong frame.
         val order = Reorder.swap(fs.size, a, b)
         FrameData.fit(frameMeta, holds.size)
-        if (!applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
-                what = History.What(History.Kind.MOVE_FRAME, listOf(a + 1, b + 1)))) return
-        reviewIndex = b
-        showReviewFrame()
-        refreshOnion()
+        applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
+                what = History.What(History.Kind.MOVE_FRAME, listOf(a + 1, b + 1))) { ok ->
+            if (!ok) return@applyOrder
+            reviewIndex = b
+            showReviewFrame()
+            refreshOnion()
+        }
     }
 
     /**
@@ -10900,6 +10986,10 @@ class CaptureActivity : Activity() {
         // mid-write -- and then returned that ruin for ever, because nothing ever
         // rewrites a thumbnail that is already there.
         if (t.isFile && t.length() > 0L) return t
+        // Nothing is built or deleted while an edit's files are moving on its worker:
+        // the name may by now be another picture's, and the cache is renamed with the
+        // frames. The page asks again once the edit lands.
+        if (filesMoving > 0) return null
         runCatching { t.delete() }
         val bmp = BitmapFactory.decodeFile(
             frame.absolutePath, BitmapFactory.Options().apply { inSampleSize = 16 }
@@ -11011,6 +11101,10 @@ class CaptureActivity : Activity() {
         if (controller.isCapturing || landing.get() > 0) {
             say("A frame is still landing — Review again in a moment"); return
         }
+        // Nor while an edit's files are moving on the film's worker, a title card's
+        // insert most often: Review would read the timing and list the frames part way
+        // through. Said in the words every other refusal while busy uses.
+        if (filesMoving > 0 && blockedByWork("Review")) return
         endRetake()
         val intervalWasRunning = intervalRunning
         stopInterval()
@@ -11446,7 +11540,9 @@ class CaptureActivity : Activity() {
                 BitmapFactory.decodeFile(frame.absolutePath, BitmapFactory.Options().apply { inSampleSize = 16 })
             }.getOrNull()
             runOnUiThread {
-                if (isDestroyed || gen != mutationGeneration || projectDir != film) return@runOnUiThread
+                // Nor while an edit's files are moving: the landing renumbers again, and
+                // the strip asks once more for what it then shows.
+                if (isDestroyed || gen != mutationGeneration || projectDir != film || filesMoving > 0) return@runOnUiThread
                 // Only into an empty slot, and only from the picture still there. A match
                 // rewrites a frame without renumbering anything and builds its own
                 // thumbnail; a decode of the old picture landing after that, or between
@@ -11939,6 +12035,66 @@ class CaptureActivity : Activity() {
     private var busy = false
         set(value) { field = value; paintShutter() }
 
+    /** The one worker every edit of the film's files runs on (FilmEdits). */
+    private val filmEdits get() = FilmEdits.shared
+
+    /**
+     * Edits whose files are moving on the worker now, counted on this thread from the
+     * ask to the landing. Read from other threads too: thumbFor writes nothing while
+     * it is above nought.
+     */
+    @Volatile private var filesMoving = 0
+
+    /**
+     * Debug harness only: each edit is waited for where it is asked, so a step can check
+     * it straight after. The edit still runs on the worker and lands through the same
+     * hand-back; only the asking thread waits (FilmEdits.await).
+     */
+    private var editsAwaited = false
+
+    /** A timing write asked for while an edit's files were moving, made once it lands. */
+    private var timingSaveOwed = false
+
+    /** Set while an edit's own timing is written: the one timing write let through while it runs. */
+    private var committingEdit = false
+
+    /** The quiet line an edit that takes more than a moment puts up while it runs. */
+    private val editProgress = Runnable { if (filesMoving > 0) say(getString(R.string.edit_working)) }
+
+    /**
+     * Run an edit's file work on the film's worker and [landed] back on this thread.
+     *
+     * Busy is held from here to the landing, so the shutter and every other edit are
+     * refused with the words they already had for a write in flight, and nothing else
+     * changes the film while its files are moving. A kill in the middle is the kill the
+     * edit's plan was always written for: the next open's recovery finishes or rolls
+     * it back, as when the work ran on this thread. The film is renumbered once more as
+     * it lands, so a thumbnail or a decode begun on the names as they were part way
+     * through is not kept.
+     *
+     * [awaited] waits for the landing here, holding the screen as the edit always did:
+     * only for the rare edit a film switch or the way out must see finished before it
+     * goes on, such as a retake's old take put back.
+     */
+    private fun <T> runFilmEdit(work: () -> T, awaited: Boolean = false, landed: (T) -> Unit) {
+        busy = true
+        filesMoving++
+        ui.removeCallbacks(editProgress)
+        ui.postDelayed(editProgress, EDIT_QUIET_MS)
+        val ticket = filmEdits.run(work) { r ->
+            filesMoving--
+            if (filesMoving == 0) ui.removeCallbacks(editProgress)
+            mutationGeneration++
+            busy = false
+            if (filesMoving == 0 && timingSaveOwed) { timingSaveOwed = false; saveTimings() }
+            // A screen the system has already let go of shows nothing; the film itself
+            // was finished by the worker and its timing by the hand-back.
+            if (isDestroyed) return@run
+            landed(r)
+        }
+        if (awaited || editsAwaited) filmEdits.await(ticket)
+    }
+
     /**
      * Bumped by anything that renumbers frames. Background work snapshots it and
      * abandons its write if the sequence moved underneath it.
@@ -12395,12 +12551,12 @@ class CaptureActivity : Activity() {
      * ffmpeg can consume the directory directly, and a hole in the sequence stops
      * it dead partway through.
      */
-    private fun deleteCurrent() {
+    private fun deleteCurrent(done: (Boolean) -> Unit = {}) {
         playing = false
-        if (blockedByWork("delete it")) return
+        if (blockedByWork("delete it")) { done(false); return }
         val n = frames().size
-        if (n == 0) return
-        val dir = projectDir ?: return
+        if (n == 0) { done(false); return }
+        val dir = projectDir ?: run { done(false); return }
         val idx = reviewIndex.coerceIn(0, n - 1)
         // Moved aside rather than unlinked. Delete sits next to Move on a small
         // panel and a shoot is exactly when a mis-tap happens; losing a frame that
@@ -12414,10 +12570,12 @@ class CaptureActivity : Activity() {
         // were not, and every later frame played on its neighbour's hold.
         FrameData.fit(frameMeta, holds.size)
         val order = Clip.orderAfterDelete(n, idx, idx)
-        if (!applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
+        applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
                 FrameData.after(order, frameMeta, emptyList()), fromClipboard = false,
-                what = History.What(History.Kind.DELETE, listOf(idx + 1)))) return
-        current?.let { idle(describe(it)) }
+                what = History.What(History.Kind.DELETE, listOf(idx + 1))) { ok ->
+            if (ok) current?.let { idle(describe(it)) }
+            done(ok)
+        }
     }
 
     /** Everything that changes this frame, in one list rather than around the edges. */
@@ -12450,10 +12608,17 @@ class CaptureActivity : Activity() {
      * The copy is made and checked BEFORE anything is removed. A cut that deleted
      * first and copied second would, on a full card, be a delete.
      */
-    private fun copyRange(cut: Boolean) {
+    private fun copyRange(cut: Boolean, done: (Boolean) -> Unit = {}) {
         val range = scopeRange()
-        if (range == null) { say("No frames yet."); return }
-        copyPicked(range.toList(), cut)
+        if (range == null) { say("No frames yet."); done(false); return }
+        copyPicked(range.toList(), cut, done)
+    }
+
+    /** Why a copy to the clipboard came back empty: a file copied short, or a clipboard that does not read back. */
+    private sealed class ClipCopy {
+        object Made : ClipCopy()
+        class Short(val name: String) : ClipCopy()
+        object Wrong : ClipCopy()
     }
 
     /**
@@ -12462,95 +12627,110 @@ class CaptureActivity : Activity() {
      * clipboard as four frames in a row, and a cut of them is one reorder -- one
      * plan, one step of the film's history, one Undo -- exactly as a cut of a run is.
      *
-     * @return whether the copy was made and, for a cut, the frames were taken out
+     * The copies are made on the film's worker (runFilmEdit), and for a cut the
+     * reorder follows from their landing, so busy is held from the first copy to the
+     * last rename. [done] hears whether the copy was made and, for a cut, the frames
+     * were taken out.
      */
-    private fun copyPicked(picked: List<Int>, cut: Boolean): Boolean {
+    private fun copyPicked(picked: List<Int>, cut: Boolean, done: (Boolean) -> Unit = {}) {
         playing = false
-        if (blockedByWork(getString(if (cut) R.string.frames_busy_cut else R.string.frames_busy_copy))) return false
-        val dir = projectDir ?: return false
+        if (blockedByWork(getString(if (cut) R.string.frames_busy_cut else R.string.frames_busy_copy))) { done(false); return }
+        val dir = projectDir ?: run { done(false); return }
         val fs = frames()
         val range = PickOrders.clean(fs.size, picked)
-        if (range.isEmpty()) { say(getString(R.string.frames_no_frames)); return false }
+        if (range.isEmpty()) { say(getString(R.string.frames_no_frames)); done(false); return }
         val size = frameSize(fs[range.first()]) ?: run {
-            say(getString(R.string.frames_size_unreadable), warn = true); return false
+            say(getString(R.string.frames_size_unreadable), warn = true); done(false); return
         }
 
         val root = clipRoot()
-        root.listFiles()?.forEach { it.delete() }
-        var k = 0
-        // ⚠ Every copy is whole or absent, and every one is checked by length.
-        //
-        // The verification below counts files and decodes the manifest, and neither
-        // looks at a single byte. A copyTo that ran out of card left a TRUNCATED
-        // clip_0002.jpg -- the file exists, so the count was right, the manifest
-        // decoded, the check passed -- and for a CUT the original frames were then
-        // taken out of the film. The only copy of footage that cannot be reshot,
-        // silently short, on the one path this app has a comment saying is the reason
-        // the clipboard gets backed up at all.
-        var shortCopy: String? = null
-        for (i in range) {
-            k++
-            for (ext in SIDECARS) {
-                val src = File(dir, "frame_%04d.%s".format(i + 1, ext))
-                if (!src.exists()) continue
-                val dst = File(root, "clip_%04d.%s".format(k, ext))
-                if (!writeWholeOrNothing(dst) { src.copyTo(it, overwrite = true) } ||
-                    dst.length() != src.length()) shortCopy = src.name
-            }
-            // The exposure backup travels too, so "restore original exposure" still
-            // means something on the far side of a paste.
-            originalsDir()?.let { od ->
-                val o = File(od, "frame_%04d.jpg".format(i + 1))
-                if (o.exists()) {
-                    val dst = File(root, "clip_%04d.orig.jpg".format(k))
+        val originals = originalsDir()
+        val heldHolds = range.map { holdAt(it) }
+        val heldMeta = range.map { metaAt(it) }
+        val k = range.size
+        runFilmEdit<ClipCopy>({
+            root.listFiles()?.forEach { it.delete() }
+            var n = 0
+            // ⚠ Every copy is whole or absent, and every one is checked by length.
+            //
+            // The verification below counts files and decodes the manifest, and neither
+            // looks at a single byte. A copyTo that ran out of card left a TRUNCATED
+            // clip_0002.jpg -- the file exists, so the count was right, the manifest
+            // decoded, the check passed -- and for a CUT the original frames were then
+            // taken out of the film. The only copy of footage that cannot be reshot,
+            // silently short, on the one path this app has a comment saying is the reason
+            // the clipboard gets backed up at all.
+            var shortCopy: String? = null
+            for (i in range) {
+                n++
+                for (ext in SIDECARS) {
+                    val src = File(dir, "frame_%04d.%s".format(i + 1, ext))
+                    if (!src.exists()) continue
+                    val dst = File(root, "clip_%04d.%s".format(n, ext))
+                    if (!writeWholeOrNothing(dst) { src.copyTo(it, overwrite = true) } ||
+                        dst.length() != src.length()) shortCopy = src.name
+                }
+                // The exposure backup travels too, so "restore original exposure" still
+                // means something on the far side of a paste.
+                originals?.let { od ->
+                    val o = File(od, "frame_%04d.jpg".format(i + 1))
+                    if (o.exists()) {
+                        val dst = File(root, "clip_%04d.orig.jpg".format(n))
+                        if (!writeWholeOrNothing(dst) { o.copyTo(it, overwrite = true) } ||
+                            dst.length() != o.length()) shortCopy = o.name
+                    }
+                }
+                // And the exposure passes, so a pasted frame keeps them.
+                for ((d, tag, _) in Reorder.keptCompanions) {
+                    if (d == ".originals") continue
+                    val o = File(File(dir, d), "frame_%04d.jpg".format(i + 1))
+                    if (!o.exists()) continue
+                    val dst = File(root, "clip_%04d.%s.jpg".format(n, tag))
                     if (!writeWholeOrNothing(dst) { o.copyTo(it, overwrite = true) } ||
                         dst.length() != o.length()) shortCopy = o.name
                 }
             }
-            // And the exposure passes, so a pasted frame keeps them.
-            for ((d, tag, _) in Reorder.keptCompanions) {
-                if (d == ".originals") continue
-                val o = File(File(dir, d), "frame_%04d.jpg".format(i + 1))
-                if (!o.exists()) continue
-                val dst = File(root, "clip_%04d.%s.jpg".format(k, tag))
-                if (!writeWholeOrNothing(dst) { o.copyTo(it, overwrite = true) } ||
-                    dst.length() != o.length()) shortCopy = o.name
+            shortCopy?.let { name ->
+                root.listFiles()?.forEach { it.delete() }
+                return@runFilmEdit ClipCopy.Short(name)
+            }
+            File(root, "manifest.txt").writeText(
+                Clip.encodeManifest(Clip.Manifest(dir.name, size.w, size.h, heldHolds, heldMeta)))
+
+            // Read back through the same decoder a paste will use. A manifest that will
+            // not decode is a clipboard that cannot be pasted, and finding that out now
+            // is the difference between "nothing copied" and a cut with nowhere to go.
+            val back = runCatching { Clip.decodeManifest(File(root, "manifest.txt").readText()) }.getOrNull()
+            val landed = root.listFiles { f: File -> f.name.endsWith(".jpg") &&
+                !Passes.isCompanion(f.name) }?.size ?: 0
+            if (back == null || back.holds.size != k || landed != k) {
+                root.listFiles()?.forEach { it.delete() }
+                return@runFilmEdit ClipCopy.Wrong
+            }
+            ClipCopy.Made
+        }) { made ->
+            when (made) {
+                is ClipCopy.Short -> { say(getString(R.string.frames_copy_short, made.name), warn = true); done(false); return@runFilmEdit }
+                ClipCopy.Wrong -> { say(getString(R.string.frames_copy_wrong), warn = true); done(false); return@runFilmEdit }
+                ClipCopy.Made -> {}
+            }
+            if (!cut) {
+                say(resources.getQuantityString(R.plurals.frames_copied_size, k, k, size.toString()))
+                done(true)
+                return@runFilmEdit
+            }
+            // The frames that are left, in their order: for one run, exactly what
+            // Clip.orderAfterDelete gives. The frames taken out wait in the step.
+            // Nothing could change the film between the copies and here: busy was held.
+            FrameData.fit(frameMeta, holds.size)
+            val order = PickOrders.without(fs.size, range)
+            val newHolds = Clip.holdsAfter(order, holds.toList(), heldHolds)
+            applyOrder(dir, order, newHolds, FrameData.after(order, frameMeta, heldMeta),
+                    what = PickOrders.whatCut(range)) { ok ->
+                if (ok) say(resources.getQuantityString(R.plurals.frames_cut_said, k, k))
+                done(ok)
             }
         }
-        if (shortCopy != null) {
-            root.listFiles()?.forEach { it.delete() }
-            say(getString(R.string.frames_copy_short, shortCopy), warn = true)
-            return false
-        }
-        val heldHolds = range.map { holdAt(it) }
-        val heldMeta = range.map { metaAt(it) }
-        File(root, "manifest.txt").writeText(
-            Clip.encodeManifest(Clip.Manifest(dir.name, size.w, size.h, heldHolds, heldMeta)))
-
-        // Read back through the same decoder a paste will use. A manifest that will
-        // not decode is a clipboard that cannot be pasted, and finding that out now
-        // is the difference between "nothing copied" and a cut with nowhere to go.
-        val back = readClip()
-        val landed = root.listFiles { f: File -> f.name.endsWith(".jpg") &&
-            !Passes.isCompanion(f.name) }?.size ?: 0
-        if (back == null || back.holds.size != k || landed != k) {
-            root.listFiles()?.forEach { it.delete() }
-            say(getString(R.string.frames_copy_wrong), warn = true)
-            return false
-        }
-
-        if (!cut) {
-            say(resources.getQuantityString(R.plurals.frames_copied_size, k, k, size.toString()))
-            return true
-        }
-        // The frames that are left, in their order: for one run, exactly what
-        // Clip.orderAfterDelete gives. The frames taken out wait in the step.
-        val order = PickOrders.without(fs.size, range)
-        val newHolds = Clip.holdsAfter(order, holds.toList(), heldHolds)
-        if (!applyOrder(dir, order, newHolds, FrameData.after(order, frameMeta, heldMeta),
-                what = PickOrders.whatCut(range))) return false
-        say(resources.getQuantityString(R.plurals.frames_cut_said, k, k))
-        return true
     }
 
     /**
@@ -12558,18 +12738,18 @@ class CaptureActivity : Activity() {
      * Nothing is unlinked: the frames wait in the step, each with its raw, its
      * exposure backup, its hold and its data, for as long as Undo can reach it.
      */
-    private fun deletePicked(picked: List<Int>): Boolean {
+    private fun deletePicked(picked: List<Int>, done: (Boolean) -> Unit = {}) {
         playing = false
-        if (blockedByWork(getString(R.string.frames_busy_delete))) return false
-        val dir = projectDir ?: return false
+        if (blockedByWork(getString(R.string.frames_busy_delete))) { done(false); return }
+        val dir = projectDir ?: run { done(false); return }
         val n = frames().size
         val gone = PickOrders.clean(n, picked)
-        if (gone.isEmpty()) return false
+        if (gone.isEmpty()) { done(false); return }
         FrameData.fit(frameMeta, holds.size)
         val order = PickOrders.without(n, gone)
-        return applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
+        applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
             FrameData.after(order, frameMeta, emptyList()), fromClipboard = false,
-            what = PickOrders.whatDelete(gone))
+            what = PickOrders.whatDelete(gone), done = done)
     }
 
     /**
@@ -12577,43 +12757,47 @@ class CaptureActivity : Activity() {
      * position, as the film stands; the film's length for its end), in the order
      * they stood. One reorder, so each frame's hold, data, raw and backups go with it.
      */
-    private fun movePicked(picked: List<Int>, gap: Int): Boolean {
+    private fun movePicked(picked: List<Int>, gap: Int, done: (Boolean) -> Unit = {}) {
         playing = false
-        if (blockedByWork(getString(R.string.frames_busy_move))) return false
-        val dir = projectDir ?: return false
+        if (blockedByWork(getString(R.string.frames_busy_move))) { done(false); return }
+        val dir = projectDir ?: run { done(false); return }
         val n = frames().size
         val moving = PickOrders.clean(n, picked)
-        if (moving.isEmpty()) return false
-        if (moving.size == n) { say(getString(R.string.range_whole)); return false }
+        if (moving.isEmpty()) { done(false); return }
+        if (moving.size == n) { say(getString(R.string.range_whole)); done(false); return }
         val at = gap.coerceIn(0, n)
         val order = PickOrders.move(n, moving, at)
-        if (order == Clip.identity(n)) { say(getString(R.string.frames_already_there)); return false }
+        if (order == Clip.identity(n)) { say(getString(R.string.frames_already_there)); done(false); return }
         FrameData.fit(frameMeta, holds.size)
-        if (!applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
+        applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
                 FrameData.after(order, frameMeta, emptyList()), fromClipboard = false,
-                what = PickOrders.whatMove(moving, at))) return false
-        reviewIndex = PickOrders.landing(n, moving, at).coerceIn(0, maxOf(0, n - 1))
-        showReviewFrame()
-        return true
+                what = PickOrders.whatMove(moving, at)) { ok ->
+            if (ok) {
+                reviewIndex = PickOrders.landing(n, moving, at).coerceIn(0, maxOf(0, n - 1))
+                showReviewFrame()
+            }
+            done(ok)
+        }
     }
 
     // ------------------------------------------------- reverse a run (12-15)
 
     /** Reverse › Flip in place: [picked] turned round in their places. One reorder, one step. */
-    private fun reversePicked(picked: List<Int>): Boolean {
+    private fun reversePicked(picked: List<Int>, done: (Boolean) -> Unit = {}) {
         playing = false
-        if (blockedByWork(getString(R.string.reverse_busy))) return false
-        val dir = projectDir ?: return false
+        if (blockedByWork(getString(R.string.reverse_busy))) { done(false); return }
+        val dir = projectDir ?: run { done(false); return }
         val n = frames().size
         val run = PickOrders.clean(n, picked)
-        if (run.size < 2) { say(getString(R.string.reverse_two)); return false }
+        if (run.size < 2) { say(getString(R.string.reverse_two)); done(false); return }
         val order = PickOrders.reverse(n, run)
         FrameData.fit(frameMeta, holds.size)
-        if (!applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
+        applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
                 FrameData.after(order, frameMeta, emptyList()), fromClipboard = false,
-                what = PickOrders.whatReverse(run))) return false
-        showReviewFrame()
-        return true
+                what = PickOrders.whatReverse(run)) { ok ->
+            if (ok) showReviewFrame()
+            done(ok)
+        }
     }
 
     /**
@@ -12623,20 +12807,21 @@ class CaptureActivity : Activity() {
      * placed by one reorder, as an insert is: killed while staging, the next open
      * clears the copies and the film is as it was.
      */
-    private fun reversedCopyPicked(picked: List<Int>): Boolean {
+    private fun reversedCopyPicked(picked: List<Int>, done: (Boolean) -> Unit = {}) {
         playing = false
-        if (blockedByWork(getString(R.string.reverse_busy))) return false
-        val dir = projectDir ?: return false
+        if (blockedByWork(getString(R.string.reverse_busy))) { done(false); return }
+        val dir = projectDir ?: run { done(false); return }
         val fs = frames()
         val n = fs.size
         val run = PickOrders.clean(n, picked)
         val (order, sources) = PickOrders.reversedCopy(n, run)
-        if (sources.isEmpty()) { say(getString(R.string.reverse_two)); return false }
-        // Before anything is staged: a plan still pending would place new_ names of its own.
-        if (!earlierEditSettled(dir)) { say(holdNotice(dir), warn = true); return false }
-        val failed = runCatching {
-            sources.forEachIndexed { i, p ->
-                val stem = fs[p].name.removeSuffix(".jpg")
+        if (sources.isEmpty()) { say(getString(R.string.reverse_two)); done(false); return }
+        // The copies are staged on the film's worker, after applyOrder has made sure no
+        // earlier plan is pending (it would place new_ names of its own). A copy that
+        // fails there is put back by the recovery a failed clipboard copy gets.
+        val stems = sources.map { fs[it].name.removeSuffix(".jpg") }
+        val stage = {
+            stems.forEachIndexed { i, stem ->
                 for (ext in SIDECARS) {
                     val src = File(dir, "$stem.$ext")
                     if (!src.exists()) continue
@@ -12649,20 +12834,17 @@ class CaptureActivity : Activity() {
                     if (o.exists()) o.copyTo(File(dir, "$d/new_%04d.jpg".format(i + 1)), overwrite = true)
                 }
             }
-        }.exceptionOrNull()
-        if (failed != null) {
-            android.util.Log.e("komadori", "reversed copy failed: $failed")
-            Reorder.recover(sequenceFs(dir))
-            say(getString(R.string.edit_put_back), warn = true)
-            return false
         }
         FrameData.fit(frameMeta, holds.size)
-        if (!applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), sources.map { holds[it] }),
+        applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), sources.map { holds[it] }),
                 FrameData.after(order, frameMeta, sources.map { frameMeta[it] }), fromClipboard = false,
-                what = PickOrders.whatReversedCopy(run))) return false
-        reviewIndex = (run.last() + 1).coerceIn(0, maxOf(0, frameCount - 1))
-        showReviewFrame()
-        return true
+                what = PickOrders.whatReversedCopy(run), stage = stage) { ok ->
+            if (ok) {
+                reviewIndex = (run.last() + 1).coerceIn(0, maxOf(0, frameCount - 1))
+                showReviewFrame()
+            }
+            done(ok)
+        }
     }
 
     /** Hold every frame of [picked] for [value] beats: one step, the same edit a hold has always been. */
@@ -12689,18 +12871,19 @@ class CaptureActivity : Activity() {
      * silently, at any log level. The export would not complain; the film would
      * simply be wrong.
      */
-    private fun pasteClip(gap: Int? = null): Boolean {
+    private fun pasteClip(gap: Int? = null, done: (Boolean) -> Unit = {}) {
         playing = false
-        if (blockedByWork("paste")) return false
-        val dir = projectDir ?: return false
-        val clip = readClip() ?: run { say(getString(R.string.paste_nothing)); return false }
+        if (blockedByWork("paste")) { done(false); return }
+        val dir = projectDir ?: run { done(false); return }
+        val clip = readClip() ?: run { say(getString(R.string.paste_nothing)); done(false); return }
         val fs = frames()
 
         if (fs.isNotEmpty()) {
             val here = frameSize(fs[0])
             if (here == null) {
                 say(getString(R.string.paste_size_unreadable), warn = true)
-                return false
+                done(false)
+                return
             }
             if (!Clip.fitsFilm(here, clip.width, clip.height)) {
                 show(AlertDialog.Builder(this)
@@ -12709,7 +12892,8 @@ class CaptureActivity : Activity() {
                         getString(R.string.paste_size_mismatch,
                             "${clip.width}x${clip.height}", clip.from, here.toString()))
                     .setNegativeButton(R.string.close, null))
-                return false
+                done(false)
+                return
             }
         }
 
@@ -12720,18 +12904,22 @@ class CaptureActivity : Activity() {
         val order = Clip.orderAfterPaste(fs.size, at, clip.holds.size)
         val newHolds = Clip.holdsAfter(order, holds.toList(), clip.holds)
         val pastedMeta = Clip.metaForPaste(clip.meta, sameFilm = clip.from == dir.name) { voiceFile(dir, it).isFile }
-        if (!applyOrder(dir, order, newHolds, FrameData.after(order, frameMeta, pastedMeta),
-                what = History.What(History.Kind.PASTE, listOf(at + 1, at + clip.holds.size)))) return false
-        reviewIndex = at
-        // applyOrder painted the old place; the picture, the count and the strip follow
-        // the index here, before the line below is written, so it is not written over.
-        if (reviewOpen()) showReviewFrame()
-        val adopted = if (fs.isEmpty()) adoptFirstFrameSize(reopen = true) else null
-        // At the start there is no frame before it to name.
-        val pasted = if (at == 0) resources.getQuantityString(R.plurals.pasted_start, clip.holds.size, clip.holds.size)
-            else resources.getQuantityString(R.plurals.pasted_after, clip.holds.size, clip.holds.size, at)
-        say(pasted + (adopted?.let { getString(R.string.pasted_size, it) } ?: ""))
-        return true
+        // The clipboard's copies into the film are made on the film's worker, with the
+        // renames: applyOrder stages them first.
+        applyOrder(dir, order, newHolds, FrameData.after(order, frameMeta, pastedMeta),
+                what = History.What(History.Kind.PASTE, listOf(at + 1, at + clip.holds.size))) { ok ->
+            if (!ok) { done(false); return@applyOrder }
+            reviewIndex = at
+            // applyOrder painted the old place; the picture, the count and the strip follow
+            // the index here, before the line below is written, so it is not written over.
+            if (reviewOpen()) showReviewFrame()
+            val adopted = if (fs.isEmpty()) adoptFirstFrameSize(reopen = true) else null
+            // At the start there is no frame before it to name.
+            val pasted = if (at == 0) resources.getQuantityString(R.plurals.pasted_start, clip.holds.size, clip.holds.size)
+                else resources.getQuantityString(R.plurals.pasted_after, clip.holds.size, clip.holds.size, at)
+            say(pasted + (adopted?.let { getString(R.string.pasted_size, it) } ?: ""))
+            done(true)
+        }
     }
 
     /**
@@ -12780,9 +12968,9 @@ class CaptureActivity : Activity() {
      * Undo takes back. The film the frames came from is not touched by it -- a copy
      * never changed it, and a cut was a finished step of its own before this began.
      */
-    private fun pasteIntoFilm(target: File): Boolean {
-        if (!openFilmForPaste(target)) return false
-        return pasteClip(frames().size)
+    private fun pasteIntoFilm(target: File, done: (Boolean) -> Unit = {}) {
+        if (!openFilmForPaste(target)) { done(false); return }
+        pasteClip(frames().size, done)
     }
 
     private var framesPage: FramesPage? = null
@@ -12823,14 +13011,14 @@ class CaptureActivity : Activity() {
                 if (play && !playing) togglePlay()
             }
             override fun clipCount() = readClip()?.holds?.size ?: 0
-            override fun copy(picked: List<Int>) = copyPicked(picked, cut = false)
-            override fun cut(picked: List<Int>) = copyPicked(picked, cut = true)
-            override fun delete(picked: List<Int>) = deletePicked(picked)
-            override fun move(picked: List<Int>, gap: Int) = movePicked(picked, gap)
+            override fun copy(picked: List<Int>, done: (Boolean) -> Unit) = copyPicked(picked, cut = false, done)
+            override fun cut(picked: List<Int>, done: (Boolean) -> Unit) = copyPicked(picked, cut = true, done)
+            override fun delete(picked: List<Int>, done: (Boolean) -> Unit) = deletePicked(picked, done)
+            override fun move(picked: List<Int>, gap: Int, done: (Boolean) -> Unit) = movePicked(picked, gap, done)
             override fun setHold(picked: List<Int>, value: Int) = holdPicked(picked, value)
-            override fun reverse(picked: List<Int>) = reversePicked(picked)
-            override fun reversedCopy(picked: List<Int>) = reversedCopyPicked(picked)
-            override fun paste(gap: Int) = pasteClip(gap)
+            override fun reverse(picked: List<Int>, done: (Boolean) -> Unit) = reversePicked(picked, done)
+            override fun reversedCopy(picked: List<Int>, done: (Boolean) -> Unit) = reversedCopyPicked(picked, done)
+            override fun paste(gap: Int, done: (Boolean) -> Unit) = pasteClip(gap, done)
             override fun canUndo() = historyState.undo != null
             override fun undo(): String? = if (undoEdit()) historyLine else null
             override fun films() = allProjects().map {
@@ -12838,7 +13026,7 @@ class CaptureActivity : Activity() {
                     frameCountIn(it), it == projectDir)
             }
             override fun poster(dir: File) = catalogThumb(dir)
-            override fun pasteInto(dir: File) = pasteIntoFilm(dir)
+            override fun pasteInto(dir: File, done: (Boolean) -> Unit) = pasteIntoFilm(dir, done)
             override fun openFilm(dir: File) = openFilmForPaste(dir)
         }) { framesPage = null }
         framesPage = page
@@ -12886,12 +13074,14 @@ class CaptureActivity : Activity() {
         val order = Clip.orderAfterMove(n, range.first, range.last, dest)
         if (order == Clip.identity(n)) { say("The run is already there"); return }
         val newHolds = Clip.holdsAfter(order, holds.toList(), emptyList())
-        if (!applyOrder(dir, order, newHolds, what = History.What(History.Kind.MOVE_RANGE,
-                listOf(range.first + 1, range.last + 1, reviewIndex + 1)))) return
-        reviewIndex = dest
-        // As after a paste: the picture follows the index before the line is written.
-        if (reviewOpen()) showReviewFrame()
-        say("Moved ${range.last - range.first + 1} frames")
+        applyOrder(dir, order, newHolds, what = History.What(History.Kind.MOVE_RANGE,
+                listOf(range.first + 1, range.last + 1, reviewIndex + 1))) { ok ->
+            if (!ok) return@applyOrder
+            reviewIndex = dest
+            // As after a paste: the picture follows the index before the line is written.
+            if (reviewOpen()) showReviewFrame()
+            say("Moved ${range.last - range.first + 1} frames")
+        }
     }
 
     /**
@@ -12905,6 +13095,12 @@ class CaptureActivity : Activity() {
      * are stable identities, so from that moment the operation can always be either
      * finished exactly or rolled back exactly. The plan is written between the two,
      * which is what tells the difference apart on the next open.
+     *
+     * The checks and the bookkeeping run here; the copies, the renames, the plan and the
+     * history run on the film's worker (runFilmEdit), and [done] hears whether the edit
+     * went through once it has landed and the screen shows the film as it now stands.
+     * Nothing after the call may assume the edit has happened: what follows it goes in
+     * [done]. A refusal before anything is staged answers [done] at once.
      */
     private fun applyOrder(
         dir: File,
@@ -12917,75 +13113,90 @@ class CaptureActivity : Activity() {
         what: History.What,
         // A kept cut brought back: its step, whose park the brought-in frames come out of.
         take: Int? = null,
-    ): Boolean {
+        // Staging of new_ frames of the edit's own, run on the worker after the
+        // clipboard's; a throw from it puts the film back as a failed copy does.
+        stage: (() -> Unit)? = null,
+        // Waited for where it is asked; see runFilmEdit.
+        awaited: Boolean = false,
+        done: (Boolean) -> Unit = {},
+    ) {
         val clipCount = if (fromClipboard) order.count { it < 0 } else 0
         // An earlier edit whose timing or history could not be written is finished
         // first, before the clipboard is staged under new_ names its plan might place.
-        if (!earlierEditSettled(dir)) { say(holdNotice(dir), warn = true); return false }
+        if (!earlierEditSettled(dir)) { say(holdNotice(dir), warn = true); done(false); return }
         invalidateAim("frames were reordered")
         noteRenumbered()
         mutationGeneration++
         clearMarks()
 
-        val copyFailed = runCatching {
-            val root = clipRoot()
-            for (k in 1..clipCount) {
-                for (ext in SIDECARS) {
-                    val src = File(root, "clip_%04d.%s".format(k, ext))
-                    if (!src.exists()) continue
-                    val dst = File(dir, "new_%04d.%s".format(k, ext))
-                    src.copyTo(dst, overwrite = true)
-                    // Checked by length, as the cut's copies are. This side already
-                    // aborts into the recovery when copyTo throws, which it does on a
-                    // full card -- so this is closing the class rather than a failure
-                    // anyone has produced. But the cut proved that counting files and
-                    // decoding a manifest can both pass over a short one, and a frame
-                    // entering the film unverified is the thing this app exists not
-                    // to allow.
-                    if (dst.length() != src.length())
-                        error("${src.name} copied short: ${dst.length()} of ${src.length()}")
-                }
-                // Straight into the originals directory under the staging stem, so
-                // moveDerived carries it to the final name with everything else.
-                originalsDir()?.let { od ->
-                    val o = File(root, "clip_%04d.orig.jpg".format(k))
-                    if (o.exists()) o.copyTo(File(od, "new_%04d.jpg".format(k)), overwrite = true)
-                }
-                for ((d, tag, _) in Reorder.keptCompanions) {
-                    if (d == ".originals") continue
-                    val o = File(root, "clip_%04d.%s.jpg".format(k, tag))
-                    if (o.exists()) o.copyTo(File(File(dir, d).apply { mkdirs() }, "new_%04d.jpg".format(k)), overwrite = true)
-                }
-            }
-        }.exceptionOrNull()
-
-        // The renames, the plan, the history and the timing, in the order that keeps
-        // them in step across a kill at any point; see Reorder and History for the
-        // invariant and the tests. What the edit takes out waits in its history step.
+        // Resolved here, on this thread, and handed to the worker: both read projectDir.
+        val root = clipRoot()
+        val originals = originalsDir()
         FrameData.fit(frameMeta, holds.size)
-        val outcome = if (copyFailed != null)
-            Reorder.Outcome.Failed(copyFailed.toString(), Reorder.recover(sequenceFs(dir)))
-        else History.edit(sequenceFs(dir), what, order, holds.toList(), frameMeta.toList(),
-            newHolds, newMeta, commitTiming, take = take, at = System.currentTimeMillis())
+        val oldHolds = holds.toList()
+        val oldMeta = frameMeta.toList()
+        val at = System.currentTimeMillis()
+        runFilmEdit({
+            val copyFailed = runCatching {
+                for (k in 1..clipCount) {
+                    for (ext in SIDECARS) {
+                        val src = File(root, "clip_%04d.%s".format(k, ext))
+                        if (!src.exists()) continue
+                        val dst = File(dir, "new_%04d.%s".format(k, ext))
+                        src.copyTo(dst, overwrite = true)
+                        // Checked by length, as the cut's copies are. This side already
+                        // aborts into the recovery when copyTo throws, which it does on a
+                        // full card -- so this is closing the class rather than a failure
+                        // anyone has produced. But the cut proved that counting files and
+                        // decoding a manifest can both pass over a short one, and a frame
+                        // entering the film unverified is the thing this app exists not
+                        // to allow.
+                        if (dst.length() != src.length())
+                            error("${src.name} copied short: ${dst.length()} of ${src.length()}")
+                    }
+                    // Straight into the originals directory under the staging stem, so
+                    // moveDerived carries it to the final name with everything else.
+                    originals?.let { od ->
+                        val o = File(root, "clip_%04d.orig.jpg".format(k))
+                        if (o.exists()) o.copyTo(File(od, "new_%04d.jpg".format(k)), overwrite = true)
+                    }
+                    for ((d, tag, _) in Reorder.keptCompanions) {
+                        if (d == ".originals") continue
+                        val o = File(root, "clip_%04d.%s.jpg".format(k, tag))
+                        if (o.exists()) o.copyTo(File(File(dir, d).apply { mkdirs() }, "new_%04d.jpg".format(k)), overwrite = true)
+                    }
+                }
+                stage?.invoke()
+            }.exceptionOrNull()
 
-        if (outcome is Reorder.Outcome.Failed) {
-            android.util.Log.e("komadori", "range edit failed: ${outcome.reason}")
-            noteRecovery(outcome.recovered)
-            loadTimings()
+            // The renames, the plan, the history and the timing, in the order that keeps
+            // them in step across a kill at any point; see Reorder and History for the
+            // invariant and the tests. What the edit takes out waits in its history step.
+            if (copyFailed != null)
+                Reorder.Outcome.Failed(copyFailed.toString(), Reorder.recover(sequenceFs(dir)))
+            else History.edit(sequenceFs(dir), what, order, oldHolds, oldMeta,
+                newHolds, newMeta, commitTiming, take = take, at = at)
+        }, awaited) { outcome ->
+            if (outcome is Reorder.Outcome.Failed) {
+                android.util.Log.e("komadori", "range edit failed: ${outcome.reason}")
+                noteRecovery(outcome.recovered)
+                loadTimings()
+                frameCount = frames().size
+                showReviewFrame()
+                refreshHistory()
+                say(getString(R.string.edit_put_back), warn = true)
+                done(false)
+                return@runFilmEdit
+            }
+
             frameCount = frames().size
+            reviewIndex = reviewIndex.coerceIn(0, maxOf(0, frameCount - 1))
+            clearOnionCache()
+            refreshHistory("")
             showReviewFrame()
-            refreshHistory()
-            say(getString(R.string.edit_put_back), warn = true)
-            return false
+            refreshOnion()
+            done(true)
         }
-
-        frameCount = frames().size
-        reviewIndex = reviewIndex.coerceIn(0, maxOf(0, frameCount - 1))
-        clearOnionCache()
-        refreshHistory("")
-        showReviewFrame()
-        refreshOnion()
-        return true
     }
 
     /**
@@ -12993,14 +13204,22 @@ class CaptureActivity : Activity() {
      * once the frames are in their new order -- not before.
      */
     private val commitTiming: (List<Int>, List<FrameMeta>) -> Boolean = { h, m ->
-        // The holds in hand are now the plan's own.
-        planTimingUnknown = false
-        holds.clear()
-        holds.addAll(h)
-        frameMeta.clear()
-        frameMeta.addAll(m)
-        saveTimings()
-        !timingWriteFailed
+        // Called from the edit's worker once the frames are in their new order: the
+        // holds and data are the screen's, read on its thread, so they change there,
+        // and the worker waits for the timing to be written before it goes on.
+        filmEdits.onMainAndWait {
+            committingEdit = true
+            try {
+                // The holds in hand are now the plan's own.
+                planTimingUnknown = false
+                holds.clear()
+                holds.addAll(h)
+                frameMeta.clear()
+                frameMeta.addAll(m)
+                saveTimings()
+                !timingWriteFailed
+            } finally { committingEdit = false }
+        }
     }
 
     /**
@@ -13517,12 +13736,12 @@ class CaptureActivity : Activity() {
      * Scene [k] changes places with its neighbour: one reorder, so every frame's hold,
      * data, raw and backups go with it, and one step of history.
      */
-    private fun moveScene(k: Int, earlier: Boolean): Boolean {
+    private fun moveScene(k: Int, earlier: Boolean) {
         playing = false
-        if (blockedByWork(getString(R.string.scene_busy))) return false
-        val dir = projectDir ?: return false
+        if (blockedByWork(getString(R.string.scene_busy))) return
+        val dir = projectDir ?: return
         val list = scenes()
-        val mv = Scenes.move(list, k, earlier) ?: return false
+        val mv = Scenes.move(list, k, earlier) ?: return
         val n = frames().size
         val order = PickOrders.move(n, mv.picked, mv.gap)
         val meta = frameMeta.toMutableList()
@@ -13530,13 +13749,14 @@ class CaptureActivity : Activity() {
         // join whichever scene they land behind and stop being a scene at all.
         if (Scenes.moveNamesOpening(list, k, earlier) && meta.isNotEmpty())
             meta[0] = meta[0].copy(scene = getString(R.string.scene_opening))
-        if (!applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
+        applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), emptyList()),
                 FrameData.after(order, meta, emptyList()), fromClipboard = false,
-                what = PickOrders.whatMove(mv.picked, mv.gap))) return false
-        reviewIndex = PickOrders.landing(n, mv.picked, mv.gap).coerceIn(0, maxOf(0, n - 1))
-        showReviewFrame()
-        say(getString(if (earlier) R.string.scene_moved_earlier else R.string.scene_moved_later, sceneName(list[k])))
-        return true
+                what = PickOrders.whatMove(mv.picked, mv.gap)) { ok ->
+            if (!ok) return@applyOrder
+            reviewIndex = PickOrders.landing(n, mv.picked, mv.gap).coerceIn(0, maxOf(0, n - 1))
+            showReviewFrame()
+            say(getString(if (earlier) R.string.scene_moved_earlier else R.string.scene_moved_later, sceneName(list[k])))
+        }
     }
 
     /**
@@ -13573,12 +13793,15 @@ class CaptureActivity : Activity() {
             // Reverse (12-15), on a marked run of two or more.
             if (marked && count >= 2) {
                 acts += MenuItem(getString(R.string.range_reverse, range.first + 1, range.last + 1)) {
-                    if (reversePicked(range.toList()))
-                        say(resources.getQuantityString(R.plurals.frames_reversed, count, count))
+                    reversePicked(range.toList()) { ok ->
+                        if (ok) say(resources.getQuantityString(R.plurals.frames_reversed, count, count))
+                    }
                 }
                 acts += MenuItem(getString(R.string.range_reverse_copy, range.first + 1, range.last + 1)) {
-                    if (reversedCopyPicked(range.toList())) say(resources.getQuantityString(
-                        R.plurals.frames_reversed_copy, count - 1, count - 1, range.last + 1))
+                    reversedCopyPicked(range.toList()) { ok ->
+                        if (ok) say(resources.getQuantityString(
+                            R.plurals.frames_reversed_copy, count - 1, count - 1, range.last + 1))
+                    }
                 }
             }
         }
@@ -13641,12 +13864,14 @@ class CaptureActivity : Activity() {
         val n = frames().size
         if (at !in 1 until n) return
         FrameData.fit(frameMeta, holds.size)
-        if (!applyOrder(dir, (0 until at).toList(), holds.take(at), frameMeta.take(at), fromClipboard = false,
-                what = History.What(History.Kind.CUT_BACK, listOf(at, n)))) return
-        reviewIndex = at - 1
-        closeReview()
-        val k = n - at
-        say(resources.getQuantityString(R.plurals.cut_back_done, k, k, at))
+        applyOrder(dir, (0 until at).toList(), holds.take(at), frameMeta.take(at), fromClipboard = false,
+                what = History.What(History.Kind.CUT_BACK, listOf(at, n))) { ok ->
+            if (!ok) return@applyOrder
+            reviewIndex = at - 1
+            closeReview()
+            val k = n - at
+            say(resources.getQuantityString(R.plurals.cut_back_done, k, k, at))
+        }
     }
 
     /**
@@ -13692,7 +13917,7 @@ class CaptureActivity : Activity() {
         if (c.isTake) {
             showMenuInBar(cutRow(c), listOf(
                 MenuItem(getString(R.string.kept_take_put_back, at + 1)) {
-                    if (swapTake(at, 0, c)) say(getString(R.string.kept_take_back, Takes.numberOfKept(c) ?: 0))
+                    swapTake(at, 0, c) { ok -> if (ok) say(getString(R.string.kept_take_back, Takes.numberOfKept(c) ?: 0)) }
                 },
                 MenuItem(getString(R.string.kept_cut_drop)) { confirmDropCut(c) }))
             return
@@ -13726,11 +13951,13 @@ class CaptureActivity : Activity() {
         val at = minOf(c.after, n)
         FrameData.fit(frameMeta, holds.size)
         val order = (0 until at).toList() + (1..c.count).map { -it }
-        if (!applyOrder(dir, order, holds.take(at) + c.holds, frameMeta.take(at) + c.meta, fromClipboard = false,
-                what = History.What(History.Kind.CUT_SWAP, listOf(at, c.count, n - at)), take = c.id)) return
-        reviewIndex = at.coerceAtMost(frameCount - 1)
-        showReviewFrame()
-        say(resources.getQuantityString(R.plurals.bring_back_done, c.count, c.count))
+        applyOrder(dir, order, holds.take(at) + c.holds, frameMeta.take(at) + c.meta, fromClipboard = false,
+                what = History.What(History.Kind.CUT_SWAP, listOf(at, c.count, n - at)), take = c.id) { ok ->
+            if (!ok) return@applyOrder
+            reviewIndex = at.coerceAtMost(frameCount - 1)
+            showReviewFrame()
+            say(resources.getQuantityString(R.plurals.bring_back_done, c.count, c.count))
+        }
     }
 
     private fun confirmDropCut(c: History.Cut) {
@@ -13842,13 +14069,15 @@ class CaptureActivity : Activity() {
      * went: a delete that was refused, or put back, has nothing to undo and has
      * already said why.
      */
-    private fun deleteWithUndo() {
+    private fun deleteWithUndo(done: (Boolean) -> Unit = {}) {
         haltPlayback()
         val before = frames().size
         val number = reviewIndex + 1
-        deleteCurrent()
-        if (frames().size == before - 1 && reviewBar.visibility == View.VISIBLE && !bare)
-            reviewUi.showUndo(getString(R.string.review_deleted, number))
+        deleteCurrent { ok ->
+            if (ok && frames().size == before - 1 && reviewBar.visibility == View.VISIBLE && !bare)
+                reviewUi.showUndo(getString(R.string.review_deleted, number))
+            done(ok)
+        }
     }
 
     // ------------------------------------------------- one frame, to anywhere
@@ -13875,19 +14104,20 @@ class CaptureActivity : Activity() {
      * picture is known by its length and timestamp, which a rename keeps, and the
      * line that is said is the one that is true.
      *
-     * @return true when the frame is now at [to]
+     * [done] hears true once the frame is at [to], after the move has landed; a move
+     * refused before anything was staged answers at once.
      */
-    private fun moveFrameTo(from: Int, to: Int): Boolean {
+    private fun moveFrameTo(from: Int, to: Int, done: (Boolean) -> Unit = {}) {
         haltPlayback()
-        if (blockedByWork("move it")) return false
-        val dir = projectDir ?: return false
+        if (blockedByWork("move it")) { done(false); return }
+        val dir = projectDir ?: run { done(false); return }
         val before = frames()
         val n = before.size
         if (from !in 0 until n || to !in 0 until n) {
-            say(getString(R.string.move_out_of_range, n)); return false
+            say(getString(R.string.move_out_of_range, n)); done(false); return
         }
         val order = StripDrag.order(n, from, to)
-        if (order == null) { say(getString(R.string.drag_stays, from + 1)); return false }
+        if (order == null) { say(getString(R.string.drag_stays, from + 1)); done(false); return }
 
         // Read before applyOrder clears it, so the message can say it was cancelled.
         val wasAimed = aim != Aim.APPEND
@@ -13896,30 +14126,31 @@ class CaptureActivity : Activity() {
         val newMeta = FrameData.after(order, frameMeta, emptyList())
         val was = before.map { it.length() to it.lastModified() }
 
-        val ok = applyOrder(dir, order, newHolds, newMeta,
-            what = History.What(History.Kind.MOVE_FRAME, listOf(from + 1, to + 1)))
-
-        val now = frames().map { it.length() to it.lastModified() }
-        val inNewOrder = now == order.map { was[it] }
-        if (!ok) {
-            android.util.Log.e("komadori", "move ${from + 1} -> ${to + 1} failed: " +
-                "untouched=${now == was} finished=$inNewOrder (${now.size} of $n frames)")
-            when {
-                now == was -> say(getString(R.string.move_failed_untouched, from + 1), warn = true)
-                inNewOrder -> {
-                    reviewIndex = to
-                    showReviewFrame()
-                    say(getString(R.string.move_finished_late, from + 1, to + 1), warn = true)
+        applyOrder(dir, order, newHolds, newMeta,
+            what = History.What(History.Kind.MOVE_FRAME, listOf(from + 1, to + 1))) { ok ->
+            val now = frames().map { it.length() to it.lastModified() }
+            val inNewOrder = now == order.map { was[it] }
+            if (!ok) {
+                android.util.Log.e("komadori", "move ${from + 1} -> ${to + 1} failed: " +
+                    "untouched=${now == was} finished=$inNewOrder (${now.size} of $n frames)")
+                when {
+                    now == was -> say(getString(R.string.move_failed_untouched, from + 1), warn = true)
+                    inNewOrder -> {
+                        reviewIndex = to
+                        showReviewFrame()
+                        say(getString(R.string.move_finished_late, from + 1, to + 1), warn = true)
+                    }
+                    else -> say(getString(R.string.move_failed_check), warn = true)
                 }
-                else -> say(getString(R.string.move_failed_check), warn = true)
+                done(inNewOrder && now != was)
+                return@applyOrder
             }
-            return inNewOrder && now != was
+            reviewIndex = to
+            showReviewFrame()
+            say(getString(R.string.move_done, from + 1, to + 1) +
+                if (wasAimed) getString(R.string.move_aim_cancelled) else "")
+            done(true)
         }
-        reviewIndex = to
-        showReviewFrame()
-        say(getString(R.string.move_done, from + 1, to + 1) +
-            if (wasAimed) getString(R.string.move_aim_cancelled) else "")
-        return true
     }
 
     /** "Move to…": ask for a frame number, then move there the way a drag does. */
@@ -17690,13 +17921,14 @@ class CaptureActivity : Activity() {
                     markOut = (parts[1] - 1).coerceIn(0, fs.lastIndex)
                     scope = Scope.RANGE
                     reviewIndex = markIn ?: 0
-                    copyRange(cut = cut)
-                    val clip = readClip()
-                    android.util.Log.i("komadori.range",
-                        "${if (cut) "cut" else "copied"} $spec from " +
-                        "'${projectDir?.name}': clipboard holds " +
-                        "${clip?.holds?.size ?: 0} frame(s) at " +
-                        "${clip?.width}x${clip?.height}, sequence now ${frames().size}")
+                    copyRange(cut = cut) {
+                        val clip = readClip()
+                        android.util.Log.i("komadori.range",
+                            "${if (cut) "cut" else "copied"} $spec from " +
+                            "'${projectDir?.name}': clipboard holds " +
+                            "${clip?.holds?.size ?: 0} frame(s) at " +
+                            "${clip?.width}x${clip?.height}, sequence now ${frames().size}")
+                    }
                 }
             }, 4500)
         }
@@ -17711,13 +17943,14 @@ class CaptureActivity : Activity() {
                     val fs = frames()
                     reviewIndex = (at - 1).coerceIn(0, maxOf(0, fs.lastIndex))
                     val before = fs.size
-                    pasteClip()
                     // Says what the sequence became, not that a paste happened: a
                     // refused paste -- a clipboard of a different frame size -- also
-                    // returns normally, and the count is what tells the two apart.
-                    android.util.Log.i("komadori.range",
-                        "paste into '${projectDir?.name}' after frame $at: " +
-                        "$before -> ${frames().size} frame(s)")
+                    // answers, and the count is what tells the two apart.
+                    pasteClip {
+                        android.util.Log.i("komadori.range",
+                            "paste into '${projectDir?.name}' after frame $at: " +
+                            "$before -> ${frames().size} frame(s)")
+                    }
                 }
             }, 5000)
         }
@@ -17732,10 +17965,11 @@ class CaptureActivity : Activity() {
                 if (parts.size != 2) {
                     android.util.Log.e("komadori.range", "bad dragmove '$dragWanted' (want \"from-to\", 1-based)")
                 } else {
-                    val moved = moveFrameTo(parts[0] - 1, parts[1] - 1)
-                    android.util.Log.i("komadori.range",
-                        "dragmove ${parts[0]} -> ${parts[1]}: ${if (moved) "moved" else "not moved"}, " +
-                        "${frames().size} frame(s)")
+                    moveFrameTo(parts[0] - 1, parts[1] - 1) { moved ->
+                        android.util.Log.i("komadori.range",
+                            "dragmove ${parts[0]} -> ${parts[1]}: ${if (moved) "moved" else "not moved"}, " +
+                            "${frames().size} frame(s)")
+                    }
                 }
             }, 5200)
         }
