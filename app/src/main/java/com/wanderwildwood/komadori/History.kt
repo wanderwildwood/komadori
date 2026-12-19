@@ -299,6 +299,21 @@ object History {
 
     fun readStep(fs: Reorder.Fs, id: Int): Step? = fs.read(stepFile(id))?.let { decodeStep(it) }
 
+    /**
+     * Every narration line number a step on disk names, done or undone, kept cuts and
+     * takes included; null when any step cannot be read, so nothing is judged unnamed
+     * on a history only partly seen.
+     */
+    fun voicesNamed(fs: Reorder.Fs): Set<Int>? {
+        val out = HashSet<Int>()
+        for (id in fs.list(DIR).mapNotNull { stepId(it) }) {
+            val s = readStep(fs, id) ?: return null
+            for (m in s.beforeMeta) if (m.voice > 0) out += m.voice
+            for (m in s.afterMeta) if (m.voice > 0) out += m.voice
+        }
+        return out
+    }
+
     /** Higher than any step there is or has been named, so a folder is never reused. */
     private fun nextId(fs: Reorder.Fs, head: Head?): Int {
         val onDisk = fs.list(DIR).mapNotNull { stepId(it) }

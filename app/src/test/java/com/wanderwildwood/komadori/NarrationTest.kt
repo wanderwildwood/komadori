@@ -78,4 +78,11 @@ class NarrationTest {
         assertNull(FrameData.decode("fx=2 voice=-4"))
         assertNull(FrameData.decode("fx=2 voice=x"))
     }
+
+    @Test fun `a kept line file no frame or step names is found, set-aside and other files are not`() {
+        val names = listOf("voice_0001.m4a", "voice_0002.m4a", "voice_0003.m4a.gone", "frame_0001.jpg",
+            ".voice-recording.m4a", "timing.txt")
+        assertEquals(listOf("voice_0002.m4a"), Narration.unnamed(names, setOf(1)))
+        assertEquals(emptyList<String>(), Narration.unnamed(names, setOf(1, 2)))
+    }
 }

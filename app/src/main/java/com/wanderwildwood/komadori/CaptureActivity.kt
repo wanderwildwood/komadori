@@ -12482,8 +12482,8 @@ class CaptureActivity : Activity() {
 
     /**
      * A line's file, brought back from its set-aside name when Undo has put the line
-     * back on its frame; null when the film has no such file (a frame pasted from
-     * another film carries a number and no sound).
+     * back on its frame, or a line set aside as unnamed that a frame names again;
+     * null when the film has no such file.
      */
     private fun voiceFileOrNull(dir: File?, id: Int): File? {
         if (dir == null || id <= 0) return null
@@ -12716,6 +12716,20 @@ class CaptureActivity : Activity() {
         dir.listFiles { f: File -> f.isFile && f.name.endsWith(Narration.GONE) && Narration.idOf(f.name) != null &&
             f.lastModified() < cutoff }?.forEach { it.delete() }
         File(dir, ".voice-recording.m4a").delete()
+        // A line whose number no frame and no step names any more (its frame deleted
+        // or retaken and the step gone from history, or its recording undone and let
+        // go) is set aside like a deleted one, so it does not stay in the folder, and
+        // in every copy of the film, for good. Set aside, not removed: a frame that
+        // does name it brings it back (voiceFileOrNull).
+        if (dir != projectDir) return
+        val names = dir.list()?.toList().orEmpty()
+        if (names.none { !it.endsWith(Narration.GONE) && Narration.idOf(it) != null }) return
+        val named = History.voicesNamed(sequenceFs(dir)) ?: return
+        FrameData.fit(frameMeta, holds.size)
+        for (name in Narration.unnamed(names, named + frameMeta.map { it.voice }.filter { it > 0 })) {
+            val gone = File(dir, name + Narration.GONE)
+            if (File(dir, name).renameTo(gone)) gone.setLastModified(System.currentTimeMillis())
+        }
     }
 
     /**

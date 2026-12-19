@@ -1063,4 +1063,20 @@ class HistoryTest {
             val (order, sources) = PickOrders.reversedCopy(pics(fs).size, listOf(1, 2, 3))
             edit(fs, order, sources.map { pics(fs)[it] }, History.Kind.REVERSE_COPY)
         }
+
+    @Test fun `every narration line a step names is found, and a step that cannot be read finds none`() {
+        val fs = MemFs(film(3))
+        assertEquals(emptySet<Int>(), History.voicesNamed(fs))
+        val h = holdsOf(fs)
+        val m = metaOf(fs).toMutableList().also { it[1] = it[1].copy(voice = 4) }
+        val order = Clip.orderAfterDelete(3, 1, 1)
+        val out = History.edit(fs, History.What(History.Kind.DELETE), order, h, m,
+            Clip.holdsAfter(order, h, emptyList()), FrameData.after(order, m, emptyList()), commitTo(fs))
+        assertEquals(Reorder.Outcome.Done, out)
+        // The deleted frame's line is named by the step that can bring it back.
+        assertEquals(setOf(4), History.voicesNamed(fs))
+        val step = fs.files.keys.first { it.endsWith("/step") }
+        fs.files[step] = "damaged"
+        assertNull(History.voicesNamed(fs))
+    }
 }

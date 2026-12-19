@@ -37,6 +37,15 @@ object Narration {
     fun nextId(fileNames: Collection<String>, meta: List<FrameMeta>): Int =
         (fileNames.mapNotNull { idOf(it) } + meta.map { it.voice }).maxOrNull()?.coerceAtLeast(0)?.plus(1) ?: 1
 
+    /**
+     * The kept line files in [fileNames] whose number nothing names ([named]: every
+     * frame, every history step, every kept cut and take). A line goes with its frame
+     * when the frame is deleted or retaken, and a recording undone leaves its file;
+     * once no step can bring it back it is set aside, and cleared in its time.
+     */
+    fun unnamed(fileNames: Collection<String>, named: Set<Int>): List<String> =
+        fileNames.filter { !it.endsWith(GONE) && idOf(it)?.let { id -> id !in named } == true }
+
     /** A stored loudness to one of the steps; anything else is the default. */
     fun level(stored: Int?): Int = stored?.takeIf { it in LEVELS } ?: DEFAULT_LEVEL
 
