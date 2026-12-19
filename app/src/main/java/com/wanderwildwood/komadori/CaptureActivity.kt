@@ -14877,7 +14877,9 @@ class CaptureActivity : Activity() {
         sequenceNote = ""
         frameMeta.clear()
         onion.visibility = View.GONE
-        markIn = null; markOut = null
+        // The scope goes with the marks: Range with no marks reads as the whole film,
+        // so a run marked in the last film became every frame of this one.
+        markIn = null; markOut = null; scope = Scope.FRAME; marking = false
         // A new film has no history yet.
         historyLine = ""
         refreshHistory()
@@ -14937,7 +14939,9 @@ class CaptureActivity : Activity() {
         aids.loadReference()
         projectDir?.let { clearOldVoices(it) }
         refVideo.load()
-        markIn = null; markOut = null
+        // As for a new film: no marks here, so no Range either (Range with no marks is
+        // every frame), and nothing being marked.
+        markIn = null; markOut = null; scope = Scope.FRAME; marking = false
         refreshOnion()
         // loadTimings can flip DNG, and whether a raw stream exists is decided when
         // the camera is opened -- so without reopening, the flag says one thing and
