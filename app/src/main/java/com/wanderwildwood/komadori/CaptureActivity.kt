@@ -12758,15 +12758,31 @@ class CaptureActivity : Activity() {
         // go) is set aside like a deleted one, so it does not stay in the folder, and
         // in every copy of the film, for good. Set aside, not removed: a frame that
         // does name it brings it back (voiceFileOrNull).
+        // Every history step is read for it, and the history is kept by size, not by
+        // count, so it is read off the main thread and the film opens without waiting.
+        // Nothing is set aside if the film, its frames or its history moved meanwhile:
+        // the next open sweeps again. A clipboard copied from this film names its lines
+        // too, or a paste would drop a line nobody deleted.
         if (dir != projectDir) return
         val names = dir.list()?.toList().orEmpty()
         if (names.none { !it.endsWith(Narration.GONE) && Narration.idOf(it) != null }) return
-        val named = History.voicesNamed(sequenceFs(dir)) ?: return
         FrameData.fit(frameMeta, holds.size)
-        for (name in Narration.unnamed(names, named + frameMeta.map { it.voice }.filter { it > 0 })) {
-            val gone = File(dir, name + Narration.GONE)
-            if (File(dir, name).renameTo(gone)) gone.setLastModified(System.currentTimeMillis())
-        }
+        val metaThen = frameMeta.toList()
+        val generation = mutationGeneration
+        val headThen = History.readHead(sequenceFs(dir))
+        Thread {
+            val named = runCatching {
+                History.voicesNamed(sequenceFs(dir))?.plus(Clip.voicesNamed(readClip(), dir.name))
+            }.getOrNull() ?: return@Thread
+            runOnUiThread {
+                if (isDestroyed || dir != projectDir || generation != mutationGeneration ||
+                    frameMeta != metaThen || History.readHead(sequenceFs(dir)) != headThen) return@runOnUiThread
+                for (name in Narration.unnamed(names, named + metaThen.map { it.voice }.filter { it > 0 })) {
+                    val gone = File(dir, name + Narration.GONE)
+                    if (File(dir, name).renameTo(gone)) gone.setLastModified(System.currentTimeMillis())
+                }
+            }
+        }.start()
     }
 
     /**
@@ -13583,7 +13599,8 @@ class CaptureActivity : Activity() {
      */
     private fun walkHistory(redo: Boolean): Boolean {
         // Undo or Redo pressed over a line being recorded ends the line and does no
-        // more. Walking on would take back the very line just kept, or let a Redo go.
+        // more. Walking on would take back the very line just kept. Keeping the line is
+        // itself a new step, so a Redo that was waiting is gone after it, as after any edit.
         if (voiceRec != null) { haltPlayback(); return false }
         haltPlayback()
         playing = false

@@ -66,6 +66,15 @@ object Clip {
     fun metaForPaste(meta: List<FrameMeta>, sameFilm: Boolean, live: (Int) -> Boolean): List<FrameMeta> =
         meta.map { m -> if (m.voice > 0 && !(sameFilm && live(m.voice))) m.copy(voice = 0) else m }
 
+    /**
+     * The lines a clipboard copied from [film] still names. The film's open sweeps a
+     * line no frame or step names aside, and a paste then dropped it as deleted though
+     * it never was; these count as named, so a copy keeps its lines until it is pasted.
+     */
+    fun voicesNamed(clip: Manifest?, film: String): Set<Int> =
+        if (clip == null || clip.from != film) emptySet()
+        else clip.meta.map { it.voice }.filter { it > 0 }.toSet()
+
     private const val MANIFEST_VERSION = "clip1"
 
     fun encodeManifest(m: Manifest): String = buildString {

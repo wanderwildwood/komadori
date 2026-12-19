@@ -300,4 +300,13 @@ class ClipTest {
         assertEquals(listOf(FrameMeta(voice = 1, scene = "Kitchen"), FrameMeta.NONE, FrameMeta.NONE),
             Clip.metaForPaste(meta, sameFilm = true) { it in live })
     }
+
+    @Test
+    fun aClipboardNamesItsLinesOnlyInItsOwnFilm() {
+        val clip = Clip.Manifest("film-a", 4, 3, listOf(1, 1, 1),
+            listOf(FrameMeta(voice = 2), FrameMeta.NONE, FrameMeta(voice = 5)))
+        assertEquals(setOf(2, 5), Clip.voicesNamed(clip, "film-a"))
+        assertEquals(emptySet<Int>(), Clip.voicesNamed(clip, "film-b"))
+        assertEquals(emptySet<Int>(), Clip.voicesNamed(null, "film-a"))
+    }
 }
