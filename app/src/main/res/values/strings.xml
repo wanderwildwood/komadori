@@ -1,7 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">komadori</string>
-    <string name="films_title">Films</string>
     <string name="films_back">Back</string>
     <string name="films_back_glyph">‹</string>
     <string name="films_new">+ New film</string>
@@ -69,7 +68,6 @@
     <string name="privacy_rights">Under the GDPR you can ask to see the data held about you, to have it corrected or deleted, to limit or object to its use, to take a copy with you, to withdraw consent, and to complain to a data protection authority. Since the app keeps what it stores only on your phone, you can do most of this yourself: delete any film in the app, clear the app\'s data in Android\'s settings, or uninstall the app.</string>
     <!-- /shared-about -->
     <string name="bar_review">Review</string>
-    <string name="bar_no_frames">no frames yet</string>
     <string name="bar_tools">Tools</string>
     <string name="bar_undo">Undo shot</string>
     <string name="bar_compare">Compare</string>
@@ -100,7 +98,6 @@
     <string name="ref_set">Reference picture set. Its strength is in Tools, Reference pictures</string>
     <string name="ref_failed">Could not read that picture</string>
     <string name="ref_removed">Reference picture removed</string>
-    <string name="ref_menu">Reference picture…</string>
     <string name="refv_title">Reference video</string>
     <string name="refv_none">No reference video for this film. Pick one to step through with your frames, at its real speed.</string>
     <string name="refv_have">This film has a reference video. It steps with your frames at its real speed, and is never part of a frame or an export.</string>
@@ -412,8 +409,6 @@
     <string name="set_why_locked_now">Already locked</string>
     <string name="set_pull_running">Step %1$s, tap to stop</string>
     <string name="set_why_level_off">Turn the level on first</string>
-    <string name="set_why_not_calibrated">Not calibrated</string>
-    <string name="set_why_no_marks">No marks yet</string>
     <string name="set_ref_has">Set</string>
     <string name="set_ref_hidden">Hidden</string>
     <string name="set_ref_count">%1$d of %2$d shown</string>
@@ -484,7 +479,6 @@
     <string name="dope_free_hint">blink starts</string>
 
     <!-- Review: the transport line, the action row, More and Move -->
-    <string name="review_summary">%1$dfps · %2$s</string>
     <string name="review_summary_desc">Film: %1$s. Opens the Film page.</string>
     <string name="film_name_link">%1$s ›</string>
     <string name="review_timing">Timing</string>
