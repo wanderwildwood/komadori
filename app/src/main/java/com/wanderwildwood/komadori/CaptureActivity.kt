@@ -12083,7 +12083,8 @@ class CaptureActivity : Activity() {
         val at = (gap ?: if (fs.isEmpty()) 0 else reviewIndex + 1).coerceIn(0, fs.size)
         val order = Clip.orderAfterPaste(fs.size, at, clip.holds.size)
         val newHolds = Clip.holdsAfter(order, holds.toList(), clip.holds)
-        if (!applyOrder(dir, order, newHolds, FrameData.after(order, frameMeta, clip.meta),
+        val pastedMeta = Clip.metaForPaste(clip.meta, sameFilm = clip.from == dir.name) { voiceFile(dir, it).isFile }
+        if (!applyOrder(dir, order, newHolds, FrameData.after(order, frameMeta, pastedMeta),
                 what = History.What(History.Kind.PASTE, listOf(at + 1, at + clip.holds.size)))) return false
         reviewIndex = at
         val adopted = if (fs.isEmpty()) adoptFirstFrameSize(reopen = true) else null

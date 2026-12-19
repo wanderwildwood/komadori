@@ -53,6 +53,19 @@ object Clip {
         val meta: List<FrameMeta> = emptyList(),
     )
 
+    /**
+     * The copied frames' data as it goes into the film being pasted into.
+     *
+     * A narration line is a number that names a file in its own film's folder, and
+     * every film counts its lines from 1. Pasted into another film the number named
+     * that film's own line, which was then heard twice, or a line deleted there came
+     * back on the pasted frame. So a line travels only within its film ([sameFilm]),
+     * and only while its sound is still there ([live]): a paste is not a way to bring
+     * back a line that was deleted. Scene names and the rest go where the frame goes.
+     */
+    fun metaForPaste(meta: List<FrameMeta>, sameFilm: Boolean, live: (Int) -> Boolean): List<FrameMeta> =
+        meta.map { m -> if (m.voice > 0 && !(sameFilm && live(m.voice))) m.copy(voice = 0) else m }
+
     private const val MANIFEST_VERSION = "clip1"
 
     fun encodeManifest(m: Manifest): String = buildString {

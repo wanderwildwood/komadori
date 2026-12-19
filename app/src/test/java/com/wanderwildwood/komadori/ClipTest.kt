@@ -287,4 +287,17 @@ class ClipTest {
             assertTrue("out of range in $order", kept.all { it in 0 until 5 })
         }
     }
+
+    // ------------------------------------------------------------------ paste data
+
+    @Test fun `a narration line travels only within its own film and only while its sound is there`() {
+        val meta = listOf(FrameMeta(voice = 1, scene = "Kitchen"), FrameMeta(voice = 2), FrameMeta.NONE)
+        val live = setOf(1)
+        // Into another film: its numbers name that film's own lines, so none goes.
+        assertEquals(listOf(FrameMeta(scene = "Kitchen"), FrameMeta.NONE, FrameMeta.NONE),
+            Clip.metaForPaste(meta, sameFilm = false) { it in live })
+        // Within the film: a line whose sound is still there goes; a deleted one does not come back.
+        assertEquals(listOf(FrameMeta(voice = 1, scene = "Kitchen"), FrameMeta.NONE, FrameMeta.NONE),
+            Clip.metaForPaste(meta, sameFilm = true) { it in live })
+    }
 }
