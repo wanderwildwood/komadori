@@ -10287,7 +10287,7 @@ class CaptureActivity : Activity() {
         // when there is one, since the command then runs from there.
         val (soundIn, soundOut) = Soundtrack.find(dir)?.let {
             Soundtrack.commandArgs(it.name, Fades.durationUs(holds, exportOptions, baseFps),
-                preamble.isNotEmpty(), Fades.ffmpegAudioDelay(exportOptions, baseFps))
+                preamble.isNotEmpty(), Fades.ffmpegSoundFilter(exportOptions, baseFps))
         } ?: ("" to "")
         // Same guard as export.txt: this is written on the same full card.
         runCatching {

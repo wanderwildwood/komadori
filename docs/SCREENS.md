@@ -274,5 +274,5 @@ folder and a number on the frame it starts at, so it starts where its frame is a
 edit, and each line is heard, recorded again or deleted alone (Undo brings a deleted line
 back). Review plays a line when playback reaches its frame. The movie Export makes mixes
 the film's sound and the lines, each at its own loudness (25% to 200%, set in the same
-menu). The command list for a computer carries the film's sound only.
+menu). The command list for a computer carries the film's sound only, at its loudness.
 

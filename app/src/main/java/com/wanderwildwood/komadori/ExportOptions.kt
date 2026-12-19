@@ -171,5 +171,17 @@ object Fades {
         return if (ms > 0) "adelay=$ms:all=1" else null
     }
 
+    /**
+     * Every ffmpeg filter for the film's sound in the recipe: the delay a fade in puts
+     * before it, and the loudness set under Film sound, so the computer's film sounds
+     * as the phone's does. Null when the sound goes across as it is.
+     */
+    fun ffmpegSoundFilter(o: ExportOptions, fps: Int): String? {
+        val level = Narration.level(o.soundLevel)
+        val volume = if (level != Narration.DEFAULT_LEVEL)
+            "volume=" + String.format(Locale.US, "%.2f", PcmMix.gain(level)) else null
+        return listOfNotNull(ffmpegAudioDelay(o, fps), volume).joinToString(",").ifEmpty { null }
+    }
+
     private fun colorName(c: FadeTo) = if (c == FadeTo.WHITE) "white" else "black"
 }

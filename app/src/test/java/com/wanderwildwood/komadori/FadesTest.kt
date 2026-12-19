@@ -110,6 +110,16 @@ class FadesTest {
     }
 
     @Test
+    fun `the recipe's sound takes the delay and the loudness`() {
+        assertNull(Fades.ffmpegSoundFilter(o(FadeTo.NONE, FadeTo.BLACK), 12))
+        assertEquals("adelay=1000:all=1", Fades.ffmpegSoundFilter(o(FadeTo.BLACK, FadeTo.NONE), 12))
+        val half = o(FadeTo.NONE, FadeTo.NONE).copy(soundLevel = 50)
+        assertEquals("volume=0.50", Fades.ffmpegSoundFilter(half, 12))
+        val both = o(FadeTo.BLACK, FadeTo.NONE).copy(soundLevel = 150)
+        assertEquals("adelay=1000:all=1,volume=1.50", Fades.ffmpegSoundFilter(both, 12))
+    }
+
+    @Test
     fun `the sound arguments carry the delay`() {
         val (_, out) = Soundtrack.commandArgs("s.m4a", 4_000_000L, false, "adelay=1000:all=1")
         assertTrue(out, out.contains("-af adelay=1000:all=1 -c:a aac"))
