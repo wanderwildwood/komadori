@@ -88,7 +88,9 @@ object Reorder {
     const val PLAN = ".range-plan"
     const val REMOVED = ".removed"
     const val TRASH = ".trash"
-    private val DERIVED = listOf(".thumbs", ".originals") + Passes.DIRS
+    /** Thumbnails: a cache, made again from the frame whenever one is missing. */
+    private const val THUMBS = ".thumbs"
+    private val DERIVED = listOf(THUMBS, ".originals") + Passes.DIRS
 
     /**
      * What beside a frame is kept with it, not made again: the exposure backup and the
@@ -388,14 +390,19 @@ object Reorder {
      * Put every src_ name back under the number it came from. Derived files first,
      * so a kill part way leaves src_ frames behind and the next open does this again.
      * Never over a name that is already taken: the rename replaces, and what holds
-     * that number is a frame too.
+     * that number is a frame too. Except a thumbnail: one made again under the frame_
+     * name while the edit ran may show either picture, so it goes and the src_ one,
+     * which is of the frame coming back, takes its place.
      */
     private fun rollBack(fs: Fs) {
         for (d in DERIVED + "") for (n in fs.list(d)) {
             when {
                 n.startsWith("src_") -> {
                     val to = at(d, n.replaceFirst("src_", "frame_"))
+                    if (d == THUMBS && fs.exists(to)) fs.delete(to)
                     if (!fs.exists(to)) fs.rename(at(d, n), to)
+                    // Still taken: a thumbnail is not worth holding the film for.
+                    else if (d == THUMBS) fs.delete(at(d, n))
                 }
                 n.startsWith("new_") -> fs.delete(at(d, n))
             }
@@ -407,9 +414,11 @@ object Reorder {
      * in an order nothing on disk can describe, so a rollback would put one picture
      * over another. Before a plan is written that cannot happen; it means the plan
      * was written and then lost (a power cut before its contents reached the card).
+     * Thumbnails do not count: one can be made again under its old number while an
+     * edit runs, and [rollBack] replaces it rather than keeping it.
      */
     private fun placedPastRecall(fs: Fs): Boolean =
-        (DERIVED + "").any { d ->
+        (DERIVED - THUMBS + "").any { d ->
             fs.list(d).any { n -> n.startsWith("src_") && fs.exists(at(d, n.replaceFirst("src_", "frame_"))) }
         }
 
@@ -442,15 +451,23 @@ object Reorder {
 
     /**
      * Called once timing.txt describes the finished order: the plan has done its job.
-     * Unless the history's head it carries is not the one on disk: the plan is then
-     * the only record of the step just made, and stays for the next open to write.
+     * Unless the history's head it carries is not the one on disk: it is written here,
+     * again, and only once it has landed does the plan go. Until then the plan is the
+     * only record of the step just made. Retried on every timing write rather than
+     * left for the next open, because a shot appended in the meantime would make the
+     * film longer than the plan and hold it for good.
      */
     fun settle(fs: Fs) {
         if (!fs.exists(PLAN) || staged(fs)) return
         val head = fs.read(PLAN)?.let { Extras.decode(it).hist?.head }
-        if (head != null && fs.read(History.HEAD)?.trim() != head.trim()) return
+        if (head != null && fs.read(History.HEAD)?.trim() != head.trim() &&
+            !fs.writeAtomic(History.HEAD, head)) return
         fs.delete(PLAN)
     }
+
+    /** Whether a plan is on disk that will not decode: a hold that freeing space cannot clear. */
+    fun planUnreadable(fs: Fs): Boolean =
+        fs.read(PLAN)?.let { Clip.decodePlan(it) == null } ?: false
 
     /** What a delete or an undo will hand to [apply]. */
     data class Prepared(val order: List<Int>, val holds: List<Int>, val meta: List<FrameMeta>, val at: Int)

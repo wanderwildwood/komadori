@@ -683,6 +683,35 @@ class HistoryTest {
         assertEquals(stated(film(5)), state(fs))
     }
 
+    /**
+     * The head refused once, the timing written: the plan stays. A shot appended next
+     * saves the timing, and that save writes the head and lets the plan go, so the
+     * longer film is not held against a plan one frame short and the shot is recorded.
+     */
+    @Test fun `a head written late by the next timing save lets a shot appended after it be recorded`() {
+        val fs = MemFs(film(5))
+        val order = Clip.identity(5).toMutableList().also { it[1] = 2; it[2] = 1 }
+        val h = holdsOf(fs)
+        val m = metaOf(fs)
+        val settling = { holds: List<Int>, meta: List<FrameMeta> ->
+            commitTo(fs)(holds, meta).also { if (it) Reorder.settle(fs) }
+        }
+        fs.failWrites = History.HEAD
+        val out = History.edit(fs, History.What(History.Kind.MOVE_FRAME), order, h, m,
+            Clip.holdsAfter(order, h, emptyList()), FrameData.after(order, m, emptyList()), settling)
+        assertEquals(Reorder.Outcome.TimingPending, out)
+        assertTrue(fs.exists(Reorder.PLAN))
+        fs.failWrites = null
+        // The animator shoots: the picture lands, then the timing is saved.
+        addFrame(fs.files, "frame_0006", "P6")
+        settling(holdsOf(fs) + holdOf("P6"), metaOf(fs) + FrameMeta(label = "P6"))
+        assertTrue("the plan went once its head was written", !fs.exists(Reorder.PLAN))
+        assertEquals(1, History.readHead(fs)!!.steps.size)
+        assertTrue(History.recordGrowth(fs, History.Kind.SHOT, holdsOf(fs), metaOf(fs), added = 1))
+        assertEquals(Reorder.Recovery.NothingToDo, Reorder.recover(fs))
+        assertEquals(2, History.readHead(fs)!!.steps.size)
+    }
+
     @Test fun `an edit left pending is finished before the next, which then goes ahead`() {
         val fs = MemFs(film(5))
         fs.failWrites = History.HEAD

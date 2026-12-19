@@ -323,6 +323,36 @@ class ReorderTest {
         assertTrue(Reorder.PLAN !in fs.files)
     }
 
+    /**
+     * A thumbnail made again under its old number while the edit ran, and then no plan
+     * (the card filled, or a kill before it): the film rolls back all the same, and the
+     * thumbnail of the frame coming back replaces the one made in between.
+     */
+    @Test fun `a thumbnail remade during an edit does not hold the rollback`() {
+        val fs = MemFs(film(4))
+        for (k in 1..2) {
+            val from = "frame_%04d".format(k)
+            val to = "src_%04d".format(k)
+            for (p in listOf("$from.jpg", "$from.dng", ".thumbs/$from.jpg", ".originals/$from.jpg"))
+                if (p in fs.files) fs.rename(p, p.replace(from, to))
+        }
+        fs.files[".thumbs/frame_0001.jpg"] = "thumb:remade"
+        assertEquals(Reorder.Recovery.RolledBack, Reorder.recover(fs))
+        assertEquals(listOf("P1", "P2", "P3", "P4"), picturesAt(fs.files))
+        assertEquals("thumb:P1", fs.files[".thumbs/frame_0001.jpg"])
+        assertEquals("thumb:P2", fs.files[".thumbs/frame_0002.jpg"])
+        assertTrue("nothing is left staged", !Reorder.staged(fs))
+    }
+
+    @Test fun `an unreadable plan is told apart from one waiting for space`() {
+        val fs = MemFs(film(3))
+        assertTrue(!Reorder.planUnreadable(fs))
+        fs.files[Reorder.PLAN] = Clip.encodePlan(Clip.identity(3), listOf(1, 1, 1), List(3) { FrameMeta.NONE })
+        assertTrue(!Reorder.planUnreadable(fs))
+        fs.files[Reorder.PLAN] = ""
+        assertTrue(Reorder.planUnreadable(fs))
+    }
+
     /** The plan goes only once the timing is written: the kill this used to lose. */
     @Test fun `a timing that cannot be written keeps the plan`() {
         val fs = MemFs(film(4))
