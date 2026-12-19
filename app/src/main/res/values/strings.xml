@@ -321,6 +321,7 @@
     <string name="passes_msg_off">Exposure passes off</string>
     <string name="passes_msg_on">Each press also takes a darker and a brighter picture, %1$s</string>
     <string name="passes_msg_unlocked">Passes are taken while the exposure is locked. Lock it to start them.</string>
+    <string name="focus_pull_running">A focus pull is running. Stop it in Settings to focus by hand.</string>
     <string name="camera_lost">Camera lost — %1$s. Another app may have taken it; tap the picture to reopen.</string>
     <string name="camera_open_failed">%1$s — %2$s. Tap the picture to try again.</string>
     <string name="camera_reopening">Reopening the camera…</string>

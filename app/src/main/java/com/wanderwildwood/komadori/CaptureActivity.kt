@@ -838,6 +838,10 @@ class CaptureActivity : Activity() {
     private fun focusAtTap(x: Float, y: Float, lock: Boolean) {
         if (!frameRect.contains(x, y)) return
         if (cameraDownLine != null) { reopenLostCamera(); return }
+        // A pull is driving the lens. A sweep here put the autofocus distance in its
+        // place for the next frame and the one after jumped back, and a hold also
+        // restarted the drift watch the pull had stopped.
+        if (pullActive) { say(getString(R.string.focus_pull_running)); return }
         // Once focus is locked a stray tap must not move it -- the screen is being
         // touched constantly while the rig is worked. Only another deliberate hold
         // places it somewhere new.
@@ -871,6 +875,10 @@ class CaptureActivity : Activity() {
                     refreshToggles()
                     beginTracking(x, y)
                     say("Focus locked at $where — it stays until you hold again")
+                } else if (dist == null) {
+                    // A failure has no distance: "at infinity" here named a focus that
+                    // did not happen.
+                    say("$msg · ${controller.regionSupport()}")
                 } else {
                     say("$msg at $where · ${controller.regionSupport()}")
                 }
