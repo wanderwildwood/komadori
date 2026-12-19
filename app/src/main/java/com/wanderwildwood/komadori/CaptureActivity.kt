@@ -12690,8 +12690,14 @@ class CaptureActivity : Activity() {
         next[frame] = next[frame].copy(voice = id)
         if (!editMeta(holds.toList(), next, History.What(History.Kind.VOICE, listOf(frame + 1)))) return false
         // Only when no other frame still speaks it: a copied frame carries the same line.
+        // Stamped with the time it was set aside: a rename keeps the recording's own
+        // time, and clearOldVoices counts the days Undo has from this stamp. Without
+        // it a line recorded more than a month ago went at the next open after a delete.
         if (was > 0 && next.none { it.voice == was })
-            voiceFile(dir, was).let { f -> if (f.isFile) f.renameTo(File(dir, f.name + Narration.GONE)) }
+            voiceFile(dir, was).let { f ->
+                val gone = File(dir, f.name + Narration.GONE)
+                if (f.isFile && f.renameTo(gone)) gone.setLastModified(System.currentTimeMillis())
+            }
         if (!quiet) say(getString(if (id == 0) R.string.voice_deleted else R.string.voice_recorded_plain, frame + 1))
         return true
     }
