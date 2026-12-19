@@ -11810,12 +11810,18 @@ class CaptureActivity : Activity() {
             // stopPlayback, not a bare removeCallbacks: it also clears playJustStarted,
             // which a pause used to leave set. showReviewFrame afterwards because the
             // strip has been scrolled by playback and the label still says "playing".
+            // A line being recorded ends in stopPlayback and says whether it was kept;
+            // that is put back after the repaint, which otherwise wrote the ordinary
+            // line over it, so a line that failed looked the same as one that worked.
+            val recording = voiceRec != null
             stopPlayback()
+            val said = if (recording && reviewOpen()) reviewLabel.text else null
             setPlayingChrome(false)
             // Back to the editor strip, unless the animator had asked for the timeline
             // themselves before pressing play -- then it is theirs, not playback's.
             if (!stripCompactByHand) setStripCompact(false)
             showReviewFrame()
+            if (said != null) reviewLabel.text = said
             return
         }
         playing = true
@@ -13057,12 +13063,14 @@ class CaptureActivity : Activity() {
         val next = frameMeta.toMutableList()
         next[frame] = next[frame].copy(scene = name)
         if (!editMeta(holds.toList(), next, History.What(History.Kind.SCENE, listOf(frame + 1)))) return false
+        // Repainted first: showReviewFrame writes Review's line, and said before it
+        // the scene's confirmation was gone before it was ever drawn.
+        if (reviewOpen()) showReviewFrame()
         say(when {
             name.isEmpty() -> getString(R.string.scene_removed, was)
             was.isEmpty() -> getString(R.string.scene_started, name, frame + 1)
             else -> getString(R.string.scene_renamed, name)
         })
-        if (reviewOpen()) showReviewFrame()
         return true
     }
 
