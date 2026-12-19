@@ -9521,7 +9521,14 @@ class CaptureActivity : Activity() {
                 val lumas = measured.mapIndexed { i, v ->
                     v?.let { Flicker.effective(it, metaAt(i).adjust) }
                 }
-                report = Flicker.analyseFilm(lumas, isCard)
+                // When the means came from applied.log, nothing above went through the progress
+                // callback, so a Stop tapped meanwhile is honoured here; and one tapped
+                // while the film was being judged is honoured before the report opens,
+                // so the bar's "Stopping" is never followed by the full report.
+                if (fromLog != null) progress(fs.size)
+                val judged = Flicker.analyseFilm(lumas, isCard)
+                if (run.stopped) throw ScanStopped()
+                report = judged
             } catch (s: ScanStopped) {
                 stopped = true
             } catch (t: Throwable) {
