@@ -14287,9 +14287,9 @@ class CaptureActivity : Activity() {
         val order = Clip.orderAfterPaste(n, at, 1)
         applyOrder(dir, order, Clip.holdsAfter(order, holds.toList(), listOf(1)),
                 FrameData.after(order, frameMeta, listOf(FrameMeta.NONE)), fromClipboard = false,
-                // Added, not pasted: nothing was pasted, and the history should say
-                // what the user did. ADDED is no shot, so Undo shot leaves it alone.
-                what = History.What(History.Kind.ADDED, listOf(at + 1, at + 1)),
+                // Put back, not pasted: nothing was pasted, and the history should say
+                // what the user did. PUT_BACK is no shot, so Undo shot leaves it alone.
+                what = History.What(History.Kind.PUT_BACK, listOf(at + 1, at + 1)),
                 stage = { Released.stage(sequenceFs(dir), p) }) { ok ->
             if (!ok) { done(false); return@applyOrder }
             // In the film now: the copies under .released go. Killed between the two,
@@ -14312,7 +14312,7 @@ class CaptureActivity : Activity() {
     private fun confirmDropReleased(p: Released.Picture) {
         show(AlertDialog.Builder(this)
             .setTitle(R.string.drop_cut_title)
-            .setMessage(resources.getQuantityString(R.plurals.drop_cut_message, 1, 1, RecentlyDeleted.DAYS))
+            .setMessage(getString(R.string.drop_released_message, RecentlyDeleted.DAYS))
             .setPositiveButton(R.string.drop_cut) { _, _ -> dropReleased(p) }
             .setNegativeButton(R.string.cancel, null))
     }
@@ -14985,6 +14985,7 @@ class CaptureActivity : Activity() {
         return when (w.kind) {
             History.Kind.SHOT -> one(R.string.history_shot, R.string.history_shots)
             History.Kind.ADDED -> one(R.string.history_added, R.string.history_added_run)
+            History.Kind.PUT_BACK -> getString(R.string.history_put_back, n(0))
             History.Kind.IMPORT -> one(R.string.history_import, R.string.history_import_run)
             History.Kind.AUTO -> (n(1) - n(0) + 1).coerceAtLeast(1).let {
                 resources.getQuantityString(R.plurals.history_auto, it, it) }

@@ -563,6 +563,7 @@
         <item quantity="one">Its frame goes to Recently deleted as a film of its own, for %2$d days. Undo will not reach back past it.</item>
         <item quantity="other">Its %1$d frames go to Recently deleted as a film of their own, for %2$d days. Undo will not reach back past it.</item>
     </plurals>
+    <string name="drop_released_message">Its frame goes to Recently deleted as a film of its own, for %1$d days.</string>
     <string name="drop_cut">Drop</string>
     <plurals name="drop_cut_done">
         <item quantity="one">Cut dropped: its frame is in Recently deleted</item>
@@ -612,6 +613,7 @@
     <string name="history_shots">took frames %1$d–%2$d</string>
     <string name="history_added">added frame %1$d</string>
     <string name="history_added_run">added frames %1$d–%2$d</string>
+    <string name="history_put_back">put back frame %1$d</string>
     <string name="history_import">imported frame %1$d</string>
     <string name="history_import_run">imported frames %1$d–%2$d</string>
     <string name="history_reshoot">reshot frame %1$d</string>
