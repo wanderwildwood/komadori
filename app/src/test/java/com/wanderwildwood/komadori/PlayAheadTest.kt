@@ -17,6 +17,18 @@ class PlayAheadTest {
 
     private fun forward(hi: Int): (Play.Cursor) -> Play.Cursor? = { Play.next(it, false, 0, hi, true) }
 
+    /**
+     * Wait until [done] holds, for at most five seconds. The worker runs on its own
+     * thread, so a fixed sleep could end before it got there on a loaded build host.
+     */
+    private fun waitFor(what: String, done: () -> Boolean) {
+        val until = System.currentTimeMillis() + 5_000
+        while (!done()) {
+            assertTrue("timed out waiting for $what", System.currentTimeMillis() < until)
+            Thread.sleep(2)
+        }
+    }
+
     /** Wait for [index] at the head of the ring, as the clock's ticks do. */
     private fun PlayAhead<String>.await(index: Int, dropEarlier: Boolean = false): PlayAhead.Take<String> {
         val until = System.currentTimeMillis() + 5_000
@@ -40,12 +52,14 @@ class PlayAheadTest {
         val made = Collections.synchronizedList(mutableListOf<Int>())
         val r = ring(depth = 2)
         r.start(Play.Cursor(0, true), false, { Play.next(it, true, 0, 99, false) }) { made.add(it); "f$it" }
-        Thread.sleep(200)
-        // Two in the ring and at most one decoded and waiting to go in.
+        // Two in the ring and one decoded and waiting to go in; the short sleep after
+        // gives a worker that ignored the depth the time to decode more.
+        waitFor("a full ring") { made.size >= 3 }
+        Thread.sleep(100)
         assertTrue("decoded ${made.size}", made.size <= 3)
         r.stop()
-        Thread.sleep(50)
-        // Everything decoded and never taken is let go of.
+        // Everything decoded and never taken is let go of, the waiting one by the worker.
+        waitFor("every frame freed") { freed.size >= made.size }
         assertEquals(made.map { "f$it" }.toSet(), freed.toSet())
     }
 
@@ -57,10 +71,11 @@ class PlayAheadTest {
     }
 
     @Test fun `a line drops the frames the clock passed over`() {
+        val made = Collections.synchronizedList(mutableListOf<Int>())
         val r = ring()
-        r.start(Play.Cursor(0, true), true, forward(9)) { "f$it" }
-        // Let the ring fill with 0, 1 and 2.
-        Thread.sleep(100)
+        r.start(Play.Cursor(0, true), true, forward(9)) { made.add(it); "f$it" }
+        // Once 2 is being decoded, 0 and 1 are in the ring.
+        waitFor("0 and 1 in the ring") { made.size >= 3 }
         r.floor = 2
         assertEquals("f2", (r.await(2, dropEarlier = true) as PlayAhead.Take.Ready<String>).item)
         assertTrue(freed.containsAll(listOf("f0", "f1")))
@@ -71,7 +86,7 @@ class PlayAheadTest {
         val made = Collections.synchronizedList(mutableListOf<Int>())
         val r = ring(depth = 1)
         r.start(Play.Cursor(0, true), true, forward(20)) { made.add(it); "f$it" }
-        Thread.sleep(100)
+        waitFor("0 in the ring and 1 waiting") { made.size >= 2 }
         r.floor = 10
         assertEquals("f10", (r.await(10, dropEarlier = true) as PlayAhead.Take.Ready<String>).item)
         r.stop()
@@ -90,7 +105,8 @@ class PlayAheadTest {
         val r = ring()
         r.start(Play.Cursor(8, true), true, forward(9)) { "f$it" }
         r.await(8); r.await(9)
-        Thread.sleep(50)
+        // NotYet until the worker has ended; after that it must not stay waiting.
+        waitFor("the ended ring") { r.take(9, true) !is PlayAhead.Take.NotYet }
         assertTrue(r.take(9, true) is PlayAhead.Take.Elsewhere)
     }
 
@@ -109,7 +125,9 @@ class PlayAheadTest {
         r.stop()
         assertFalse(r.running)
         release.countDown()
-        Thread.sleep(100)
+        waitFor("the late frame freed") { freed.isNotEmpty() }
+        // A little longer, so a frame wrongly put in the ring would be there to see.
+        Thread.sleep(50)
         assertTrue(r.take(0, false) is PlayAhead.Take.Elsewhere)
         assertEquals(listOf("f0"), freed.toList())
     }
