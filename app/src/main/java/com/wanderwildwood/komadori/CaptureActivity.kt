@@ -13782,6 +13782,21 @@ class CaptureActivity : Activity() {
     }
 
     /**
+     * Close the microphone and throw away what it heard: the partial take is deleted
+     * the way endVoiceRecording deletes a line it does not keep, and no step of
+     * history is made. Playback carries on until the caller stops it.
+     */
+    private fun dropVoiceRecording() {
+        val r = voiceRec ?: return
+        voiceRec = null
+        runCatching { r.recorder.stop() }
+        runCatching { r.recorder.release() }
+        r.file.delete()
+        android.util.Log.i("komadori.voice", "nothing kept: thrown away for a Redo")
+        say(getString(R.string.voice_dropped))
+    }
+
+    /**
      * Put line [id] on [frame], or with 0 take its line away. The line that was there
      * is set aside under its `.gone` name, where Undo finds it. One step of history.
      */
@@ -14685,6 +14700,16 @@ class CaptureActivity : Activity() {
         // Undo or Redo pressed over a line being recorded ends the line and does no
         // more. Walking on would take back the very line just kept. Keeping the line is
         // itself a new step, so a Redo that was waiting is gone after it, as after any edit.
+        // Redo is the exception (picked 12-19): the line being recorded is
+        // thrown away unkept, as a line too short to keep is, so nothing new lands in
+        // the history and the step Redo was pressed for is still there to make. Refused
+        // work is checked first, so a Redo that cannot run leaves the line recording.
+        // Undo keeps the old way: throwing the line away and then taking back an earlier
+        // edit would undo two things for one press.
+        if (voiceRec != null && redo) {
+            if (blockedByWork(getString(R.string.history_busy_redo))) { done(false); return }
+            dropVoiceRecording()
+        }
         if (voiceRec != null) { haltPlayback(); done(false); return }
         haltPlayback()
         playing = false

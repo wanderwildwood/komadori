@@ -663,6 +663,7 @@
     <string name="voice_recorded_plain">Line put at frame %1$d</string>
     <string name="voice_deleted">Line at frame %1$d deleted. Undo brings it back</string>
     <string name="voice_nothing">Nothing was recorded</string>
+    <string name="voice_dropped">The line was not kept</string>
     <string name="voice_not_kept">The recording could not be kept</string>
     <string name="voice_film_changed">The frames changed while recording, so the line was not kept</string>
     <string name="voice_no_mic">The microphone could not be opened</string>
