@@ -10761,7 +10761,9 @@ class CaptureActivity : Activity() {
                     // timer: if that UP lands somewhere with no thumbnail under it the
                     // next finger-down clears it instead, so it cannot go stale.
                     if (swallowThumbClick) { swallowThumbClick = false; return@setOnClickListener }
-                    playing = false; reviewIndex = i; showReviewFrame()
+                    // haltPlayback, not a bare flag: it ends a line being recorded and
+                    // puts Play back to reading Play.
+                    haltPlayback(); reviewIndex = i; showReviewFrame()
                 }
                 // Press and hold lifts the frame for a drag. A refusal that has
                 // nothing to say (the timeline form, playback) leaves the press alone.
@@ -11122,9 +11124,12 @@ class CaptureActivity : Activity() {
      * The buttons are dimmed while a film plays, not disabled, so any of them can be
      * the thing that stops it. Setting `playing = false` alone left Play reading
      * "Stop" over a film that had stopped, and the strip in its timeline form.
+     * A line still being recorded is ended here even when playback has already
+     * stopped: a recorder left open after its film stopped kept the microphone
+     * listening, and every later button passed it by.
      */
     private fun haltPlayback() {
-        if (!playing) return
+        if (!playing && voiceRec == null) return
         stopPlayback()
         setPlayingChrome(false)
         if (!stripCompactByHand) setStripCompact(false)
@@ -11477,7 +11482,13 @@ class CaptureActivity : Activity() {
         // The exact inverse of the target above.
         val idx = (stripFrom + (scrollX + stripPitch() / 2) / stripPitch()).coerceIn(0, fs.lastIndex)
         if (idx == reviewIndex) return
-        playing = false
+        // A scrub stops playback properly: a line being recorded ends here, and Play
+        // reads Play again. The strip keeps its form under the finger; changing it
+        // mid-drag would move the very thing being dragged.
+        if (playing || voiceRec != null) {
+            stopPlayback()
+            setPlayingChrome(false)
+        }
         reviewIndex = idx
 
         // The strip only holds a window of frames. Scrub to within a few of its edge
@@ -11689,7 +11700,13 @@ class CaptureActivity : Activity() {
     private val playTick = Runnable { playLoop() }
 
     private fun playLoop() {
-        if (!playing) return
+        if (!playing) {
+            // Something stopped playback by its flag alone while a line was being
+            // recorded: the microphone is closed now rather than left open to its
+            // time limit.
+            if (voiceRec != null) haltPlayback()
+            return
+        }
         val fs = frames()
         if (fs.isEmpty()) { playing = false; return }
 
@@ -12450,7 +12467,7 @@ class CaptureActivity : Activity() {
 
     /** A line being recorded: the recorder, the file it writes, the frame it starts at, and when it began. */
     private class VoiceRec(val recorder: android.media.MediaRecorder, val file: File, val frame: Int, val dir: File,
-        val startedAt: Long)
+        val startedAt: Long, val generation: Int)
     private var voiceRec: VoiceRec? = null
     private var voicePlayer: android.media.MediaPlayer? = null
     private val voiceLengths = HashMap<String, Long>()
@@ -12600,9 +12617,14 @@ class CaptureActivity : Activity() {
             rec.setAudioEncodingBitRate(128_000)
             rec.setMaxDuration(leftMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt())
             rec.setOutputFile(file.path)
-            rec.setOnInfoListener { _, what, _ ->
+            // Only for this recorder: a time limit reached by one already ended must not
+            // end the next line early.
+            rec.setOnInfoListener { mr, what, _ ->
                 if (what == android.media.MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED)
-                    runOnUiThread { if (playing) togglePlay() else endVoiceRecording() }
+                    runOnUiThread {
+                        if (voiceRec?.recorder !== mr) return@runOnUiThread
+                        if (playing) togglePlay() else haltPlayback()
+                    }
             }
             rec.prepare()
             rec.start()
@@ -12613,7 +12635,7 @@ class CaptureActivity : Activity() {
             say(getString(R.string.voice_no_mic), warn = true)
             return
         }
-        voiceRec = VoiceRec(rec, file, frame, dir, SystemClock.uptimeMillis())
+        voiceRec = VoiceRec(rec, file, frame, dir, SystemClock.uptimeMillis(), mutationGeneration)
         closeInBar()
         reviewIndex = frame
         playing = true
@@ -12637,6 +12659,14 @@ class CaptureActivity : Activity() {
             android.util.Log.i("komadori.voice", "nothing kept: stopped whole=$whole, too short=$tooShort, ${r.file.length()} bytes")
             r.file.delete()
             say(getString(R.string.voice_nothing))
+            return
+        }
+        // The frames were renumbered while it listened: the number it would be filed
+        // under may now be another picture, so the line is not kept against it.
+        if (r.generation != mutationGeneration) {
+            android.util.Log.i("komadori.voice", "nothing kept: the film changed while recording")
+            r.file.delete()
+            say(getString(R.string.voice_film_changed), warn = true)
             return
         }
         FrameData.fit(frameMeta, holds.size)
@@ -13489,6 +13519,9 @@ class CaptureActivity : Activity() {
      * does not have waits in the step for the other.
      */
     private fun walkHistory(redo: Boolean): Boolean {
+        // Undo or Redo pressed over a line being recorded ends the line and does no
+        // more. Walking on would take back the very line just kept, or let a Redo go.
+        if (voiceRec != null) { haltPlayback(); return false }
         haltPlayback()
         playing = false
         if (blockedByWork(getString(if (redo) R.string.history_busy_redo else R.string.history_busy_undo))) return false
@@ -16716,6 +16749,9 @@ class CaptureActivity : Activity() {
         // A retake with nothing shot yet puts its old take back first, as opening Review
         // does: dropped here, the stretch was out of the film with no screen offering it.
         if (aim != Aim.APPEND) { endRetake(); clearAim(); aimStoppedByPause = true }
+        // haltPlayback first, so a film stopped by leaving does not come back with
+        // Play reading "Stop" over it; stopPlayback still clears a queued tick.
+        haltPlayback()
         stopPlayback()
         runCatching {
             getSystemService(PowerManager::class.java).removeThermalStatusListener(thermalListener)
