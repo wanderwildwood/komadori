@@ -12001,6 +12001,54 @@ class CaptureActivity : Activity() {
 
     private fun holdMs(i: Int): Long = (1000L * holdAt(i)) / baseFps
 
+    /**
+     * Decodes the frame playback will show next while the one on screen is held, as
+     * QuickPlayer does for the viewfinder. Decoded on the UI thread at each tick, a
+     * frame that took longer to decode than its hold slowed the whole film: the clock
+     * kept the frames in step, but the picture fell behind it.
+     */
+    private val playDecoder = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    /** The frame being decoded ahead, and its decode. */
+    private var playAhead: Pair<File, java.util.concurrent.Future<android.graphics.Bitmap?>>? = null
+
+    /** [f] at playback size: the one decoded ahead when it is that frame, else decoded now. */
+    private fun playBitmap(f: File): android.graphics.Bitmap? {
+        val ahead = playAhead
+        playAhead = null
+        if (ahead != null) {
+            if (ahead.first == f) runCatching { ahead.second.get() }.getOrNull()?.let { return it }
+            else ahead.second.cancel(false)
+        }
+        return small(f)
+    }
+
+    /** Start decoding [f], the frame playback expects to show next. */
+    private fun decodeAhead(f: File) {
+        playAhead?.second?.cancel(false)
+        playAhead = runCatching { f to playDecoder.submit<android.graphics.Bitmap?> { small(f) } }.getOrNull()
+    }
+
+    /** Let go of a frame decoded ahead that will not be shown. */
+    private fun dropPlayAhead() {
+        playAhead?.second?.cancel(false)
+        playAhead = null
+    }
+
+    /**
+     * The frame the next tick will most likely show, worked out as playLoop's step does
+     * but without turning a ping-pong round. A guess: a line being recorded may pass
+     * over a frame, and then that one is decoded at the tick instead.
+     */
+    private fun nextPlayGuess(lo: Int, hi: Int): Int = when {
+        voiceRec != null -> reviewIndex + 1
+        playMode == PlayMode.LOOP -> if (reviewIndex >= hi) lo else reviewIndex + 1
+        playForward && reviewIndex >= hi -> (hi - 1).coerceAtLeast(lo)
+        !playForward && reviewIndex <= lo -> (lo + 1).coerceAtMost(hi)
+        playForward -> reviewIndex + 1
+        else -> reviewIndex - 1
+    }.coerceIn(lo, hi)
+
     /** Post the next tick for when the frame now on screen has been held its time. */
     private fun postNextTick() {
         ui.removeCallbacks(playTick)
@@ -12014,9 +12062,10 @@ class CaptureActivity : Activity() {
             // time limit.
             if (voiceRec != null) haltPlayback()
             playFs = null
+            dropPlayAhead()
             return
         }
-        if (playJustStarted) playFs = null
+        if (playJustStarted) { playFs = null; dropPlayAhead() }
         val fs = playFs ?: frames().also { playFs = it }
         if (fs.isEmpty()) { playing = false; return }
 
@@ -12038,6 +12087,7 @@ class CaptureActivity : Activity() {
             followStrip()
             hearVoiceAt(reviewIndex)
             playClock = SystemClock.uptimeMillis()
+            decodeAhead(fs[nextPlayGuess(lo, hi)])
             postNextTick()
             return
         }
@@ -12067,10 +12117,11 @@ class CaptureActivity : Activity() {
             due = now
         }
         playClock = due
-        reviewImage.setImageBitmap(small(fs[reviewIndex]))
+        reviewImage.setImageBitmap(playBitmap(fs[reviewIndex]))
         updateReviewLabel(fs)
         followStrip()
         if (playForward) hearVoiceAt(reviewIndex)
+        decodeAhead(fs[nextPlayGuess(lo, hi)])
         // Each frame is held for its own duration, so playback shows the real timing.
         // Removed before posting. Nine places set playing = false without removing a
         // queued tick, so pausing and playing again left the old chain queued and
@@ -17708,6 +17759,7 @@ class CaptureActivity : Activity() {
         // Queued frames still finish: shutdown lets them run and only refuses new ones.
         uprightWorker.shutdown()
         stripThumbLoader.shutdownNow()
+        playDecoder.shutdownNow()
         runCatching { shutterSound.release() }
         if (::refVideo.isInitialized) refVideo.close()
         // A run still going ends here; what it took is saved and joins the film later.
