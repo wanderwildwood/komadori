@@ -3256,7 +3256,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 515
+        val EXPECTED_CHECKS = 516
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -4503,7 +4503,7 @@ class CaptureActivity : Activity() {
         })
         // The DFB-02 as it really sends (found on the phone): Num Lock around each digit,
         // Enter wanted before any focused button, and an arrow mode. Through the
-        // window's own dispatch, as a keyboard's keys arrive. Three checks.
+        // window's own dispatch, as a keyboard's keys arrive. Four checks.
         fun dk(code: Int) {
             dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
             dispatchKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
@@ -4518,6 +4518,14 @@ class CaptureActivity : Activity() {
             check("keypad: Enter reaches the shutter's own handling (Review says close it first)",
                 reviewLabel.text.startsWith("Close Review before shooting") && frames().size == n,
                 "${reviewLabel.text} ${frames().size}")
+            // In Picture only the same press brings the bar back, so the refusal is read.
+            setBare(true)
+            dk(KeyEvent.KEYCODE_ENTER)
+            check("keypad: Enter in Picture only brings the bar back to say close Review first",
+                !bare && reviewBar.visibility == View.VISIBLE &&
+                    reviewLabel.text.startsWith("Close Review before shooting") && frames().size == n,
+                "$bare ${reviewLabel.text} ${frames().size}")
+            if (bare) setBare(false)
             closeReview()
             harnessFromDragonframe = true
             dk(KeyEvent.KEYCODE_DPAD_LEFT)
@@ -18053,6 +18061,9 @@ class CaptureActivity : Activity() {
             // a pocket, or a key repeat, would otherwise append frames into a sequence
             // whose indices are being moved about underneath.
             if (reviewOpen()) {
+                // Picture only has no bar, so the refusal had nowhere to be read and the
+                // press seemed to do nothing. The bar comes back first; the shot is still refused.
+                if (bare) setBare(false)
                 say("Close Review before shooting")
                 return true
             }
