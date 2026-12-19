@@ -13792,7 +13792,7 @@ class CaptureActivity : Activity() {
                 frameCount = frames().size
                 if (walk.what.kind == History.Kind.SHOT) shotWalkedInPlan(dir, redo, holdsBefore, metaBefore)
                 // To where the edit was, so what changed is what is on screen.
-                reviewIndex = ((walk.what.args.firstOrNull() ?: (reviewIndex + 1)) - 1)
+                reviewIndex = ((History.landing(walk.what) ?: (reviewIndex + 1)) - 1)
                     .coerceIn(0, maxOf(0, frameCount - 1))
                 clearOnionCache()
                 val said = getString(if (redo) R.string.history_redone else R.string.history_undone,

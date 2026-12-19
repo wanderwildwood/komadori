@@ -1079,4 +1079,15 @@ class HistoryTest {
         fs.files[step] = "damaged"
         assertNull(History.voicesNamed(fs))
     }
+
+    @Test fun `Undo lands on the frame an edit names, and a flicker match names none`() {
+        assertEquals(12, History.landing(History.What(History.Kind.DELETE, listOf(12))))
+        assertEquals(4, History.landing(History.What(History.Kind.PASTE, listOf(4, 6))))
+        assertNull(History.landing(History.What(History.Kind.FLICKER, listOf(7))))
+        assertNull(History.landing(History.What(History.Kind.FLICKER_UNDO, listOf(7))))
+        // A retake's kinds keep a 0-based first position.
+        assertEquals(5, History.landing(History.What(History.Kind.TAKE_OUT, listOf(4, 3, 20))))
+        assertEquals(5, History.landing(History.What(History.Kind.TAKE_SWAP, listOf(4, 3, 3))))
+        assertNull(History.landing(History.What(History.Kind.HOLD)))
+    }
 }

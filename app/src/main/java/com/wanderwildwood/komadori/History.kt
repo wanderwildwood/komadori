@@ -105,6 +105,21 @@ object History {
     data class What(val kind: Kind, val args: List<Int> = emptyList())
 
     /**
+     * The frame, 1-based, an Undo or Redo of [what] shows, so what changed is on
+     * screen; null when it names none and Review stays where it is. A flicker match
+     * stores how many frames it matched, not where, and read as a frame it sent Review
+     * to frame 7 of 200. A retake's two kinds store a 0-based first position.
+     */
+    fun landing(what: What): Int? {
+        val first = what.args.firstOrNull() ?: return null
+        return when (what.kind) {
+            Kind.FLICKER, Kind.FLICKER_UNDO -> null
+            Kind.TAKE_OUT, Kind.TAKE_SWAP -> first + 1
+            else -> first
+        }
+    }
+
+    /**
      * One edit. [order] is the film after it, as positions of the film before it; a
      * negative entry -k is the k-th frame the edit brought in, counting along the film.
      */
