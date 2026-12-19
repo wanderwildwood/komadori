@@ -12901,8 +12901,16 @@ class CaptureActivity : Activity() {
         say(resources.getQuantityString(R.plurals.cut_back_done, k, k, at))
     }
 
-    /** The film's kept cuts, newest first; none when it cannot be read. */
-    private fun keptCuts(): List<History.Cut> = allKept().filter { !it.isTake }
+    /**
+     * The film's kept cuts, newest first; none when it cannot be read. With them, any
+     * kept take whose stretch is no longer in the film, which Takes cannot reach.
+     */
+    private fun keptCuts(): List<History.Cut> {
+        val all = allKept()
+        FrameData.fit(frameMeta, holds.size)
+        val orphans = Takes.orphaned(all, frameMeta).toSet()
+        return all.filter { !it.isTake || it in orphans }
+    }
 
     /** The kept takes (Takes), apart from the cuts back that Cuts offers. */
     private fun keptTakes(): List<History.Cut> = allKept().filter { it.isTake }
@@ -12910,7 +12918,10 @@ class CaptureActivity : Activity() {
     private fun allKept(): List<History.Cut> =
         projectDir?.let { d -> runCatching { History.cuts(sequenceFs(d)) }.getOrNull() } ?: emptyList()
 
-    private fun cutRow(c: History.Cut) = resources.getQuantityString(R.plurals.kept_cut_row, c.count, c.count, c.after)
+    private fun cutRow(c: History.Cut) =
+        if (c.isTake) resources.getQuantityString(R.plurals.kept_take_row, c.count,
+            Takes.numberOfKept(c) ?: 0, c.count, c.after + 1)
+        else resources.getQuantityString(R.plurals.kept_cut_row, c.count, c.count, c.after)
 
     /** More › Kept cuts: each cut, then what to do with it. */
     private fun openKeptCuts() {
@@ -12929,6 +12940,15 @@ class CaptureActivity : Activity() {
 
     private fun openKeptCut(c: History.Cut) {
         val at = minOf(c.after, frames().size)
+        // A take goes back in where its stretch was, and nothing is set aside for it.
+        if (c.isTake) {
+            showMenuInBar(cutRow(c), listOf(
+                MenuItem(getString(R.string.kept_take_put_back, at + 1)) {
+                    if (swapTake(at, 0, c)) say(getString(R.string.kept_take_back, Takes.numberOfKept(c) ?: 0))
+                },
+                MenuItem(getString(R.string.kept_cut_drop)) { confirmDropCut(c) }))
+            return
+        }
         showMenuInBar(cutRow(c), listOf(
             MenuItem(getString(R.string.kept_cut_bring, at)) { confirmBringBack(c) },
             MenuItem(getString(R.string.kept_cut_drop)) { confirmDropCut(c) }))
@@ -14551,6 +14571,8 @@ class CaptureActivity : Activity() {
         // nothing, so the next resume found no record to re-pin. A new film started
         // under a held lock carries that lock; one started unlocked carries none.
         storedLock = controller.locked?.let { l -> current?.let { toRecord(l, it.id) } }
+        // Before the film is let go: a retake with nothing shot puts its old take back.
+        endRetake()
         mutationGeneration++
         clearAim()
         if (::marks.isInitialized) marks.clear()
@@ -14589,6 +14611,8 @@ class CaptureActivity : Activity() {
         // projectDir was when it started. Changing it out from under one would land
         // the backup in a different sequence, where a later "Restore original" would
         // copy it over an unrelated frame.
+        // A retake with nothing shot puts its old take back while its film is still open.
+        endRetake()
         mutationGeneration++
         clearAim()
         projectDir = dir
@@ -16652,7 +16676,9 @@ class CaptureActivity : Activity() {
         // A reshoot armed before the app went away would otherwise still be armed on
         // return, with its only notice long since overwritten, and the next shutter
         // press would destroy the frame it points at.
-        if (aim != Aim.APPEND) { clearAim(); aimStoppedByPause = true }
+        // A retake with nothing shot yet puts its old take back first, as opening Review
+        // does: dropped here, the stretch was out of the film with no screen offering it.
+        if (aim != Aim.APPEND) { endRetake(); clearAim(); aimStoppedByPause = true }
         stopPlayback()
         runCatching {
             getSystemService(PowerManager::class.java).removeThermalStatusListener(thermalListener)

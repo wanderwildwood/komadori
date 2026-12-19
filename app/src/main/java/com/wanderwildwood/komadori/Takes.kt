@@ -37,6 +37,17 @@ object Takes {
         (meta.mapNotNull { it.take?.takeIf { t -> t.group == group }?.number } +
             kept.filter { groupOfKept(it) == group }.mapNotNull { numberOfKept(it) }).maxOrNull()?.plus(1) ?: 1
 
+    /**
+     * Kept takes of a stretch no frame of the film belongs to any more: a retake left
+     * before its first frame by a call, a switch or a kill, or a stretch since deleted.
+     * Takes cannot reach them (it starts from a frame of the stretch), so Kept cuts
+     * offers them instead.
+     */
+    fun orphaned(kept: List<History.Cut>, meta: List<FrameMeta>): List<History.Cut> {
+        val inFilm = meta.mapNotNull { it.take?.group }.toHashSet()
+        return kept.filter { it.isTake && groupOfKept(it).let { g -> g == null || g !in inFilm } }
+    }
+
     fun groupOfKept(c: History.Cut): Int? = c.meta.firstOrNull()?.take?.group
     fun numberOfKept(c: History.Cut): Int? = c.meta.firstOrNull()?.take?.number
 

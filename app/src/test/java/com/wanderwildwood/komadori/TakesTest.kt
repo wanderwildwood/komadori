@@ -10,6 +10,17 @@ class TakesTest {
     private fun kept(id: Int, g: Int, n: Int, count: Int) =
         History.Cut(id, 0, List(count) { 1 }, List(count) { t(g, n) }, 0L, History.Kind.TAKE_OUT)
 
+    @Test fun aKeptTakeWhoseStretchIsGoneFromTheFilmIsOrphaned() {
+        val m = listOf(none, t(1, 2), t(1, 2), none)
+        val inFilm = kept(10, 1, 1, 2)
+        val gone = kept(11, 2, 1, 3)
+        val alsoGone = kept(12, 2, 2, 1)
+        val cut = History.Cut(13, 1, listOf(1), listOf(none), 0L, History.Kind.CUT_BACK)
+        assertEquals(listOf(gone, alsoGone), Takes.orphaned(listOf(inFilm, gone, alsoGone, cut), m))
+        // A retake left before its first frame: the whole film was the stretch.
+        assertEquals(listOf(inFilm), Takes.orphaned(listOf(inFilm), emptyList()))
+    }
+
     @Test fun theRunAroundAFrameIsItsStretch() {
         val m = listOf(none, t(1, 2), t(1, 2), t(1, 2), none, t(2, 1))
         assertEquals(1..3, Takes.runAt(m, 2))
