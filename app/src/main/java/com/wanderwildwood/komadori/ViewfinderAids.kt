@@ -215,15 +215,19 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
         }.start()
     }
 
-    /** The slot the picker was opened for; none means the first free one. */
-    private var pickSlot = -1
+    /**
+     * The slot the picker was opened for, kept on disk rather than in a field: the
+     * system picker can outlive this process, and a rebuilt activity that had lost the
+     * slot put a picture asked for as Change on layer 3 over layer 1 instead.
+     */
+    private val pickPrefs get() = ctx.getSharedPreferences("reference_pick", Context.MODE_PRIVATE)
 
     /** The picker's answer: copy it into the film as a layer, then show it. */
     fun onPicked(uri: Uri) {
         val dir = host.requireProjectDir()
-        val slot = pickSlot.takeIf { it in 0 until ReferenceStill.SLOTS }
+        val slot = pickPrefs.getInt(PICK_SLOT, -1).takeIf { it in 0 until ReferenceStill.SLOTS }
             ?: ReferenceStill.firstFree(ReferenceStill.slots(dir)) ?: 0
-        pickSlot = -1
+        pickPrefs.edit().remove(PICK_SLOT).apply()
         Thread {
             val ok = ReferenceStill.import(ctx, uri, dir, slot, targetPx(), targetPx())
             host.runOnUi {
@@ -238,7 +242,8 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
     }
 
     private fun pickFor(slot: Int) {
-        pickSlot = slot
+        // commit, not apply: the process may be let go as soon as the picker is up.
+        pickPrefs.edit().putInt(PICK_SLOT, slot).commit()
         host.startPicker(ReferenceStill.pickIntent(), ReferenceStill.REQUEST)
     }
 
@@ -332,5 +337,7 @@ class ViewfinderAids(private val ctx: Context, private val host: Host) {
     companion object {
         /** The preference that holds [quickMode], as [QuickPlay.Mode.stored]. */
         const val MODE_KEY = "quickPlayMode"
+        /** The reference slot an open picker is for, in [pickPrefs]. */
+        private const val PICK_SLOT = "slot"
     }
 }
