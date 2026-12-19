@@ -3257,7 +3257,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 516
+        val EXPECTED_CHECKS = 525
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -3526,6 +3526,52 @@ class CaptureActivity : Activity() {
                     pieces.map { it.text.toString() } == lenses.map { "${it.equivMm}" } &&
                     pieces.filter { it.isSelected }.map { it.text.toString() } == listOf("${current?.equivMm}"),
                 "collapsed=${pill.isCollapsed} ${pieces.map { it.text }} lit ${pieces.filter { it.isSelected }.map { it.text }}")
+        })
+
+        // The camera's own hold, for a lens without manual sensor control. The phones
+        // this is run on have it on every lens, so the lens is opened as if it had not;
+        // its own AE and AWB locks are real, so the hold itself is the camera's. 9 checks.
+        steps.add("open the lens as one without manual control" to {
+            controller.forceCameraHold = true
+            current?.let { select(it) }
+        })
+        steps.add("lock under the camera's own hold" to { lock() })
+        steps.add("check the camera holds it and says so" to {
+            check("hold: the lens is taken as one without manual control",
+                controller.lockKind == LockKind.CAMERA_HOLD, "${controller.lockKind}")
+            val l = controller.locked
+            check("hold: the lock is the camera's own", l?.heldByCamera == true, "$l")
+            val d = current?.let { describe(it) } ?: ""
+            check("hold: the line says the camera holds it, with no pinned numbers",
+                d.contains("held by the camera") && !d.contains("stages pinned") && !d.contains("ISO"), d)
+            check("hold: the exposure sliders stay dimmed under it", exposureSliders.all { !it.isEnabled })
+            val line = timingFile()?.readLines()?.firstOrNull { it.startsWith(LockRecord.KEY) }
+            check("hold: the film's record is written as the camera's hold",
+                line?.let { LockRecord.decode(it) }?.heldByCamera == true, line ?: "<none>")
+        })
+        steps.add("reopen the camera while the camera holds it" to {
+            keepLockForReopen()
+            current?.let { select(it) }
+        })
+        steps.add("check the hold was taken again after the reopen" to {
+            check("hold: taken again once the camera reopened",
+                controller.locked?.heldByCamera == true, "${controller.locked}")
+        })
+        steps.add("let go of the camera's hold" to { toggleLock() })
+        steps.add("check the camera's hold is let go" to {
+            check("hold: nothing is held after the unlock", controller.locked == null)
+            val line = timingFile()?.readLines()?.firstOrNull { it.startsWith(LockRecord.KEY) }
+            check("hold: and the film's record of it is gone", line == null, line ?: "<none>")
+        })
+        steps.add("open the lens as it really is" to {
+            controller.forceCameraHold = false
+            current?.let { select(it) }
+        })
+        steps.add("check the lens locks as it did before" to {
+            val manual = current?.hasManualSensor == true
+            check("hold: a lens with manual control pins its numbers again",
+                if (manual) controller.lockKind == LockKind.PINNED else controller.lockKind != LockKind.PINNED,
+                "manual=$manual ${controller.lockKind}")
         })
 
         steps.add("arm a reshoot" to {
@@ -6482,7 +6528,9 @@ class CaptureActivity : Activity() {
             blockers = ::harnessBlockers,
             failed = { failures++ },
             tally = { made to failures },
-            ended = { editsAwaited = false },
+            // A run cancelled between its camera-hold steps must not leave the next
+            // lens opened as one without manual control.
+            ended = { editsAwaited = false; controller.forceCameraHold = false },
         ).start()
     }
 
@@ -8347,11 +8395,14 @@ class CaptureActivity : Activity() {
      */
     private fun updateManualGating() {
         if (!::manualNote.isInitialized) return
-        val locked = controller.locked != null
-        if (!locked) resetGatedSliders()
-        for (v in exposureSliders) setSliderEnabled(v, locked)
-        manualNote.visibility = if (locked) View.GONE else View.VISIBLE
-        manualNote.text = "Shutter, warmth and ISO adjust what the lock measured — press Lock to use them"
+        val l = controller.locked
+        // A camera's hold has no numbers for them to move, so they stay dimmed under it.
+        val usable = CameraHold.trimsAllowed(l != null, l?.heldByCamera == true)
+        if (!usable) resetGatedSliders()
+        for (v in exposureSliders) setSliderEnabled(v, usable)
+        manualNote.visibility = if (usable) View.GONE else View.VISIBLE
+        manualNote.text = if (l?.heldByCamera == true) getString(R.string.manual_note_camera_hold)
+            else "Shutter, warmth and ISO adjust what the lock measured — press Lock to use them"
     }
 
     private fun setSliderEnabled(v: View, on: Boolean) {
@@ -8829,6 +8880,7 @@ class CaptureActivity : Activity() {
         },
         postRawBoost = l.postRawBoost,
         antibanding = l.antibanding,
+        heldByCamera = l.heldByCamera,
     )
 
     private fun fromRecord(r: LockRecord) = CameraController.Locked(
@@ -8843,6 +8895,7 @@ class CaptureActivity : Activity() {
         },
         postRawBoost = r.postRawBoost,
         antibanding = r.antibanding,
+        heldByCamera = r.heldByCamera,
     )
 
     private fun saveTimings() {
@@ -16550,8 +16603,12 @@ class CaptureActivity : Activity() {
     private fun passesLabel(): String {
         if (passStops == 0) return getString(R.string.passes_off)
         val n = getString(if (passStops == 1) R.string.passes_n else R.string.passes_n2, passStops)
-        val held = ::controller.isInitialized && controller.locked != null
-        return if (held) n else "$n · " + getString(R.string.lock_needed)
+        val l = if (::controller.isInitialized) controller.locked else null
+        return when {
+            l == null -> "$n · " + getString(R.string.lock_needed)
+            l.heldByCamera -> "$n · " + getString(R.string.passes_camera_hold)
+            else -> n
+        }
     }
 
     private fun setPasses(stops: Int) {
@@ -16561,6 +16618,7 @@ class CaptureActivity : Activity() {
         say(when {
             stops == 0 -> getString(R.string.passes_msg_off)
             !held -> getString(R.string.passes_msg_unlocked)
+            controller.locked?.heldByCamera == true -> getString(R.string.passes_msg_camera_hold)
             else -> getString(R.string.passes_msg_on, passesLabel())
         })
     }
@@ -16937,14 +16995,21 @@ class CaptureActivity : Activity() {
                             runOnUiThread {
                                 if (applied) resetGatedSliders()
                                 tintStatus(); refreshToggles(); updateManualGating()
-                                if (applied) say(getString(R.string.lock_restored, LockRecord.describe(rec)))
+                                // A camera's hold, written down or put on this lens in
+                                // place of numbers it cannot take, is measured again, so
+                                // it is not said to be as the film was shot.
+                                val again = rec.heldByCamera || controller.locked?.heldByCamera == true
+                                if (applied && again) say(getString(R.string.lock_hold_restored))
+                                else if (applied) say(getString(R.string.lock_restored, LockRecord.describe(rec)))
+                                else if (rec.heldByCamera) say(getString(R.string.lock_hold_not_restored), warn = true)
                                 else say(getString(R.string.lock_not_restored, LockRecord.describe(rec)), warn = true)
                             }
                         }
                     } else if (rec != null && frames().isNotEmpty()) {
                         // Said rather than silently skipped: the frames were shot under
                         // a lock, and this lens cannot reproduce it.
-                        say(getString(R.string.lock_other_lens, LockRecord.describe(rec)), warn = true)
+                        say(if (rec.heldByCamera) getString(R.string.lock_hold_other_lens)
+                            else getString(R.string.lock_other_lens, LockRecord.describe(rec)), warn = true)
                     }
                 }
                 // closeNow() drops the exposure lock, so a resume comes back unlocked.
@@ -17128,6 +17193,9 @@ class CaptureActivity : Activity() {
     private fun describe(lens: Lens): String {
         val l = controller.effective()
         val lockPart = if (l == null) getString(R.string.status_not_locked)
+            // No numbers for a camera's hold: none are pinned, and showing the ones it
+            // reported would claim they were.
+            else if (l.heldByCamera) getString(R.string.status_held_by_camera, l.focusLabel())
             else "${l.shutterLabel} · ISO ${l.iso} · focus ${l.focusLabel()} · " +
                  "${controller.pinnedStageNames().size} stages pinned"
         val version = runCatching {
@@ -17251,6 +17319,9 @@ class CaptureActivity : Activity() {
                     storedLock = current?.let { toRecord(l, it.id) }
                     saveTimings()
                 }
+                // Said once, so a lock with no numbers on the line is not taken for a
+                // fault.
+                if (l?.heldByCamera == true) say(getString(R.string.lock_camera_hold_msg))
                 tintStatus()
                 refreshToggles()
                 updateManualGating()

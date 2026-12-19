@@ -36,6 +36,13 @@ data class LockRecord(
     val transform: List<Int>?,
     val postRawBoost: Int?,
     val antibanding: Int?,
+    /**
+     * Held by the camera's own exposure and colour locks, on a lens without manual
+     * sensor control (see [CameraHold]). There are no numbers to pin: the shutter and
+     * ISO are only what the camera reported when it took the hold, or 0, and putting
+     * it back means taking a new hold on the scene.
+     */
+    val heldByCamera: Boolean = false,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -43,11 +50,12 @@ data class LockRecord(
         return lensId == o.lensId && exposureNs == o.exposureNs && iso == o.iso &&
             focusDistance == o.focusDistance && gains == o.gains &&
             transform == o.transform && postRawBoost == o.postRawBoost &&
-            antibanding == o.antibanding
+            antibanding == o.antibanding && heldByCamera == o.heldByCamera
     }
 
     override fun hashCode(): Int = listOf<Any?>(
-        lensId, exposureNs, iso, focusDistance, gains, transform, postRawBoost, antibanding
+        lensId, exposureNs, iso, focusDistance, gains, transform, postRawBoost, antibanding,
+        heldByCamera,
     ).hashCode()
 
     companion object {
@@ -62,6 +70,17 @@ data class LockRecord(
          * ffmpeg duration and made it two arguments.
          */
         fun encode(r: LockRecord): String {
+            // A camera's hold is version 2, so 0.33.0 and earlier, which know only 1,
+            // refuse it rather than pinning its reported numbers on a lens that cannot
+            // take them. A pinned lock is written exactly as before.
+            if (r.heldByCamera) return KEY + listOf(
+                "v=2",
+                "lens=${r.lensId}",
+                "exp=${r.exposureNs}",
+                "iso=${r.iso}",
+                "focus=${String.format(Locale.US, "%.6f", r.focusDistance)}",
+                "held=camera",
+            ).joinToString(";")
             val parts = mutableListOf(
                 "v=1",
                 "lens=${r.lensId}",
@@ -93,12 +112,24 @@ data class LockRecord(
                 .mapNotNull { p ->
                     val i = p.indexOf('='); if (i <= 0) null else p.take(i) to p.substring(i + 1)
                 }.toMap()
-            if (kv["v"] != "1") return null
+            val held = when (kv["v"]) {
+                "1" -> false
+                // Version 2 is a camera's hold and nothing else.
+                "2" -> if (kv["held"] == "camera") true else return null
+                else -> return null
+            }
             val lens = kv["lens"]?.takeIf { it.isNotEmpty() } ?: return null
             val exp = kv["exp"]?.toLongOrNull() ?: return null
             val iso = kv["iso"]?.toIntOrNull() ?: return null
             val focus = kv["focus"]?.toFloatOrNull() ?: return null
-            if (exp <= 0L || iso <= 0 || focus < 0f) return null
+            if (focus < 0f) return null
+            // A hold's numbers are only what the camera reported, and a camera without
+            // manual control may report none: 0 there is absence, not corruption.
+            if (held) {
+                if (exp < 0L || iso < 0) return null
+                return LockRecord(lens, exp, iso, focus, null, null, null, null, heldByCamera = true)
+            }
+            if (exp <= 0L || iso <= 0) return null
             // Optional, but wrong-length is corruption rather than absence: four gains
             // or none, nine rationals or none. A short list pinned partly.
             val gains = kv["gains"]?.split(",")?.mapNotNull { it.toFloatOrNull() }

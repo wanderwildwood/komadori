@@ -39,6 +39,10 @@ class CameraController(private val cm: CameraManager) {
     /** A one-line record of the settings a frame was taken with. */
     fun appliedSummary(): String {
         val l = effective() ?: return "auto"
+        // A camera's hold has no numbers of its own to record: what is the same from
+        // frame to frame is that it was held, and the focus that was placed.
+        if (l.heldByCamera) return "held=camera focus=${l.focusDistance} lens=${openLens?.label ?: "?"}" +
+            (openRoute?.zoom?.let { " fused@${"%.2f".format(java.util.Locale.US, it)}x" } ?: "")
         return "shutter=${l.exposureNs}ns iso=${l.iso} focus=${l.focusDistance} " +
             "warmth=${warmthValue()} lens=${openLens?.label ?: "?"}" +
             // A fused lens is a frame the phone may have shot on another sensor;
@@ -90,6 +94,13 @@ class CameraController(private val cm: CameraManager) {
         val postRawBoost: Int? = null,
         /** Held so the mains-flicker filter cannot switch band mid-shoot. */
         val antibanding: Int? = null,
+        /**
+         * Held by the camera's own exposure and colour locks, on a lens without manual
+         * sensor control ([LockKind.CAMERA_HOLD]). The shutter and ISO are only what the
+         * camera reported as it took the hold, or 0 where it reported nothing; nothing
+         * pins them.
+         */
+        val heldByCamera: Boolean = false,
     ) {
         /** Focus as a distance a person can read, rather than dioptres. */
         fun focusLabel(): String =
@@ -325,6 +336,12 @@ class CameraController(private val cm: CameraManager) {
             ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) == true
         canPinRawBoost =
             chars.get(CameraCharacteristics.CONTROL_POST_RAW_SENSITIVITY_BOOST_RANGE) != null
+        canAeLock = chars.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true
+        canAwbLock = chars.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true
+        lockKind = if (forceCameraHold && (canAeLock || canAwbLock)) LockKind.CAMERA_HOLD
+            else CameraHold.kindFor(canLockBlackLevel, canAeLock, canAwbLock)
+        Log.i("komadori.hold", "lock: $lockKind (manual=$canLockBlackLevel aeLock=$canAeLock " +
+            "awbLock=$canAwbLock" + (if (forceCameraHold) ", camera hold forced for a test" else "") + ")")
         hasTorch = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
 
         Log.i("komadori.hold", "holds: " + pinnedStageNames().joinToString(" "))
@@ -337,6 +354,33 @@ class CameraController(private val cm: CameraManager) {
     private var canTonemapFast = false
     private var canLockBlackLevel = false
     private var canPinRawBoost = false
+    private var canAeLock = false
+    private var canAwbLock = false
+
+    /** How the exposure lock is held on the open lens; see [CameraHold]. */
+    @Volatile var lockKind = LockKind.PINNED
+        private set
+
+    /**
+     * Debug builds' UI harness only: treat the next lens opened as one without manual
+     * sensor control, so the camera's own hold can be checked on a phone whose lenses
+     * all have it (the Kompakt's and the Pixel 4a's do). Read when a lens is opened.
+     */
+    @Volatile var forceCameraHold = false
+
+    /**
+     * The session on which the camera's own hold has been taken, or null.
+     *
+     * The camera keeps its AE and AWB lock only within one session and only while
+     * every request asks for it. A new session -- a reopen, or the stills session
+     * coming back after an auto-shoot run -- starts with exposure unsettled, and a
+     * lock asked for at once would freeze that first guess. So a hold is put on a
+     * session other than this one only after its exposure has settled; see [pin].
+     */
+    private var holdOn: CameraCaptureSession? = null
+
+    /** Ends a settle-then-hold in flight: a newer pin, an unlock or a close. */
+    private var holdSettleSeq = 0
 
     /** Whether this lens has a light beside it for the bash light (a front lens has none). */
     @Volatile var hasTorch = false
@@ -516,11 +560,26 @@ class CameraController(private val cm: CameraManager) {
         // believing the exposure was pinned -- including when nothing was.
         if (session == null || device == null) {
             onDone?.invoke(false)
-        } else {
-            locked = l
-            lastLocked = l
-            pin(l)
-            onDone?.invoke(true)
+        } else when (CameraHold.restoreAs(lockKind, l.heldByCamera)) {
+            LockKind.PINNED -> {
+                locked = l
+                lastLocked = l
+                pin(l)
+                onDone?.invoke(true)
+            }
+            // Put back as a new hold on the scene: pin() lets the exposure settle on
+            // this session first. Not kept as lastLocked, since restoring "the exact
+            // values the shoot began with" means nothing for a hold that measures
+            // again. Pinned numbers kept for this lens id from another phone come
+            // back as a hold too, never as numbers this lens may not honour.
+            LockKind.CAMERA_HOLD -> {
+                val h = if (l.heldByCamera) l else l.copy(awbGains = null, colorTransform = null,
+                    postRawBoost = null, antibanding = null, heldByCamera = true)
+                locked = h
+                pin(h)
+                onDone?.invoke(true)
+            }
+            LockKind.NONE -> onDone?.invoke(false)
         }
     } }
 
@@ -650,6 +709,13 @@ class CameraController(private val cm: CameraManager) {
             targetPreview(b, preview)
             b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
             b.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_AUTO)
+            // A camera's hold lasts only while every request asks for it. A sweep that
+            // did not would let the exposure roam, and the hold put back after it would
+            // be taken on whatever the sweep had metered.
+            if (locked?.heldByCamera == true) {
+                if (canAeLock) b.set(CaptureRequest.CONTROL_AE_LOCK, true)
+                if (canAwbLock) b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
+            }
             if (maxAfRegions > 0) b.set(CaptureRequest.CONTROL_AF_REGIONS, arrayOf(box))
             if (maxAeRegions > 0) b.set(CaptureRequest.CONTROL_AE_REGIONS, arrayOf(box))
             applySteady(b)
@@ -795,6 +861,10 @@ class CameraController(private val cm: CameraManager) {
      */
     fun unlock(onDone: (() -> Unit)? = null) { handler.post {
         locked = null
+        // resumeAuto below asks for no AE or AWB lock, which is what lets a camera's
+        // hold go; a settle still running must not take it again afterwards.
+        holdOn = null
+        holdSettleSeq++
         exposureOverride = null
         isoOverride = null
         // Warmth too. It was the one gated trim that survived an unlock while its
@@ -1222,6 +1292,11 @@ class CameraController(private val cm: CameraManager) {
         val d = device ?: return onLocked(null)
         val s = session ?: return onLocked(null)
         val preview = previewSurface ?: return onLocked(null)
+        // A lens with neither manual control nor a lock of the camera's own has
+        // nothing that would hold, and says it could not lock, as it always has.
+        val kind = lockKind
+        if (kind == LockKind.NONE) return onLocked(null)
+        val hold = kind == LockKind.CAMERA_HOLD
 
         // The only in-flight operation here that had neither a timeout nor an abort.
         // Anything that replaces the repeating request -- a tap to focus arriving
@@ -1259,8 +1334,10 @@ class CameraController(private val cm: CameraManager) {
             val b = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW)
             targetPreview(b, preview)
             b.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
-            b.set(CaptureRequest.CONTROL_AE_LOCK, true)
-            b.set(CaptureRequest.CONTROL_AWB_LOCK, true)
+            // A camera's hold is taken only once exposure has settled, and asking for
+            // the lock now would freeze it where it stands; pin() asks for it after.
+            b.set(CaptureRequest.CONTROL_AE_LOCK, !hold)
+            b.set(CaptureRequest.CONTROL_AWB_LOCK, !hold)
             b
         // answer(), not a bare return: the timeout is already posted and the abort is
         // already installed, so leaving without answering strands the screen on
@@ -1281,7 +1358,8 @@ class CameraController(private val cm: CameraManager) {
             s.setRepeatingRequest(r.build(), object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(cs: CameraCaptureSession, req: CaptureRequest, res: TotalCaptureResult) {
                     val aeState = res.get(CaptureResult.CONTROL_AE_STATE)
-                    val ready = aeState == null || aeState == CaptureResult.CONTROL_AE_STATE_LOCKED ||
+                    val ready = if (hold) CameraHold.settled(aeState)
+                        else aeState == null || aeState == CaptureResult.CONTROL_AE_STATE_LOCKED ||
                         aeState == CaptureResult.CONTROL_AE_STATE_CONVERGED
                     if (harvested) return
                     // A harvest already answered -- timed out, aborted by an auto-shoot
@@ -1292,6 +1370,23 @@ class CameraController(private val cm: CameraManager) {
                     if (!ready) return
                     // A couple of settled frames before believing the numbers.
                     if (++settled < 3) return
+
+                    if (hold) {
+                        // No numbers are needed, and a camera without manual control
+                        // may not report them: kept only to be shown and written down.
+                        harvested = true
+                        val out = Locked(
+                            res.get(CaptureResult.SENSOR_EXPOSURE_TIME) ?: 0L,
+                            res.get(CaptureResult.SENSOR_SENSITIVITY) ?: 0,
+                            focusOverride ?: (res.get(CaptureResult.LENS_FOCUS_DISTANCE) ?: 0f),
+                            null, heldByCamera = true)
+                        locked = out
+                        // Settled on this session just now, so pin() locks it at once.
+                        holdOn = cs
+                        pin(out)
+                        answer(out)
+                        return
+                    }
 
                     // Read BEFORE claiming the harvest. Setting the flag first meant a
                     // result missing either value returned without answering and
@@ -1329,11 +1424,62 @@ class CameraController(private val cm: CameraManager) {
         val d = device ?: return@runCatching
         val s = session ?: return@runCatching
         val preview = previewSurface ?: return@runCatching
+        if (l.heldByCamera && holdOn !== s) { settleThenHold(d, s, preview, l, cb); return@runCatching }
+        holdSettleSeq++
         val r = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
         targetPreview(r, preview)
         applyLock(r, l)
         runCatching { s.setRepeatingRequest(r.build(), cb, handler) }
     } }
+
+    /**
+     * A camera's hold put on a session it has not been taken on: the camera's own
+     * exposure runs until it has settled on the scene, then the hold is asked for.
+     *
+     * Not for ever: a camera that never reports a settled exposure is held where it
+     * has got to after a moment and a half, which is still better than letting it
+     * roam. Given up without holding if anything else has changed the camera since.
+     */
+    private fun settleThenHold(
+        d: CameraDevice, s: CameraCaptureSession, preview: Surface, l: Locked,
+        cb: CameraCaptureSession.CaptureCallback?,
+    ) {
+        val hseq = ++holdSettleSeq
+        val r = runCatching {
+            d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).also {
+                targetPreview(it, preview)
+                applyHold(it, l, holding = false)
+            }.build()
+        }.getOrElse { return }
+        var done = false
+        var seen = 0
+        var steady = 0
+        lateinit var deadline: Runnable
+        fun finish() {
+            if (done) return
+            done = true
+            handler.removeCallbacks(deadline)
+            // A newer pin, an unlock, a close, a new session, a focus sweep, a lock
+            // being taken or an auto-shoot run each own the camera now.
+            if (hseq != holdSettleSeq || session !== s || locked !== l || auto != null ||
+                focusTimeout != null || abortLock != null) return
+            holdOn = s
+            pin(l, cb)
+        }
+        deadline = Runnable { finish() }
+        handler.postDelayed(deadline, 1500)
+        runCatching {
+            s.setRepeatingRequest(r, object : CameraCaptureSession.CaptureCallback() {
+                override fun onCaptureCompleted(cs: CameraCaptureSession, rq: CaptureRequest, res: TotalCaptureResult) {
+                    if (done || hseq != holdSettleSeq) return
+                    seen++
+                    steady = if (CameraHold.settled(res.get(CaptureResult.CONTROL_AE_STATE))) steady + 1 else 0
+                    // The first frames of a new session are not yet the scene's.
+                    if (seen >= 4 && steady >= 3) finish()
+                }
+            }, handler)
+        }.onFailure { done = true; handler.removeCallbacks(deadline) }
+    }
 
     private fun warmed(g: RggbChannelVector, w: Float): RggbChannelVector {
         val k = 1f + w * 0.35f
@@ -1341,6 +1487,7 @@ class CameraController(private val cm: CameraManager) {
     }
 
     private fun applyLock(r: CaptureRequest.Builder, l: Locked) {
+        if (l.heldByCamera) { applyHold(r, l, holding = true); return }
         r.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_OFF)
         r.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_OFF)
         r.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_OFF)
@@ -1362,6 +1509,24 @@ class CameraController(private val cm: CameraManager) {
             r.set(CaptureRequest.CONTROL_POST_RAW_SENSITIVITY_BOOST, it)
         }
         l.antibanding?.let { r.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE, it) }
+        applyStages(r)
+        applySteady(r)
+    }
+
+    /**
+     * A camera's own hold: its exposure and colour on auto, locked where they are when
+     * [holding], with focus where it was put. Every request has to ask for the lock,
+     * stills included, or the camera lets it go. The Shutter, ISO and Warmth trims do
+     * not apply: there are no numbers here for them to move.
+     */
+    private fun applyHold(r: CaptureRequest.Builder, l: Locked, holding: Boolean) {
+        r.set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
+        r.set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+        r.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
+        if (canAeLock) r.set(CaptureRequest.CONTROL_AE_LOCK, holding)
+        if (canAwbLock) r.set(CaptureRequest.CONTROL_AWB_LOCK, holding)
+        r.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
+        r.set(CaptureRequest.LENS_FOCUS_DISTANCE, focusOverride ?: l.focusDistance)
         applyStages(r)
         applySteady(r)
     }
@@ -1599,7 +1764,8 @@ class CameraController(private val cm: CameraManager) {
             val shot = jpeg
             val l = locked
             val stops = passStops
-            if (stops > 0 && l != null && auto == null) {
+            // Not under a camera's hold: a pass is the lock's own numbers, moved.
+            if (stops > 0 && l != null && !l.heldByCamera && auto == null) {
                 // The passes, in the same press: the frame is handed over only once
                 // they are in, so nothing can be shot or moved between them.
                 val baseNs = exposureOverride ?: l.exposureNs
@@ -2076,7 +2242,11 @@ class CameraController(private val cm: CameraManager) {
     /** With no Lock held: let auto exposure settle under the run's frame rate, then hold what it found. */
     private fun settleAuto(st: AutoState, d: CameraDevice, s: CameraCaptureSession, preview: Surface) {
         val held = locked
-        if (held != null) { streamAuto(st, d, s, preview, held, heldLock = true, settled = true); return }
+        // A camera's hold has no numbers to run on, and the run's session is a new one:
+        // its exposure settles for the run as it would with no Lock at all.
+        if (held != null && !held.heldByCamera) {
+            streamAuto(st, d, s, preview, held, heldLock = true, settled = true); return
+        }
         val request = runCatching {
             d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW).also {
                 targetPreview(it, preview)
@@ -2441,6 +2611,8 @@ class CameraController(private val cm: CameraManager) {
         capturing = false
         stillReader = null; rawReader = null
         locked = null
+        holdOn = null
+        holdSettleSeq++
         openRoute = null
         openCharsId = null
         fusedNote = null

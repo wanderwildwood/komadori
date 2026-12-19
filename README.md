@@ -41,6 +41,9 @@ remembered.
   what the sensor used and shoots every later frame with those same values: shutter, ISO,
   focus, white balance and the color processing. Stabilization is off for every frame.
   The lock is saved with the film and comes back when the film is opened again.
+  On a lens without manual exposure control the camera holds its own exposure and white
+  balance instead, and the lock says so; the shutter, ISO and warmth sliders and the
+  exposure passes need the pinned values and stay off there.
 - **Manual focus, shutter, ISO and warmth** on top of the lock, to follow changing light
   without starting over.
 - **Focus.** Tap to focus, press and hold to lock it. Focus pull steps between two set

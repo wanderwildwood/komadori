@@ -38,6 +38,12 @@ E Ink screen too.
   below for what that is actually worth. Unlocking keeps the previous values so the
   exact exposure a shoot began with can be restored, rather than re-harvested into a
   slightly different one
+- **The camera's own hold** on a lens that does not list `MANUAL_SENSOR`, where pinned
+  values are not something the camera has to honour: `CONTROL_AE_LOCK` and
+  `CONTROL_AWB_LOCK` (whichever the lens offers) on every request, stills included,
+  taken once the exposure has settled and taken again after a reopen. The status line
+  says the camera holds it rather than showing numbers. A lens with neither lock
+  cannot be locked
 - **Shooting resolution**, set on the film rather than on the app and refused once a
   film has frames in it, because a film of two sizes exports distorted with no
   warning. Only sizes every lens can shoot are offered, so the lens can still be

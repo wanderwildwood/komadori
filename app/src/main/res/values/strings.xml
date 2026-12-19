@@ -1087,6 +1087,14 @@
     <string name="lock_restored">Exposure lock restored — %1$s, as this film was shot</string>
     <string name="lock_not_restored">⚠ this film was shot locked at %1$s and the lock could NOT be restored — the next frames will not match</string>
     <string name="lock_other_lens">⚠ this film was shot on another lens, locked at %1$s — switch back to restore it</string>
+    <string name="status_held_by_camera">Exposure held by the camera · focus %1$s</string>
+    <string name="lock_camera_hold_msg">This lens has no manual exposure, so the camera holds its own until you unlock</string>
+    <string name="manual_note_camera_hold">The camera is holding the exposure on this lens, so Shutter, warmth and ISO have nothing to adjust</string>
+    <string name="passes_camera_hold">not with the camera\'s hold</string>
+    <string name="passes_msg_camera_hold">Passes need a pinned exposure. On this lens the camera holds its own, so none are taken.</string>
+    <string name="lock_hold_restored">The camera is holding the exposure again. It measured the scene afresh, so compare the next frame with the last.</string>
+    <string name="lock_hold_not_restored">⚠ this film was shot with the camera holding its exposure, and the hold could not be taken again — the next frames may not match</string>
+    <string name="lock_hold_other_lens">⚠ this film was shot on another lens, with the camera holding its exposure — switch back to hold it again</string>
     <string name="aim_film_changed">the film changed</string>
     <string name="reshoot_canceled">Reshoot/insert canceled — %1$s</string>
     <string name="no_neighbor">No neighbor to match</string>
