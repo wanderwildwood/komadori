@@ -34,7 +34,10 @@ class NarrationMix(private val scratchDir: File) {
         /** Each line's file and when it starts in the movie. */
         val lines: List<Pair<File, Long>>,
         val voiceLevel: Int,
-        /** How long the movie's own pictures run (fades not counted: the track waits them out). */
+        /**
+         * How long the track runs: the movie's own pictures and its fade out, under which
+         * the sound plays on. The fade in is not counted: the track waits it out.
+         */
         val durationUs: Long,
     )
 

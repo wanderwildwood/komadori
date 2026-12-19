@@ -13224,7 +13224,7 @@ class CaptureActivity : Activity() {
         if (!Narration.needsMix(sound != null, exportOptions.soundLevel,
                 placed.map { Narration.Placed(0, it.second) })) return null
         val job = NarrationMix.Job(sound, soundStartUs, exportOptions.soundLevel, placed, exportOptions.voiceLevel,
-            Mp4Plan.durationUs(part.map { holdAt(it) }, fps))
+            Fades.soundUs(part.map { holdAt(it) }, exportOptions, fps))
         val scratch = externalCacheDir ?: cacheDir
         return { cancelled -> NarrationMix(scratch).run(job, cancelled) }
     }

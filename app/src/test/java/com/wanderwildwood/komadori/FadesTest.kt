@@ -56,6 +56,18 @@ class FadesTest {
     }
 
     @Test
+    fun `a mixed track runs under the fade out and waits out the fade in`() {
+        val holds = List(24) { 1 }   // 2.0 s at 12 fps
+        // One second in and one out: the track is the pictures and the fade out.
+        val both = o(FadeTo.BLACK, FadeTo.WHITE)
+        assertEquals(3_000_000L, Fades.soundUs(holds, both, 12))
+        // Started after the fade in, it ends with the file, as the unmixed track does.
+        assertEquals(Fades.durationUs(holds, both, 12), Fades.audioOffsetUs(both, 12) + Fades.soundUs(holds, both, 12))
+        assertEquals(2_000_000L, Fades.soundUs(holds, o(FadeTo.BLACK, FadeTo.NONE), 12))
+        assertEquals(2_000_000L, Fades.soundUs(holds, o(FadeTo.NONE, FadeTo.NONE), 12))
+    }
+
+    @Test
     fun `fade weights rise or sink strictly between nothing and the whole picture`() {
         val up = Fades.weights(4, rising = true)
         assertArrayEquals(floatArrayOf(0.2f, 0.4f, 0.6f, 0.8f), up, 1e-6f)

@@ -114,6 +114,14 @@ object Fades {
         Mp4Plan.ptsUs(totalBeats(holds, o, fps), fps)
 
     /**
+     * How long a mixed sound track runs: the film's beats and the fade out, but not the
+     * fade in, which the track waits out ([audioOffsetUs]). The film's sound plays on
+     * under the fade out, as it does when it is carried across unmixed and in the recipe.
+     */
+    fun soundUs(holds: List<Int>, o: ExportOptions, fps: Int): Long =
+        Mp4Plan.ptsUs(Mp4Plan.beats(holds) + framesOut(o, fps), fps)
+
+    /**
      * How long the sound track waits before it starts: the length of the fade in, so
      * the first real picture and the first sound still begin together.
      */
