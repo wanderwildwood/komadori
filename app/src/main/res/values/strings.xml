@@ -709,6 +709,57 @@
     <string name="review_copy_one">Copy frame %1$d</string>
     <string name="review_copy_run">Copy frames %1$d–%2$d</string>
     <string name="review_cut_one">Cut frame %1$d</string>
+    <string name="move_at_first">Already the first frame</string>
+    <string name="move_at_last">Already the last frame</string>
+    <string name="range_mark_in">Mark in at %1$d</string>
+    <string name="range_mark_out">Mark out at %1$d</string>
+    <plurals name="range_copy">
+        <item quantity="one">Copy %1$d frame (%2$d-%3$d)</item>
+        <item quantity="other">Copy %1$d frames (%2$d-%3$d)</item>
+    </plurals>
+    <plurals name="range_cut">
+        <item quantity="one">Cut %1$d frame (%2$d-%3$d)</item>
+        <item quantity="other">Cut %1$d frames (%2$d-%3$d)</item>
+    </plurals>
+    <string name="range_move_here">Move %1$d here (after %2$d)</string>
+    <string name="range_clipboard_empty">Clipboard: empty</string>
+    <plurals name="range_paste">
+        <item quantity="one">Paste %1$d frame after %2$d</item>
+        <item quantity="other">Paste %1$d frames after %2$d</item>
+    </plurals>
+    <string name="range_clipboard">Clipboard: %1$s from %2$s</string>
+    <plurals name="range_clipboard_said">
+        <item quantity="one">%1$d frame, %2$s, from %3$s</item>
+        <item quantity="other">%1$d frames, %2$s, from %3$s</item>
+    </plurals>
+    <string name="range_clear_marks">Clear marks</string>
+    <string name="range_title_none">Range  ·  none</string>
+    <string name="range_title">Range  ·  %1$d-%2$d of %3$d</string>
+    <plurals name="cut_confirm_title">
+        <item quantity="one">Cut %1$d frame?</item>
+        <item quantity="other">Cut %1$d frames?</item>
+    </plurals>
+    <string name="cut_confirm_message">They go to the clipboard, so pasting puts them back. Undo also takes the cut back.</string>
+    <string name="cut_confirm">Cut</string>
+    <string name="paste_nothing">Nothing copied yet</string>
+    <string name="paste_size_title">Different frame size</string>
+    <plurals name="pasted_after">
+        <item quantity="one">Pasted %1$d frame after frame %2$d</item>
+        <item quantity="other">Pasted %1$d frames after frame %2$d</item>
+    </plurals>
+    <plurals name="pasted_start">
+        <item quantity="one">Pasted %1$d frame at the start</item>
+        <item quantity="other">Pasted %1$d frames at the start</item>
+    </plurals>
+    <string name="pasted_size">" · this film now shoots at %1$s"</string>
+    <string name="review_line_marks">"  ·  in %1$s out %2$s"</string>
+    <string name="review_line_hold">"  ·  hold %1$dx"</string>
+    <string name="review_line_playing">playing</string>
+    <string name="review_line_frame">frame %1$d</string>
+    <string name="review_line_all">whole film</string>
+    <string name="review_line_range">range</string>
+    <string name="timing_extra_hold">Hold</string>
+    <string name="timing_extra_hold_mixed">Hold  ·  mixed across this range</string>
     <string name="review_cut_run">Cut frames %1$d–%2$d</string>
     <string name="review_paste_none">Paste (nothing copied yet)</string>
     <plurals name="review_paste">

@@ -9059,7 +9059,11 @@ class CaptureActivity : Activity() {
         val fs = frames()
         val a = reviewIndex
         val b = a + by
-        if (a !in fs.indices || b !in fs.indices) { reviewLabel.text = "At the end"; return }
+        if (a !in fs.indices || b !in fs.indices) {
+            // Named by the way it was pushed: Earlier on frame 1 is at the start.
+            reviewLabel.text = getString(if (by < 0) R.string.move_at_first else R.string.move_at_last)
+            return
+        }
         // A frame stranded by a swap from an older build must not be renamed over.
         if (recoverSwaps(dir) > 0) {
             loadTimings()
@@ -10982,7 +10986,7 @@ class CaptureActivity : Activity() {
             addView(scroller, FrameLayout.LayoutParams(-1, -1))
             addView(below, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
         }, LinearLayout.LayoutParams(-1, 0, 1f))
-        if (closeButton) reviewPanel.addView(button("Close") { closeInBar() },
+        if (closeButton) reviewPanel.addView(button(getString(R.string.close)) { closeInBar() },
             LinearLayout.LayoutParams(-1, dp(ReviewLayout.PANEL_CLOSE_DP.toInt())))
         reviewPanel.visibility = View.VISIBLE
         reviewControlsHost.visibility = View.GONE
@@ -11717,9 +11721,10 @@ class CaptureActivity : Activity() {
         monitorReviewFrame()
         if (menuAt >= 0 && menuAt != reviewIndex) closeInBar()
         val mark = if (markIn != null || markOut != null)
-            "  ·  in ${markIn?.plus(1) ?: "-"} out ${markOut?.plus(1) ?: "-"}" else ""
+            getString(R.string.review_line_marks, markIn?.plus(1)?.toString() ?: "-",
+                markOut?.plus(1)?.toString() ?: "-") else ""
         val hold = holdAt(reviewIndex)
-        val held = if (hold == 1) "" else "  ·  hold ${hold}x"
+        val held = if (hold == 1) "" else getString(R.string.review_line_hold, hold)
         // "playing" replaces the scope, and nothing else.
         //
         // Playback used to write a line of its own carrying the frame number and the
@@ -11731,10 +11736,10 @@ class CaptureActivity : Activity() {
         // "frame" read as a number gone missing (seen on the Xiaomi, 12-14). The big
         // "12 / 48" stays on the strip's tile; this says "frame 12" in words.
         val what = when {
-            playing -> "playing"
-            scope == Scope.FRAME -> "frame ${reviewIndex + 1}"
-            scope == Scope.ALL -> "whole film"
-            else -> scope.name.lowercase()
+            playing -> getString(R.string.review_line_playing)
+            scope == Scope.FRAME -> getString(R.string.review_line_frame, reviewIndex + 1)
+            scope == Scope.ALL -> getString(R.string.review_line_all)
+            else -> getString(R.string.review_line_range)
         }
         // The count is on the frame now, not here. SMS puts "14/48" inside the selected
         // tile and nowhere else, and it is right: the number belongs to the picture it
@@ -12256,7 +12261,7 @@ class CaptureActivity : Activity() {
         playing = false
         if (blockedByWork("paste")) return false
         val dir = projectDir ?: return false
-        val clip = readClip() ?: run { say("Nothing copied yet"); return false }
+        val clip = readClip() ?: run { say(getString(R.string.paste_nothing)); return false }
         val fs = frames()
 
         if (fs.isNotEmpty()) {
@@ -12267,11 +12272,11 @@ class CaptureActivity : Activity() {
             }
             if (!Clip.fitsFilm(here, clip.width, clip.height)) {
                 show(AlertDialog.Builder(this)
-                    .setTitle("Different frame size")
+                    .setTitle(R.string.paste_size_title)
                     .setMessage(
                         getString(R.string.paste_size_mismatch,
                             "${clip.width}x${clip.height}", clip.from, here.toString()))
-                    .setNegativeButton("Close", null))
+                    .setNegativeButton(R.string.close, null))
                 return false
             }
         }
@@ -12290,8 +12295,10 @@ class CaptureActivity : Activity() {
         // the index here, before the line below is written, so it is not written over.
         if (reviewOpen()) showReviewFrame()
         val adopted = if (fs.isEmpty()) adoptFirstFrameSize(reopen = true) else null
-        say("Pasted ${clip.holds.size} frame${if (clip.holds.size == 1) "" else "s"} " +
-            "after frame $at" + (adopted?.let { " · this film now shoots at $it" } ?: ""))
+        // At the start there is no frame before it to name.
+        val pasted = if (at == 0) resources.getQuantityString(R.plurals.pasted_start, clip.holds.size, clip.holds.size)
+            else resources.getQuantityString(R.plurals.pasted_after, clip.holds.size, clip.holds.size, at)
+        say(pasted + (adopted?.let { getString(R.string.pasted_size, it) } ?: ""))
         return true
     }
 
@@ -13117,18 +13124,18 @@ class CaptureActivity : Activity() {
         val clip = readClip()
 
         val acts = mutableListOf<MenuItem>()
-        acts += MenuItem("Mark in at ${reviewIndex + 1}") {
+        acts += MenuItem(getString(R.string.range_mark_in, reviewIndex + 1)) {
             markIn = reviewIndex; scope = Scope.RANGE; showReviewFrame(); openRangeMenu()
         }
-        acts += MenuItem("Mark out at ${reviewIndex + 1}") {
+        acts += MenuItem(getString(R.string.range_mark_out, reviewIndex + 1)) {
             markOut = reviewIndex; scope = Scope.RANGE; showReviewFrame(); openRangeMenu()
         }
         if (range != null) {
-            acts += MenuItem("Copy $count frame${if (count == 1) "" else "s"} " +
-                "(${range.first + 1}-${range.last + 1})") { copyRange(cut = false) }
-            acts += MenuItem("Cut $count frame${if (count == 1) "" else "s"} " +
-                "(${range.first + 1}-${range.last + 1})") { confirmCut(count) }
-            if (marked) acts += MenuItem("Move ${count} here (after ${reviewIndex + 1})") {
+            acts += MenuItem(resources.getQuantityString(R.plurals.range_copy, count,
+                count, range.first + 1, range.last + 1)) { copyRange(cut = false) }
+            acts += MenuItem(resources.getQuantityString(R.plurals.range_cut, count,
+                count, range.first + 1, range.last + 1)) { confirmCut(count) }
+            if (marked) acts += MenuItem(getString(R.string.range_move_here, count, reviewIndex + 1)) {
                 moveRangeHere()
             }
             // Reverse (12-15), on a marked run of two or more.
@@ -13144,19 +13151,22 @@ class CaptureActivity : Activity() {
             }
         }
         acts += MenuItem(
-            if (clip == null) "Clipboard: empty"
-            else "Paste ${clip.holds.size} frame${if (clip.holds.size == 1) "" else "s"} " +
-                 "after ${reviewIndex + 1}") { if (clip != null) pasteClip() else say("Nothing copied yet") }
-        if (clip != null) acts += MenuItem(
-            "Clipboard: ${clip.width}x${clip.height} from ${clip.from}") {
-            say("${clip.holds.size} frames, ${clip.width}x${clip.height}, from ${clip.from}")
+            if (clip == null) getString(R.string.range_clipboard_empty)
+            else resources.getQuantityString(R.plurals.range_paste, clip.holds.size,
+                clip.holds.size, reviewIndex + 1)) {
+            if (clip != null) pasteClip() else say(getString(R.string.paste_nothing))
         }
-        acts += MenuItem("Clear marks") {
+        if (clip != null) acts += MenuItem(
+            getString(R.string.range_clipboard, "${clip.width}x${clip.height}", clip.from)) {
+            say(resources.getQuantityString(R.plurals.range_clipboard_said, clip.holds.size,
+                clip.holds.size, "${clip.width}x${clip.height}", clip.from))
+        }
+        acts += MenuItem(getString(R.string.range_clear_marks)) {
             markIn = null; markOut = null; scope = Scope.FRAME; showReviewFrame()
         }
         acts += MenuItem(getString(R.string.review_back_to_more)) { openFrameMenu() }
-        showMenuInBar("Range  ·  ${if (range == null) "none" else
-            "${range.first + 1}-${range.last + 1} of $n"}", acts)
+        showMenuInBar(if (range == null) getString(R.string.range_title_none)
+            else getString(R.string.range_title, range.first + 1, range.last + 1, n), acts)
     }
 
     /**
@@ -13165,11 +13175,10 @@ class CaptureActivity : Activity() {
      */
     private fun confirmCut(count: Int) {
         show(AlertDialog.Builder(this)
-            .setTitle("Cut $count frame${if (count == 1) "" else "s"}?")
-            .setMessage("They go to the clipboard, so pasting puts them back. " +
-                "Undo also takes the cut back.")
-            .setPositiveButton("Cut") { _, _ -> copyRange(cut = true) }
-            .setNegativeButton("Cancel", null))
+            .setTitle(resources.getQuantityString(R.plurals.cut_confirm_title, count, count))
+            .setMessage(R.string.cut_confirm_message)
+            .setPositiveButton(R.string.cut_confirm) { _, _ -> copyRange(cut = true) }
+            .setNegativeButton(R.string.cancel, null))
     }
 
     // ------------------------------------------------- cut back (12-14)
@@ -13690,7 +13699,7 @@ class CaptureActivity : Activity() {
                 chip(getString(R.string.timing_applies_all), scope == Scope.ALL) {
                     haltPlayback(); scope = Scope.ALL; showReviewFrame(); rebuild()
                 })),
-            chipRow(if (current == null) "Hold  ·  mixed across this range" else "Hold",
+            chipRow(getString(if (current == null) R.string.timing_extra_hold_mixed else R.string.timing_extra_hold),
                 holdSteps.map { h ->
                     val rate = baseFps.toDouble() / h
                     chip("${h}x · ${"%.1f".format(rate).removeSuffix(".0")}", h == current) {
