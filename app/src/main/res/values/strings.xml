@@ -991,6 +991,7 @@
     <string name="paste_size_mismatch">The clipboard holds %1$s frames from %2$s, and this film is %3$s.\n\nA film of two sizes exports distorted with no warning — ffmpeg takes its shape from the first frame and rescales the rest. Paste them into a film of their own instead.</string>
     <string name="range_whole">That is the whole film</string>
     <string name="edit_put_back">⚠ that edit could not be finished — the film was put back</string>
+    <string name="edit_on_hold">⚠ an earlier edit is still waiting to be saved — nothing was changed. Free some space and try again</string>
     <string name="recovery_unreadable">An edit left an unreadable plan — the film was put back as it was</string>
     <string name="busy_start_film">start a new film</string>
     <string name="pull_new_film">Focus pull ended — new film</string>

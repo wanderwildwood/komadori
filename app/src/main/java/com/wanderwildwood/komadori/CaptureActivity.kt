@@ -8614,7 +8614,7 @@ class CaptureActivity : Activity() {
      */
     private fun editMeta(newHolds: List<Int>, newMeta: List<FrameMeta>, what: History.What): Boolean {
         val dir = projectDir ?: return false
-        History.settlePending(sequenceFs(dir), commitTiming)
+        if (!earlierEditSettled(dir)) { say(getString(R.string.edit_on_hold), warn = true); return false }
         FrameData.fit(frameMeta, holds.size)
         val out = History.edit(sequenceFs(dir), what, Clip.identity(frames().size),
             holds.toList(), frameMeta.toList(), newHolds, newMeta, commitTiming)
@@ -8628,6 +8628,18 @@ class CaptureActivity : Activity() {
         }
         refreshHistory("")
         return true
+    }
+
+    /**
+     * Finish an earlier edit that is still pending (its timing or history could not be
+     * written), and say whether it is done. False means its plan is still on disk, and
+     * nothing may be staged under a new_ name until it is: finishing that plan later
+     * would place the staged picture over the frame it brought in.
+     */
+    private fun earlierEditSettled(dir: File): Boolean {
+        if (History.settlePending(sequenceFs(dir), commitTiming)) return true
+        android.util.Log.e("komadori", "an earlier edit is still pending in ${dir.name}; nothing staged")
+        return false
     }
 
     private fun armAim(mode: Aim) {
@@ -8866,7 +8878,9 @@ class CaptureActivity : Activity() {
     ): Boolean? {
         // An earlier edit whose timing or history could not be written is finished
         // first, before anything is staged under a new_ name its plan might place.
-        History.settlePending(sequenceFs(dir), commitTiming)
+        // Still pending, nothing is staged at all: its plan would put new_0001 over
+        // the frame it brought in.
+        if (!earlierEditSettled(dir)) { runCatching { staged.delete() }; return null }
         val newJpg = File(dir, "new_0001.jpg")
         if (!placeStaged(staged, newJpg)) return null
         val newRaw = File(dir, "new_0001.dng")
@@ -11919,7 +11933,7 @@ class CaptureActivity : Activity() {
         val (order, sources) = PickOrders.reversedCopy(n, run)
         if (sources.isEmpty()) { say(getString(R.string.reverse_two)); return false }
         // Before anything is staged: a plan still pending would place new_ names of its own.
-        History.settlePending(sequenceFs(dir), commitTiming)
+        if (!earlierEditSettled(dir)) { say(getString(R.string.edit_on_hold), warn = true); return false }
         val failed = runCatching {
             sources.forEachIndexed { i, p ->
                 val stem = fs[p].name.removeSuffix(".jpg")
@@ -12200,7 +12214,7 @@ class CaptureActivity : Activity() {
         val clipCount = if (fromClipboard) order.count { it < 0 } else 0
         // An earlier edit whose timing or history could not be written is finished
         // first, before the clipboard is staged under new_ names its plan might place.
-        History.settlePending(sequenceFs(dir), commitTiming)
+        if (!earlierEditSettled(dir)) { say(getString(R.string.edit_on_hold), warn = true); return false }
         invalidateAim("frames were reordered")
         noteRenumbered()
         mutationGeneration++
