@@ -379,6 +379,21 @@ class CameraController(private val cm: CameraManager) {
      */
     private var holdOn: CameraCaptureSession? = null
 
+    /**
+     * The session a camera's hold was last actually asked for on: set only once the
+     * held repeating request has been accepted, so it says the hold is on rather than
+     * that one was meant. [holdTaken] reads it, for the UI harness; holdOn alone is set
+     * a moment before the request goes and is no proof it went.
+     */
+    @Volatile private var holdTakenOn: CameraCaptureSession? = null
+
+    /**
+     * Whether a camera's hold is on the session open now. Read off the camera thread
+     * by the harness only, so the session it compares against may be a frame stale;
+     * a check made after a wait is what it is for.
+     */
+    val holdTaken: Boolean get() = holdTakenOn.let { it != null && it === session }
+
     /** Ends a settle-then-hold in flight: a newer pin, an unlock or a close. */
     private var holdSettleSeq = 0
 
@@ -864,6 +879,7 @@ class CameraController(private val cm: CameraManager) {
         // resumeAuto below asks for no AE or AWB lock, which is what lets a camera's
         // hold go; a settle still running must not take it again afterwards.
         holdOn = null
+        holdTakenOn = null
         holdSettleSeq++
         exposureOverride = null
         isoOverride = null
@@ -1429,7 +1445,8 @@ class CameraController(private val cm: CameraManager) {
         val r = d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE)
         targetPreview(r, preview)
         applyLock(r, l)
-        runCatching { s.setRepeatingRequest(r.build(), cb, handler) }
+        val sent = runCatching { s.setRepeatingRequest(r.build(), cb, handler) }.isSuccess
+        holdTakenOn = if (sent && l.heldByCamera) s else null
     } }
 
     /**
@@ -1445,6 +1462,7 @@ class CameraController(private val cm: CameraManager) {
         cb: CameraCaptureSession.CaptureCallback?,
     ) {
         val hseq = ++holdSettleSeq
+        holdTakenOn = null
         val r = runCatching {
             d.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).also {
                 targetPreview(it, preview)
@@ -1471,6 +1489,12 @@ class CameraController(private val cm: CameraManager) {
         runCatching {
             s.setRepeatingRequest(r, object : CameraCaptureSession.CaptureCallback() {
                 override fun onCaptureCompleted(cs: CameraCaptureSession, rq: CaptureRequest, res: TotalCaptureResult) {
+                    // The caller's callback hears these frames too. The bash light
+                    // counts dark frames on it, and before the hold is taken these are
+                    // the only frames there are; left out, a lit shot just after a
+                    // reopen waited out the whole ceiling, or for ever if the hold
+                    // was then given up.
+                    cb?.onCaptureCompleted(cs, rq, res)
                     if (done || hseq != holdSettleSeq) return
                     seen++
                     steady = if (CameraHold.settled(res.get(CaptureResult.CONTROL_AE_STATE))) steady + 1 else 0
@@ -1525,8 +1549,19 @@ class CameraController(private val cm: CameraManager) {
         r.set(CaptureRequest.CONTROL_AWB_MODE, CameraMetadata.CONTROL_AWB_MODE_AUTO)
         if (canAeLock) r.set(CaptureRequest.CONTROL_AE_LOCK, holding)
         if (canAwbLock) r.set(CaptureRequest.CONTROL_AWB_LOCK, holding)
-        r.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
-        r.set(CaptureRequest.LENS_FOCUS_DISTANCE, focusOverride ?: l.focusDistance)
+        // Focus as the unlocked preview has it. A lens here has no manual sensor
+        // control, so a distance is not promised to be honoured, and some lenses go to
+        // a default spot under AF_MODE_OFF: setting the distance the hold happened to
+        // read would move the lens on Lock or after a reopen. Auto focus with no
+        // trigger leaves the lens where it is. A distance placed on purpose is set as
+        // the unlocked preview sets it, so the hold changes nothing about focus.
+        val f = focusOverride
+        if (f != null) {
+            r.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_OFF)
+            r.set(CaptureRequest.LENS_FOCUS_DISTANCE, f)
+        } else {
+            r.set(CaptureRequest.CONTROL_AF_MODE, CameraMetadata.CONTROL_AF_MODE_AUTO)
+        }
         applyStages(r)
         applySteady(r)
     }
@@ -2612,6 +2647,7 @@ class CameraController(private val cm: CameraManager) {
         stillReader = null; rawReader = null
         locked = null
         holdOn = null
+        holdTakenOn = null
         holdSettleSeq++
         openRoute = null
         openCharsId = null

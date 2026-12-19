@@ -3553,9 +3553,16 @@ class CaptureActivity : Activity() {
             keepLockForReopen()
             current?.let { select(it) }
         })
+        // The hold goes back on only once the reopened camera's exposure has settled,
+        // which may take up to a moment and a half after the reopen itself: one more
+        // gap before looking.
+        steps.add("let the reopened camera settle before its hold is taken" to { })
         steps.add("check the hold was taken again after the reopen" to {
+            // Whether the held request actually went out on the new session, not only
+            // that a hold is meant: the lock is set before the settle starts.
             check("hold: taken again once the camera reopened",
-                controller.locked?.heldByCamera == true, "${controller.locked}")
+                controller.locked?.heldByCamera == true && controller.holdTaken,
+                "${controller.locked} taken=${controller.holdTaken}")
         })
         steps.add("let go of the camera's hold" to { toggleLock() })
         steps.add("check the camera's hold is let go" to {
