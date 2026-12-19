@@ -271,7 +271,7 @@ class AudioPassthrough private constructor(
     fun close() = ex.release()
 
     companion object {
-        /** Null when [file] holds no AAC track to carry. [fromUs]: where in it the film starts. */
+        /** Null when [file] holds no AAC track to carry, or nothing of it from [fromUs], where the film starts. */
         fun open(file: File, fromUs: Long = 0L): AudioPassthrough? {
             val ex = MediaExtractor()
             return try {
@@ -283,6 +283,12 @@ class AudioPassthrough private constructor(
                 } else {
                     ex.selectTrack(t)
                     if (fromUs > 0L) ex.seekTo(fromUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    // Nothing left from where the film starts (a scene that starts after
+                    // the sound has ended): no track at all. A track the muxer was given
+                    // and never a sample makes it refuse to finish the file, and the
+                    // scene could not be exported.
+                    while (ex.sampleTime in 0 until fromUs) ex.advance()
+                    if (ex.sampleTime < 0) { ex.release(); return null }
                     AudioPassthrough(ex, fmt, fromUs.coerceAtLeast(0L))
                 }
             } catch (_: Throwable) {
