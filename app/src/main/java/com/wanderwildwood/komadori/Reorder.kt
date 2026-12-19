@@ -440,9 +440,16 @@ object Reorder {
         return Recovery.Finished(plan)
     }
 
-    /** Called once timing.txt describes the finished order: the plan has done its job. */
+    /**
+     * Called once timing.txt describes the finished order: the plan has done its job.
+     * Unless the history's head it carries is not the one on disk: the plan is then
+     * the only record of the step just made, and stays for the next open to write.
+     */
     fun settle(fs: Fs) {
-        if (fs.exists(PLAN) && !staged(fs)) fs.delete(PLAN)
+        if (!fs.exists(PLAN) || staged(fs)) return
+        val head = fs.read(PLAN)?.let { Extras.decode(it).hist?.head }
+        if (head != null && fs.read(History.HEAD)?.trim() != head.trim()) return
+        fs.delete(PLAN)
     }
 
     /** What a delete or an undo will hand to [apply]. */
