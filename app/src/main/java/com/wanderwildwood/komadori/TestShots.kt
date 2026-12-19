@@ -25,10 +25,19 @@ object TestShots {
     /**
      * The names to remove so that only the newest [keep] test shots stay. Newest by the
      * time in the name rather than the file's date, which a copy or a restore can change.
+     *
+     * [justTaken] is the shot that was just written, and it always stays, counted as one
+     * of the [keep]. If the phone's clock has been set back, by hand or by a network time
+     * fix, its name carries an older time than the ones already kept, and ranking by the
+     * name alone would remove it the moment it was taken.
      */
-    fun toRemove(names: List<String>, keep: Int = KEEP): List<String> =
-        names.mapNotNull { n -> takenAt(n)?.let { n to it } }
+    fun toRemove(names: List<String>, keep: Int = KEEP, justTaken: String? = null): List<String> {
+        val ours = names.mapNotNull { n -> takenAt(n)?.let { n to it } }
+        val held = justTaken != null && ours.any { it.first == justTaken }
+        val room = (keep - if (held) 1 else 0).coerceAtLeast(0)
+        return ours.filter { it.first != justTaken || !held }
             .sortedByDescending { it.second }
-            .drop(keep.coerceAtLeast(0))
+            .drop(room)
             .map { it.first }
+    }
 }

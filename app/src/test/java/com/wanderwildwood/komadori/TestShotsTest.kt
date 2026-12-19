@@ -35,6 +35,23 @@ class TestShotsTest {
         assertTrue(gone.none { it in others })
     }
 
+    @Test fun theShotJustTakenStaysWhenTheClockWentBack() {
+        // Twenty kept from later in the day, then the clock is set back an hour.
+        val kept = (1..20).map { TestShots.name(1_700_000_000_000L + it * 1000) }
+        val now = TestShots.name(1_700_000_000_000L - 3_600_000L)
+        val gone = TestShots.toRemove(kept + now, justTaken = now)
+        assertEquals(listOf(TestShots.name(1_700_000_001_000L)), gone)
+        assertTrue(now !in gone)
+    }
+
+    @Test fun theShotJustTakenCountsAsOneOfThoseKept() {
+        val names = (1..25).map { TestShots.name(1_700_000_000_000L + it * 1000) }
+        val gone = TestShots.toRemove(names, justTaken = names.last())
+        assertEquals((1..5).map { TestShots.name(1_700_000_000_000L + it * 1000) }.toSet(), gone.toSet())
+        // A name not in the folder changes nothing.
+        assertEquals(gone.toSet(), TestShots.toRemove(names, justTaken = "test_1.jpg").toSet())
+    }
+
     @Test fun theNameReadsBack() {
         assertEquals(1_734_567_890_123L, TestShots.takenAt(TestShots.name(1_734_567_890_123L)))
         assertNull(TestShots.takenAt("frame_0001.jpg"))

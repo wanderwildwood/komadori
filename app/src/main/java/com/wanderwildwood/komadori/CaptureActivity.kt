@@ -16879,7 +16879,7 @@ class CaptureActivity : Activity() {
                 // the film's own folder, should the shot have fallen back to it.
                 if (tests != null) runCatching {
                     tests.list()?.let { names ->
-                        for (n in TestShots.toRemove(names.toList())) File(tests, n).delete()
+                        for (n in TestShots.toRemove(names.toList(), justTaken = t.name)) File(tests, n).delete()
                     }
                 }
                 flashShutter(true)
