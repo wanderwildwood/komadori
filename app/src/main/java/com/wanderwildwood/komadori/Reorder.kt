@@ -123,6 +123,48 @@ object Reorder {
 
     private fun at(sub: String, name: String) = if (sub.isEmpty()) name else "$sub/$name"
 
+    /**
+     * [fs] with exists() answered from one listing of each folder, kept up to date by
+     * the renames made through it. A reorder asks whether each of a frame's six files
+     * is there before moving it, twice per frame moved: on a long film that was tens
+     * of thousands of filesystem calls on the UI thread for one delete near the start.
+     * Anything this cannot follow (a refused rename, a delete, a write) forgets the
+     * folders it touched, which are listed again when next asked about.
+     */
+    internal class Listed(private val fs: Fs) : Fs by fs {
+        private val seen = HashMap<String, MutableSet<String>>()
+
+        private fun dirOf(path: String) = path.substringBeforeLast('/', "")
+        private fun nameOf(path: String) = path.substringAfterLast('/')
+        private fun names(sub: String) = seen.getOrPut(sub) { fs.list(sub).toHashSet() }
+
+        /** Forget [path]'s folder, and everything inside [path] if it is a folder itself. */
+        private fun forget(path: String) {
+            seen.remove(dirOf(path))
+            seen.keys.removeAll { it == path || it.startsWith("$path/") }
+        }
+
+        override fun list(sub: String): List<String> = fs.list(sub).also { seen[sub] = it.toHashSet() }
+        override fun exists(path: String) = nameOf(path) in names(dirOf(path))
+        override fun rename(from: String, to: String): Boolean {
+            val ok = fs.rename(from, to)
+            val fromDir = seen[dirOf(from)]
+            val toDir = seen[dirOf(to)]
+            if (ok && fromDir != null && toDir != null && from !in seen && to !in seen &&
+                seen.keys.none { it.startsWith("$from/") || it.startsWith("$to/") }) {
+                fromDir.remove(nameOf(from))
+                // Into a folder that was empty, which the rename may have just made: its
+                // own folder's listing would no longer be true.
+                if (toDir.isEmpty()) forget(dirOf(to))
+                toDir.add(nameOf(to))
+            } else { forget(from); forget(to) }
+            return ok
+        }
+        override fun delete(path: String) { fs.delete(path); forget(path) }
+        override fun writeAtomic(path: String, text: String) = fs.writeAtomic(path, text).also { forget(path) }
+        override fun copy(from: String, to: String) = fs.copy(from, to).also { forget(to) }
+    }
+
     /** A frame's raw and picture first, then what is derived from it. */
     private fun move(fs: Fs, fromStem: String, toStem: String) {
         for (ext in KINDS) {
@@ -178,9 +220,10 @@ object Reorder {
         val existing = frames(fs)
         val mark = Bookmark.after(fs.read(Bookmark.FILE)?.let { Bookmark.decode(it) }, existing.size, order)
         val extras = Extras(removedTo, undo, mark, hist)
+        val out = Listed(fs)
         for (i in existing.indices.reversed()) {
             if (order.getOrNull(i) == i && existing[i] == frameName(i + 1)) continue
-            move(fs, existing[i].removeSuffix(".jpg"), "src_%04d".format(i + 1))
+            move(out, existing[i].removeSuffix(".jpg"), "src_%04d".format(i + 1))
         }
         if (!fs.writeAtomic(PLAN, Clip.encodePlan(order, holds, meta) + extras.encode())) {
             return Outcome.Failed("could not write the range plan", recover(fs))
@@ -192,7 +235,8 @@ object Reorder {
         if (removedTo == REMOVED && existing.indices.any { it !in order }) {
             for (n in fs.list(REMOVED)) fs.delete(at(REMOVED, n))
         }
-        place(fs, order, hist?.take)
+        // Listed afresh: the plan and the emptied .removed/ went in since the last listing.
+        place(Listed(fs), order, hist?.take)
         val landed = frames(fs).size
         if (landed != order.size) return Outcome.Failed("placed $landed of ${order.size} frames", Recovery.Held)
         sweep(fs, removedTo, order, hist)

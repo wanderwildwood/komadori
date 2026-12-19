@@ -627,4 +627,23 @@ class ReorderTest {
         assertEquals(Reorder.Undo.NothingToUndo, Reorder.prepareUndo(fs, listOf(1, 1, 1), List(3) { FrameMeta.NONE }))
         assertEquals(0, fs.steps)
     }
+
+    /** The listed view answers exists() as the folder itself would, through renames into and out of folders. */
+    @Test fun `the listed filesystem keeps up with the renames made through it`() {
+        val files = film(4)
+        val mem = MemFs(files)
+        val listed = Reorder.Listed(mem)
+        val probes = listOf("frame_0001.jpg", "frame_0003.dng", "src_0001.jpg", ".thumbs/frame_0001.jpg",
+            ".thumbs/src_0001.jpg", "park/0001.jpg", "park", "nothing/here.jpg")
+        fun same(why: String) = probes.forEach { assertEquals("$why: $it", mem.exists(it), listed.exists(it)) }
+        same("at the start")
+        listed.rename("frame_0001.jpg", "src_0001.jpg"); same("after a rename in place")
+        listed.rename(".thumbs/frame_0001.jpg", ".thumbs/src_0001.jpg"); same("after a rename beside it")
+        listed.rename("frame_0003.dng", "park/0001.jpg"); same("after a rename into a new folder")
+        assertTrue(!listed.rename("frame_0099.jpg", "frame_0098.jpg")); same("after a refused rename")
+        listed.delete("src_0001.jpg"); same("after a delete")
+        listed.writeAtomic("frame_0001.jpg", "jpg:X"); same("after a write")
+        mem.files["frame_0003.dng"] = "dng:back"
+        listed.list(""); same("after listing again")
+    }
 }
