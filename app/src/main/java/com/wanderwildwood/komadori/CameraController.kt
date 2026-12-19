@@ -338,7 +338,8 @@ class CameraController(private val cm: CameraManager) {
             chars.get(CameraCharacteristics.CONTROL_POST_RAW_SENSITIVITY_BOOST_RANGE) != null
         canAeLock = chars.get(CameraCharacteristics.CONTROL_AE_LOCK_AVAILABLE) == true
         canAwbLock = chars.get(CameraCharacteristics.CONTROL_AWB_LOCK_AVAILABLE) == true
-        lockKind = if (forceCameraHold && (canAeLock || canAwbLock)) LockKind.CAMERA_HOLD
+        // The harness's forced hold needs the exposure lock too, as kindFor does.
+        lockKind = if (forceCameraHold && canAeLock) LockKind.CAMERA_HOLD
             else CameraHold.kindFor(canLockBlackLevel, canAeLock, canAwbLock)
         Log.i("komadori.hold", "lock: $lockKind (manual=$canLockBlackLevel aeLock=$canAeLock " +
             "awbLock=$canAwbLock" + (if (forceCameraHold) ", camera hold forced for a test" else "") + ")")

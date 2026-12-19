@@ -29,13 +29,16 @@ object CameraHold {
      * A lens with manual sensor control keeps the pinned lock exactly as before, even
      * though it would also take a camera hold: pinned numbers are what make a film shot
      * across a pause come back at the same exposure. Without it, the camera's own locks
-     * are the next best thing, and either one is worth having -- a hold on exposure
-     * alone still stops the flicker that is the worst of the drift.
+     * are the next best thing, but only when the exposure lock is among them: a hold on
+     * exposure alone still stops the flicker that is the worst of the drift, and the
+     * colour lock is taken along with it where the lens offers one. A colour lock on its
+     * own would leave the exposure floating under a lock that reads as held, so such a
+     * lens is treated as one that cannot lock at all.
      */
     fun kindFor(manualSensor: Boolean, aeLockAvailable: Boolean, awbLockAvailable: Boolean): LockKind =
         when {
             manualSensor -> LockKind.PINNED
-            aeLockAvailable || awbLockAvailable -> LockKind.CAMERA_HOLD
+            aeLockAvailable -> LockKind.CAMERA_HOLD
             else -> LockKind.NONE
         }
 

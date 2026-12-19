@@ -19,10 +19,13 @@ class CameraHoldTest {
         }
     }
 
-    @Test fun `without manual control either of the camera's locks is enough for a hold`() {
+    @Test fun `without manual control the camera's exposure lock is enough for a hold`() {
         assertEquals(LockKind.CAMERA_HOLD, CameraHold.kindFor(false, true, true))
         assertEquals(LockKind.CAMERA_HOLD, CameraHold.kindFor(false, true, false))
-        assertEquals(LockKind.CAMERA_HOLD, CameraHold.kindFor(false, false, true))
+    }
+
+    @Test fun `a colour lock without the exposure lock cannot be locked`() {
+        assertEquals(LockKind.NONE, CameraHold.kindFor(false, false, true))
     }
 
     @Test fun `a lens with neither cannot be locked`() {
