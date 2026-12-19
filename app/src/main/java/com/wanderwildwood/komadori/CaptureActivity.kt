@@ -8287,6 +8287,21 @@ class CaptureActivity : Activity() {
      * honest and the timing editable after the fact.
      */
     private fun loadTimings() {
+        // An edit whose timing could not be written left its plan, which knows the holds
+        // and per-frame data of the order on disk better than timing.txt does. It is
+        // finished and adopted here, as an open would, before the file is read: loaded
+        // without it, the old order's timing came back and the next save wrote it down.
+        planTimingUnknown = false
+        projectDir?.let { dir ->
+            if (pendingRangeHolds == null && File(dir, RANGE_PLAN).exists()) {
+                noteRecovery(Reorder.recover(sequenceFs(dir)), dir)?.let { note ->
+                    if (::status.isInitialized) say(note, warn = true) else pendingNotice = note
+                }
+                // Still there and not adopted: what is about to be read is the old order's
+                // timing, and saving it must not let the plan go.
+                planTimingUnknown = pendingRangeHolds == null && File(dir, RANGE_PLAN).exists()
+            }
+        }
         holds.clear()
         frameMeta.clear()
         val metaLines = mutableListOf<String>()
@@ -8546,8 +8561,13 @@ class CaptureActivity : Activity() {
         // a write has landed and no recovered timing is still waiting to be adopted,
         // the file says everything the plan did, and the plan goes. Never before:
         // deleting it first let a kill leave the frames moved and their holds not.
-        if (wrote && pendingRangeHolds == null) projectDir?.let { Reorder.settle(sequenceFs(it)) }
+        // Nor while the timing in hand is not the plan's (loaded from the file while the
+        // plan could not be finished): that would replace the right timing with the old.
+        if (wrote && pendingRangeHolds == null && !planTimingUnknown) projectDir?.let { Reorder.settle(sequenceFs(it)) }
     }
+
+    /** Set while a pending edit's plan is on disk and the holds in hand are timing.txt's, not its. */
+    private var planTimingUnknown = false
 
     private fun holdAt(i: Int) = holds.getOrElse(i) { 1 }.coerceAtLeast(1)
 
@@ -12286,6 +12306,8 @@ class CaptureActivity : Activity() {
      * once the frames are in their new order -- not before.
      */
     private val commitTiming: (List<Int>, List<FrameMeta>) -> Boolean = { h, m ->
+        // The holds in hand are now the plan's own.
+        planTimingUnknown = false
         holds.clear()
         holds.addAll(h)
         frameMeta.clear()
