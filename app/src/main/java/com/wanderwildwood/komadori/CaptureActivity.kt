@@ -1107,9 +1107,9 @@ class CaptureActivity : Activity() {
         refreshToggles()
     }
 
-    private fun endPull(message: String) {
+    private fun endPull(message: String, speak: Boolean = true) {
         pullStep = -1
-        say(message)
+        if (speak) say(message)
         refreshToggles()
         // A pull switched the drift watch off because it was driving focus itself.
         // Leaving it off afterwards silently retired a warning the animator had asked
@@ -1118,18 +1118,26 @@ class CaptureActivity : Activity() {
         if (at != null && trackTemplate == null) beginTracking(at.first, at.second)
     }
 
-    /** Move the lens on to where the next frame of the pull wants it. */
-    private fun advancePull() {
-        if (!pullActive) return
-        val from = pullFrom ?: return endPull("Focus pull lost its start")
-        val to = pullTo ?: return endPull("Focus pull lost its end")
+    /**
+     * Move the lens on to where the next frame of the pull wants it.
+     *
+     * Returns what to say when the pull has ended, for the frame's own line to carry.
+     * Said from here, it was written over in the same pass by the line onFrameCaptured
+     * writes last, so "finished" was never seen.
+     */
+    private fun advancePull(): String? {
+        if (!pullActive) return null
+        val from = pullFrom ?: return "Focus pull lost its start".also { endPull(it, speak = false) }
+        val to = pullTo ?: return "Focus pull lost its end".also { endPull(it, speak = false) }
         pullStep++
         if (pullStep >= pullFrames) {
-            endPull("Focus pull finished at ${pullFrames} frames")
+            val msg = "Focus pull finished at ${pullFrames} frames"
+            endPull(msg, speak = false)
             buzz()
-            return
+            return msg
         }
         controller.setFocus(Pull.distanceAt(from, to, pullFrames, pullStep, pullEase))
+        return null
     }
 
     /**
@@ -16458,7 +16466,7 @@ class CaptureActivity : Activity() {
             flashShutter(true)
             // Only an appended frame is part of a pull; a reshoot re-takes a frame
             // that has already had its focus and must not push the run along.
-            if (aimTaken == Aim.APPEND) advancePull()
+            val pullEnded = if (aimTaken == Aim.APPEND) advancePull() else null
             if (aimTaken == Aim.APPEND) checkRigMoved(dir, index)
             if (aimTaken == Aim.APPEND) advanceIncrement()
             updateHeadroom()
@@ -16474,10 +16482,10 @@ class CaptureActivity : Activity() {
                 if (n == 0) closeReview()
                 else { reviewIndex = reviewIndex.coerceIn(0, n - 1); showReviewFrame() }
             }
-            val done = if (moveJustCompleted) {
+            val done = (if (moveJustCompleted) {
                 moveJustCompleted = false
                 " · move complete (${marks.incrementCount} frames)"
-            } else ""
+            } else "") + (pullEnded?.let { " · $it" } ?: "")
             // Through say(), with the flag. Writing status.text here meant the drift
             // warning -- the first one named in the fix that was supposed to protect
             // it -- never armed the hold and was erased by the next scheduled repaint.
