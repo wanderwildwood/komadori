@@ -36,7 +36,13 @@
             android:name=".CaptureActivity"
             android:exported="true"
             android:screenOrientation="fullUser"
-            android:configChanges="orientation|screenSize|keyboardHidden">
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode">
+            <!-- Handled in place, not by recreating the activity: a Bluetooth keypad or
+                 remote that connects or wakes changes keyboard and navigation, and a dark
+                 theme schedule or Battery Saver changes uiMode. Recreated, the app lost
+                 Review, the marks and a running interval while the old instance's work
+                 carried on. The UI is built in code, uses no night resources, and re-fits
+                 itself on the relayout that follows. -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

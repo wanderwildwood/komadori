@@ -66,6 +66,13 @@ class CaptureActivity : Activity() {
         const val REVIEW_NAME_MAX = 12
         /** Recently deleted, on disk. The old name, kept so films deleted before still show. */
         const val DELETED_DIR = "deleted-sequences"
+
+        /**
+         * Staging directories a duplicate is filling right now. Kept for the process, not
+         * the activity: an activity recreated while the copy runs must not take the
+         * directory for one a dead process left, and delete it under the copy.
+         */
+        val copying = HashSet<String>()
     }
 
 
@@ -6404,6 +6411,7 @@ class CaptureActivity : Activity() {
         // It is dotted, so it never listed as a sequence, but it can be gigabytes.
         runCatching {
             projectsRoot().listFiles { f: File -> f.isDirectory && f.name.startsWith(".copying-") }
+                ?.filter { synchronized(copying) { it.absolutePath !in copying } }
                 ?.forEach {
                     android.util.Log.w("komadori", "clearing an abandoned copy: ${it.name}")
                     it.deleteRecursively()
@@ -8117,6 +8125,11 @@ class CaptureActivity : Activity() {
      * corrected for.
      */
     private fun show(builder: AlertDialog.Builder): AlertDialog {
+        // A long job (an export, a scan) can finish after this activity has gone, and a
+        // window shown on a dead activity throws on the main thread and takes the app,
+        // and any activity that replaced this one, with it. The dialog is made and not
+        // shown, so callers still get one to hold.
+        if (isDestroyed || isFinishing) return builder.create()
         val d = builder.show()
         for (which in intArrayOf(
             android.content.DialogInterface.BUTTON_POSITIVE,
@@ -14629,8 +14642,9 @@ class CaptureActivity : Activity() {
         val staging = File(projectsRoot(), ".copying-${target.name}")
         busy = true
         say("copying ${src.name}…")
+        synchronized(copying) { copying.add(staging.absolutePath) }
         Thread {
-            val ok = runCatching {
+            val ok = try { runCatching {
                 runCatching { staging.deleteRecursively() }
                 staging.mkdirs()
                 for (f in src.listFiles() ?: emptyArray()) {
@@ -14652,14 +14666,16 @@ class CaptureActivity : Activity() {
                 }
                 // The one step that makes the copy real, and it is atomic.
                 if (!staging.renameTo(target)) error("could not put the copy in place")
-            }.isSuccess
+            }.isSuccess } finally { synchronized(copying) { copying.remove(staging.absolutePath) } }
             runOnUiThread {
                 busy = false
                 if (!ok) {
                     runCatching { staging.deleteRecursively() }
                     runCatching { target.deleteRecursively() }
                     say("⚠ could not copy ${src.name} — is the card full?", warn = true)
-                } else {
+                } else if (!isDestroyed) {
+                    // An activity gone meanwhile leaves the copy in the catalogue; it does
+                    // not reach past its successor to change the film being worked on.
                     switchTo(target)
                     say("Copied to ${target.name} — ${frameCountIn(target)} frames")
                 }
