@@ -71,8 +71,8 @@ interface FramesHost {
     /** Put the clipboard in at [gap]. */
     fun paste(gap: Int, done: (Boolean) -> Unit)
     fun canUndo(): Boolean
-    /** Take the last edit back. What was undone, in words ("Undone: cut 4 frames"), or null when nothing was. */
-    fun undo(): String?
+    /** Take the last edit back. [done] hears what was undone, in words ("Undone: cut 4 frames"), or null when nothing was. */
+    fun undo(done: (String?) -> Unit)
     /** Every film, the open one among them. */
     fun films(): List<FilmChoice>
     fun poster(dir: File): Bitmap?
@@ -668,13 +668,16 @@ class FramesPage(private val host: FramesHost, private val onClosed: () -> Unit)
     /** Undo, from the bar: the film's last edit, whatever it was. */
     fun undo() {
         said = null
-        val undone = host.undo()
-        pick.clear()
-        reload()
-        if (undone == null) return
-        edited = host.canUndo()
-        refresh()
-        note(undone)
+        // Heard once the step has landed: its renames run on the film's worker.
+        host.undo { undone ->
+            if (closed) return@undo
+            pick.clear()
+            reload()
+            if (undone == null) return@undo
+            edited = host.canUndo()
+            refresh()
+            note(undone)
+        }
     }
 
     // ------------------------------------------------------------- how it looks

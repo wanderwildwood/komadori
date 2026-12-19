@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The one worker every edit of a film's files runs on: a copy, cut, paste, delete,
- * move, insert, reversed copy or import.
+ * move, insert, reversed copy, import, Undo or Redo.
  *
  * Each of those used to run its copies and renames on the screen's thread, so a cut
  * near the start of a long RAW film held the screen for as long as the renames took.

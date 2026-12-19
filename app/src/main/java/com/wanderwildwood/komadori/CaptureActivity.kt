@@ -1392,7 +1392,7 @@ class CaptureActivity : Activity() {
     private fun runFileMutationTest() {
         val tag = "komadori.filetest"
         /** Measured, then pinned. Update deliberately when checks are added. */
-        val EXPECTED_CHECKS = 662
+        val EXPECTED_CHECKS = 682
         fun md5(f: File): String = runCatching {
             val d = java.security.MessageDigest.getInstance("MD5")
             f.inputStream().use { ins ->
@@ -1485,6 +1485,11 @@ class CaptureActivity : Activity() {
         }
         invariant("baseline", start)
 
+        // The edits below run on the film's worker like every other, and are checked
+        // straight after they are asked for: each is waited for where it is asked, as in
+        // the steps further down. The pump's end lets later edits run unwaited again.
+        editsAwaited = true
+
         // Delete from the MIDDLE, which is where renumbering actually happens.
         reviewIndex = 2
         deleteCurrent()
@@ -1524,7 +1529,7 @@ class CaptureActivity : Activity() {
         // backup which a later restore then copied over the frame that replaced it --
         // destroying both.
         val dir = projectDir
-        if (dir == null) { android.util.Log.e(tag, "no project; stopping"); return }
+        if (dir == null) { android.util.Log.e(tag, "no project; stopping"); editsAwaited = false; return }
         fun original(i: Int) = File(dir, ".originals/frame_%04d.jpg".format(i))
 
         val steps = ArrayDeque<Pair<String, () -> Unit>>()
@@ -1552,7 +1557,7 @@ class CaptureActivity : Activity() {
             undoEdit()
             invariant("after undoing the reshoot", start)
             check("reshoot: Redo puts the new take back",
-                redoEdit() && frames().map { md5(it) } == now, "${frames().map { md5(it) }} vs $now")
+                answered { redoEdit(it) } && frames().map { md5(it) } == now, "${frames().map { md5(it) }} vs $now")
         })
         steps.add("reshoot frame 3 again, with the placement rigged to fail" to {
             reshootGuard = frames().map { md5(it) }
@@ -2632,8 +2637,34 @@ class CaptureActivity : Activity() {
             check("worker: the move answered once it landed", workerAnswer == true, "$workerAnswer")
             invariant("worker: frame 1 is now second", listOf(workerBefore[1], workerBefore[0]) + workerBefore.drop(2))
             check("worker: the timing write that waited was made as it landed", !timingSaveOwed)
-            check("worker: Undo takes the move back", undoEdit())
+            check("worker: Undo takes the move back", answered { undoEdit(it) })
             invariant("worker: the move undone", workerBefore)
+        })
+
+        // Undo and Redo walk the film's history on the same worker, as the edits do. A
+        // Redo of that move runs here while the screen goes on; the next step finds it
+        // landed. Five checks while it runs, fifteen once it has landed.
+        steps.add("a Redo on the worker holds the film while its files move" to {
+            editsAwaited = false
+            try {
+                workerAnswer = null
+                redoEdit { workerAnswer = it }
+                check("worker: the Redo has not answered before it lands", workerAnswer == null, "$workerAnswer")
+                check("worker: busy is held while the Redo's files move", busy && filesMoving == 1, "busy=$busy moving=$filesMoving")
+                check("worker: an Undo asked meanwhile is refused", !answered { undoEdit(it) })
+                check("worker: and so is the shutter, during the Redo", blockedByWork("shoot", evenWhileLanding = false))
+                saveTimings()
+                check("worker: a timing write asked during the Redo waits for its landing", timingSaveOwed)
+            } finally {
+                editsAwaited = true
+            }
+        })
+        steps.add("the Redo on the worker landed whole, and Undo takes it back again" to {
+            check("worker: the Redo answered once it landed", workerAnswer == true, "$workerAnswer")
+            invariant("worker: redone, frame 1 is second again", listOf(workerBefore[1], workerBefore[0]) + workerBefore.drop(2))
+            check("worker: the timing write that waited for the Redo was made as it landed", !timingSaveOwed)
+            check("worker: Undo takes the Redo back", answered { undoEdit(it) })
+            invariant("worker: the Redo undone", workerBefore)
         })
 
         // ------------------------------------------------- the film's history
@@ -2756,7 +2787,7 @@ class CaptureActivity : Activity() {
                 historyState.undo == History.What(History.Kind.DELETE, listOf(2)), "${historyState.undo}")
             undoEdit()
             invariant("trash: the frame back where it was", s0)
-            check("trash: and Redo takes it out again", redoEdit() && frames().map { md5(it) } == s1)
+            check("trash: and Redo takes it out again", answered { redoEdit(it) } && frames().map { md5(it) } == s1)
             undoEdit()
             invariant("trash: and Undo brings it back once more", s0)
         })
@@ -2802,13 +2833,13 @@ class CaptureActivity : Activity() {
                 "${clip?.holds}")
             check("picked: the cut is one step, named as a cut of two frames",
                 historyState.undo == History.What(History.Kind.CUT_SET, listOf(1, 2)), "${historyState.undo}")
-            check("picked: Undo takes the cut back", undoEdit())
+            check("picked: Undo takes the cut back", answered { undoEdit(it) })
             invariant("picked: the cut undone, every picture where it was", s0)
             check("picked: with the holds and data they had",
                 holds.toList() == h1 && frameMeta.toList() == m0, "${holds.toList()} vs $h1")
-            check("picked: Redo cuts them again", redoEdit())
+            check("picked: Redo cuts them again", answered { redoEdit(it) })
             invariant("picked: the cut redone", rest.map { s0[it] })
-            check("picked: and Undo once more", undoEdit())
+            check("picked: and Undo once more", answered { undoEdit(it) })
             invariant("picked: back again", s0)
 
             // Delete: the same reorder without a clipboard.
@@ -2817,7 +2848,7 @@ class CaptureActivity : Activity() {
                 deleted && historyState.undo == History.What(History.Kind.DELETE_SET, listOf(1, 2)),
                 "$deleted ${historyState.undo}")
             invariant("picked: after the delete", rest.map { s0[it] })
-            check("picked: Undo brings both back", undoEdit())
+            check("picked: Undo brings both back", answered { undoEdit(it) })
             invariant("picked: the delete undone", s0)
             check("picked: holds and data with them", holds.toList() == h1 && frameMeta.toList() == m0)
 
@@ -2831,12 +2862,12 @@ class CaptureActivity : Activity() {
             check("picked: each frame's hold went with its picture",
                 holds.toList() == after.map { h1[it] }, "${holds.toList()}")
             check("picked: and its data", frameMeta.toList() == after.map { m0[it] })
-            check("picked: Undo puts them back between the others", undoEdit())
+            check("picked: Undo puts them back between the others", answered { undoEdit(it) })
             invariant("picked: the move undone", s0)
             check("picked: with their holds", holds.toList() == h1, "${holds.toList()}")
 
             // And the hold itself, so the film is left as it was found.
-            check("picked: Undo takes the hold back too", undoEdit() && holds.toList() == h0, "${holds.toList()} vs $h0")
+            check("picked: Undo takes the hold back too", answered { undoEdit(it) } && holds.toList() == h0, "${holds.toList()} vs $h0")
             invariant("picked: the film as it began", s0)
         })
 
@@ -2869,7 +2900,7 @@ class CaptureActivity : Activity() {
                 historyState.undo == History.What(History.Kind.PASTE, listOf(3, 4)), "${historyState.undo}")
             check("other film: the film they came from is untouched", framesIn(home).map { md5(it) } == s0)
             check("other film: the clipboard is still there after the switch", readClip()?.holds?.size == 2)
-            check("other film: Undo there takes the paste back", undoEdit())
+            check("other film: Undo there takes the paste back", answered { undoEdit(it) })
             invariant("other film: as it was before the paste", o0)
 
             // Review opened on the film as it was pasted into; put away before going home.
@@ -11935,9 +11966,11 @@ class CaptureActivity : Activity() {
         refreshHistory()
         val last = historyState.undo
         if (last == null || !last.kind.shot) { say(getString(R.string.undo_shot_not_a_shot)); return }
-        if (!undoEdit()) return
-        say(if (last.kind == History.Kind.SHOT) getString(R.string.undo_shot_done, last.args.lastOrNull() ?: 0)
-            else getString(R.string.history_undone, describeEdit(last)))
+        undoEdit { ok ->
+            if (!ok) return@undoEdit
+            say(if (last.kind == History.Kind.SHOT) getString(R.string.undo_shot_done, last.args.lastOrNull() ?: 0)
+                else getString(R.string.history_undone, describeEdit(last)))
+        }
     }
 
     /** The last frame, shown over the live view while Compare is held. */
@@ -13081,7 +13114,7 @@ class CaptureActivity : Activity() {
             override fun reversedCopy(picked: List<Int>, done: (Boolean) -> Unit) = reversedCopyPicked(picked, done)
             override fun paste(gap: Int, done: (Boolean) -> Unit) = pasteClip(gap, done)
             override fun canUndo() = historyState.undo != null
-            override fun undo(): String? = if (undoEdit()) historyLine else null
+            override fun undo(done: (String?) -> Unit) = undoEdit { ok -> done(if (ok) historyLine else null) }
             override fun films() = allProjects().map {
                 FilmChoice(it, Films.displayName(it.name, getString(R.string.films_untitled)),
                     frameCountIn(it), it == projectDir)
@@ -14481,80 +14514,100 @@ class CaptureActivity : Activity() {
         if (reviewUi.showCuts(keptCuts().isNotEmpty())) arrangeReview()
     }
 
-    /** Take back the last edit to the film, whatever it was. */
-    private fun undoEdit(): Boolean = walkHistory(redo = false)
+    /** Take back the last edit to the film, whatever it was. [done] hears whether it did, once it has landed. */
+    private fun undoEdit(done: (Boolean) -> Unit = {}) = walkHistory(redo = false, done)
 
-    /** Make the last undone edit again. */
-    private fun redoEdit(): Boolean = walkHistory(redo = true)
+    /** Make the last undone edit again. [done] hears whether it did, once it has landed. */
+    private fun redoEdit(done: (Boolean) -> Unit = {}) = walkHistory(redo = true, done)
 
     /**
      * One step back or forward through the film's history, as one Reorder edit
      * ([History.undo], [History.redo]): the frames, their timing and the history land
      * together or not at all. Nothing is ever deleted by it -- what one side of a step
      * does not have waits in the step for the other.
+     *
+     * The step is walked on the film's worker (runFilmEdit), as every other edit's
+     * renames are: an Undo of a cut near the start of a long RAW film renames as many
+     * files as the cut did, and held the screen for as long. Busy is held until it
+     * lands, so the shutter and other edits are refused in the words they already had.
+     * The checks that need no file run here; what the history finds (nothing to walk,
+     * a stale step, a walk made or put back) is acted on as it lands, and [done] hears
+     * whether a step was walked. A refusal before the worker answers [done] at once.
      */
-    private fun walkHistory(redo: Boolean): Boolean {
+    private fun walkHistory(redo: Boolean, done: (Boolean) -> Unit = {}) {
         // Undo or Redo pressed over a line being recorded ends the line and does no
         // more. Walking on would take back the very line just kept. Keeping the line is
         // itself a new step, so a Redo that was waiting is gone after it, as after any edit.
-        if (voiceRec != null) { haltPlayback(); return false }
+        if (voiceRec != null) { haltPlayback(); done(false); return }
         haltPlayback()
         playing = false
-        if (blockedByWork(getString(if (redo) R.string.history_busy_redo else R.string.history_busy_undo))) return false
-        val dir = projectDir ?: run { refreshHistory(); return false }
+        if (blockedByWork(getString(if (redo) R.string.history_busy_redo else R.string.history_busy_undo))) {
+            done(false); return
+        }
+        val dir = projectDir ?: run { refreshHistory(); done(false); return }
         if (::stripDrag.isInitialized) stripDrag.cancel(null)
         FrameData.fit(frameMeta, holds.size)
         val holdsBefore = holds.toList()
         val metaBefore = frameMeta.toList()
-        val fs = sequenceFs(dir)
-        val walk = if (redo) History.redo(fs, commitTiming) else History.undo(fs, commitTiming)
-        return when (walk) {
-            History.Walk.Nothing -> {
-                refreshHistory()
-                say(getString(if (redo) R.string.history_nothing_redo else R.string.history_nothing_undo))
-                return false
-            }
-            History.Walk.Stale -> {
-                refreshHistory()
-                say(getString(R.string.history_stale), warn = true)
-                return false
-            }
-            is History.Walk.Moved -> {
-                // Whatever pointed at a frame by number points at another one now.
-                invalidateAim(getString(R.string.history_aim_reason))
-                noteRenumbered()
-                mutationGeneration++
-                clearMarks()
-                val out = walk.outcome
-                if (out is Reorder.Outcome.Failed) {
-                    android.util.Log.e("komadori", "history step failed: ${out.reason}")
-                    noteRecovery(out.recovered)
-                    loadTimings()
-                    frameCount = frames().size
-                    showReviewFrame()
+        // The screen was let go of while the step was walked: the dope sheet's plan
+        // still follows a shot taken back or brought back, since it belongs to the film.
+        val whenGone: (History.Walk) -> Unit = { walk ->
+            if (walk is History.Walk.Moved && walk.outcome !is Reorder.Outcome.Failed &&
+                walk.what.kind == History.Kind.SHOT) shotWalkedInPlan(dir, redo, holdsBefore, metaBefore)
+        }
+        runFilmEdit({
+            val fs = sequenceFs(dir)
+            if (redo) History.redo(fs, commitTiming) else History.undo(fs, commitTiming)
+        }, whenGone = whenGone) { walk ->
+            when (walk) {
+                History.Walk.Nothing -> {
                     refreshHistory()
-                    say(getString(R.string.edit_put_back), warn = true)
-                    return false
+                    say(getString(if (redo) R.string.history_nothing_redo else R.string.history_nothing_undo))
+                    done(false)
                 }
-                frameCount = frames().size
-                if (walk.what.kind == History.Kind.SHOT) shotWalkedInPlan(dir, redo, holdsBefore, metaBefore)
-                // To where the edit was, so what changed is what is on screen.
-                reviewIndex = ((History.landing(walk.what) ?: (reviewIndex + 1)) - 1)
-                    .coerceIn(0, maxOf(0, frameCount - 1))
-                clearOnionCache()
-                val said = getString(if (redo) R.string.history_redone else R.string.history_undone,
-                    describeEdit(walk.what))
-                refreshHistory(said)
-                showReviewFrame()
-                refreshOnion()
-                if (reviewBar.visibility != View.VISIBLE) {
-                    // From the camera (Undo shot): its frame count and film length are
-                    // painted with the idle line, which say() does not write, so they
-                    // went on showing the film as it was before the step (12-18).
-                    current?.let { describe(it) }
-                    say(said)
+                History.Walk.Stale -> {
+                    refreshHistory()
+                    say(getString(R.string.history_stale), warn = true)
+                    done(false)
                 }
-                return true
+                is History.Walk.Moved -> {
+                    // Whatever pointed at a frame by number points at another one now.
+                    invalidateAim(getString(R.string.history_aim_reason))
+                    noteRenumbered()
+                    mutationGeneration++
+                    clearMarks()
+                    val out = walk.outcome
+                    if (out is Reorder.Outcome.Failed) {
+                        android.util.Log.e("komadori", "history step failed: ${out.reason}")
+                        noteRecovery(out.recovered)
+                        loadTimings()
+                        frameCount = frames().size
+                        showReviewFrame()
+                        refreshHistory()
+                        say(getString(R.string.edit_put_back), warn = true)
+                        done(false)
+                        return@runFilmEdit
+                    }
+                    frameCount = frames().size
+                    if (walk.what.kind == History.Kind.SHOT) shotWalkedInPlan(dir, redo, holdsBefore, metaBefore)
+                    // To where the edit was, so what changed is what is on screen.
+                    reviewIndex = ((History.landing(walk.what) ?: (reviewIndex + 1)) - 1)
+                        .coerceIn(0, maxOf(0, frameCount - 1))
+                    clearOnionCache()
+                    val said = getString(if (redo) R.string.history_redone else R.string.history_undone,
+                        describeEdit(walk.what))
+                    refreshHistory(said)
+                    showReviewFrame()
+                    refreshOnion()
+                    if (reviewBar.visibility != View.VISIBLE) {
+                        // From the camera (Undo shot): its frame count and film length are
+                        // painted with the idle line, which say() does not write, so they
+                        // went on showing the film as it was before the step (12-18).
+                        current?.let { describe(it) }
+                        say(said)
+                    }
+                    done(true)
+                }
             }
         }
     }
