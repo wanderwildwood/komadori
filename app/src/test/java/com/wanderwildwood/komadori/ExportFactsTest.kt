@@ -189,4 +189,17 @@ class ExportFactsTest {
         assertTrue(ExportFacts.dropOnFailure(done = false, copyStarted = true, sizeAtPick = 5_000_000))
         assertTrue(ExportFacts.dropOnFailure(done = false, copyStarted = true, sizeAtPick = null))
     }
+
+    // ------------------------------------------------------------------ scratch left by a killed export
+
+    @Test fun `scratch of today's names and of 0_33_0's fixed names is swept, nothing else`() {
+        val prefixes = listOf("export-", "mix-")
+        assertTrue(ExportFacts.isScratch("export-123.mp4", prefixes))
+        assertTrue(ExportFacts.isScratch("mix-456.pcm", prefixes))
+        for (old in listOf("export.mp4", "export.gif", "mix.pcm", "mix.m4a"))
+            assertTrue(old, ExportFacts.isScratch(old, prefixes))
+        assertFalse(ExportFacts.isScratch("export.txt", prefixes))
+        assertFalse(ExportFacts.isScratch("thumbs", prefixes))
+        assertFalse(ExportFacts.isScratch("mix.wav", prefixes))
+    }
 }

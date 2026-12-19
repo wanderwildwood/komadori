@@ -111,4 +111,15 @@ object ExportFacts {
      */
     fun dropOnFailure(done: Boolean, copyStarted: Boolean, sizeAtPick: Long?): Boolean =
         !done && (copyStarted || sizeAtPick == 0L)
+
+    /**
+     * Whether a file in the export scratch folder is an export's or a sound mix's scratch.
+     * Today each run takes a name of its own under [prefixes]; 0.33.0 and earlier used the
+     * four fixed names, which nothing writes any more, so a set left by a killed export
+     * (a raw mix can be large) is only ever cleared here.
+     */
+    fun isScratch(name: String, prefixes: List<String>): Boolean =
+        name in OLD_SCRATCH || prefixes.any { name.startsWith(it) }
+
+    private val OLD_SCRATCH = setOf("export.mp4", "export.gif", "mix.pcm", "mix.m4a")
 }

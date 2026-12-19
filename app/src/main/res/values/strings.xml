@@ -179,6 +179,7 @@
     <string name="mp4_progress">Frame %1$d of %2$d</string>
     <string name="mp4_cancelled">Export canceled — nothing was saved</string>
     <string name="mp4_failed">⚠ The film could not be exported: %1$s</string>
+    <string name="mp4_no_scratch">the scratch file could not be made</string>
     <string name="mp4_saved_title">Film saved</string>
     <string name="mp4_saved">%1$s, %2$s.</string>
     <string name="mp4_saved_sound">%1$s with sound, %2$s.</string>

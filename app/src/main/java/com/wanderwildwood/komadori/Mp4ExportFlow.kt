@@ -49,10 +49,10 @@ class Mp4ExportFlow(
         // activity the system made again (a dark theme schedule, a font size) leaves the
         // old one's export running, and a second export must not write into its file.
         if (running.get() == 0) dir.listFiles()?.filter { f ->
-            f.name.startsWith(SCRATCH_PREFIX) || f.name.startsWith(NarrationMix.SCRATCH_PREFIX)
+            ExportFacts.isScratch(f.name, listOf(SCRATCH_PREFIX, NarrationMix.SCRATCH_PREFIX))
         }?.forEach { runCatching { it.delete() } }
         val scratch = runCatching { File.createTempFile(SCRATCH_PREFIX, ".$extension", dir) }.getOrElse {
-            say(activity.getString(R.string.mp4_failed, it.message ?: "the scratch file could not be made"), true)
+            say(activity.getString(R.string.mp4_failed, it.message ?: activity.getString(R.string.mp4_no_scratch)), true)
             discard(target)
             return
         }
@@ -143,9 +143,13 @@ class Mp4ExportFlow(
      * animator chose to write over is left as it is.
      */
     fun discard(target: Uri) {
-        if (ExportFacts.dropOnFailure(false, false, sizeOf(target))) runCatching {
-            DocumentsContract.deleteDocument(activity.contentResolver, target)
-        }
+        // On a worker: the size and the delete are calls into the document's provider,
+        // which for a cloud one can take a while, and nothing waits for them.
+        Thread {
+            if (ExportFacts.dropOnFailure(false, false, sizeOf(target))) runCatching {
+                DocumentsContract.deleteDocument(activity.contentResolver, target)
+            }
+        }.start()
     }
 
     /** The document's size in bytes, or null when the provider cannot say. */
