@@ -1497,7 +1497,13 @@ class CameraController(private val cm: CameraManager) {
             // A second press while the light goes dark is a double press, dropped as
             // captureNow drops one during a capture.
             if (darkening) return@post onFrame(null, null)
-            if (!torchLit || capturing || auto != null) return@post captureNow(onFrame)
+            // The plain path puts the light right as well once its frame is in: a
+            // switch made while it was in flight was only recorded (setTorch waits
+            // for a capture), and nothing else ever lit it.
+            if (!torchLit || capturing || auto != null) return@post captureNow { jpeg, dng ->
+                if (torchLit != torchWanted && !darkening && !capturing) relight(torchWanted)
+                onFrame(jpeg, dng)
+            }
             darkThen {
                 captureNow { jpeg, dng ->
                     // Lit again once the frame is in hand, whatever became of it.
