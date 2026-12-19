@@ -658,7 +658,18 @@ class CameraController(private val cm: CameraManager) {
         }.onFailure {
             // setRepeatingRequest can succeed and the trigger still throw, leaving the
             // callback live -- so without this the sweep answered twice.
-            if (!settled) { settled = true; onDone(null, "${it.javaClass.simpleName}") }
+            // The preview is put back and no timeout is armed: one armed here returned
+            // at `settled` later and left focusTimeout set, and relight() treats a set
+            // focusTimeout as a sweep still running, so the bash light stopped
+            // switching and every lit shot waited out the dark ceiling.
+            if (!settled) {
+                settled = true
+                focusTimeout?.let { handler.removeCallbacks(it) }
+                focusTimeout = null
+                restorePreview()
+                onDone(null, "${it.javaClass.simpleName}")
+            }
+            return
         }
 
         // Do not wait for ever: some HALs simply never report a locked state. But do
@@ -667,6 +678,9 @@ class CameraController(private val cm: CameraManager) {
         val t = Runnable {
             if (fseq != focusSeq || settled) return@Runnable
             settled = true
+            // Cleared before the preview goes back, as the success path does: left
+            // set, relight() went on believing a sweep owned the request.
+            focusTimeout = null
             restorePreview()
             onDone(null, "focus did not settle")
         }
