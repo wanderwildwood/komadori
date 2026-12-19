@@ -1,9 +1,11 @@
 package com.wanderwildwood.komadori
 
 import android.app.AlertDialog
+import android.content.res.ColorStateList
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CompoundButton
 import android.widget.EditText
 import android.widget.TextView
 
@@ -16,7 +18,9 @@ import android.widget.TextView
  * views, but the words the app puts in the middle kept their light colour and all but
  * vanished. So after a dialog is on screen the title is read, and where it is dark the
  * app's light words in the dialog's own view are written in the title's colour.
- * Buttons keep theirs: they bring their own dark background with them.
+ * Buttons keep theirs: they bring their own dark background with them. A radio button
+ * or a switch is a button too, but it has no background behind its words, so it is
+ * written in the ink like any other words, and so is its circle where the app tinted it.
  */
 object DialogInk {
 
@@ -32,6 +36,8 @@ object DialogInk {
 
     private const val OPAQUE = 0xFF000000.toInt()
     private const val WHITE = 0xFFFFFFFF.toInt()
+    private val CHECKED = intArrayOf(android.R.attr.state_checked)
+    private val UNCHECKED = intArrayOf(-android.R.attr.state_checked)
 
     fun match(dialog: AlertDialog) {
         val id = dialog.context.resources.getIdentifier("alertTitle", "id", "android")
@@ -46,6 +52,15 @@ object DialogInk {
 
     private fun paint(v: View, ink: Int) {
         when (v) {
+            is CompoundButton -> {
+                v.setTextColor(inkFor(v.currentTextColor, ink))
+                v.buttonTintList?.let { tl ->
+                    val on = tl.getColorForState(CHECKED, tl.defaultColor)
+                    val off = tl.getColorForState(UNCHECKED, tl.defaultColor)
+                    v.buttonTintList = ColorStateList(arrayOf(CHECKED, intArrayOf()),
+                        intArrayOf(inkFor(on, ink), inkFor(off, ink)))
+                }
+            }
             is Button -> return
             is EditText -> {
                 v.setTextColor(inkFor(v.currentTextColor, ink))
