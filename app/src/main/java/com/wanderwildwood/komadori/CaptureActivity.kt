@@ -8316,7 +8316,7 @@ class CaptureActivity : Activity() {
         // never true and was never implemented either way.
         var sawSize = false
         val n = frames().size
-        val f = timingFile()
+        val f = timingFile()?.also { restoreAside(it) }
         if (f != null && f.exists()) {
             // Every setting this function can read, put back to its default before a
             // line of the file is looked at.
@@ -8445,7 +8445,7 @@ class CaptureActivity : Activity() {
         // the history is brought into line with the film.
         if (landed > 0) projectDir?.let { dir ->
             runCatching {
-                History.recordGrowth(sequenceFs(dir), History.Kind.AUTO, holds.toList(), frameMeta.toList(), added = landed)
+                History.recordGrowth(sequenceFs(dir, sync = false), History.Kind.AUTO, holds.toList(), frameMeta.toList(), added = landed)
             }.onFailure { android.util.Log.e("komadori", "a recovered run could not be written down", it) }
         }
         if (had && stated != n && stated > 0 && !afterRun) {
@@ -8536,7 +8536,11 @@ class CaptureActivity : Activity() {
         //
         // The old file is kept if the new one cannot be placed: timing that is one
         // change out of date is worth incomparably more than no timing at all.
-        val wrote = timingFile()?.let { f -> writeWholeOrNothing(f, keepExistingOnFailure = true, sync = true) { t ->
+        // Forced to disk only while an edit's plan is on disk, when the plan goes once
+        // this lands. A plain shot's save is not: an fsync here waits behind the
+        // picture just written, on the main thread, on every shutter press.
+        val planned = projectDir?.let { File(it, Reorder.PLAN).exists() } == true
+        val wrote = timingFile()?.let { f -> writeWholeOrNothing(f, keepExistingOnFailure = true, sync = planned) { t ->
             t.writeText(
             "fps=$baseFps\ndng=${if (controller.dngEnabled) 1 else 0}\n" +
             (if (sequenceNote.isBlank()) "" else "note=$sequenceNote\n") +
@@ -8634,7 +8638,7 @@ class CaptureActivity : Activity() {
      */
     private fun editMeta(newHolds: List<Int>, newMeta: List<FrameMeta>, what: History.What): Boolean {
         val dir = projectDir ?: return false
-        if (!earlierEditSettled(dir)) { say(getString(R.string.edit_on_hold), warn = true); return false }
+        if (!earlierEditSettled(dir)) { say(holdNotice(dir), warn = true); return false }
         FrameData.fit(frameMeta, holds.size)
         val out = History.edit(sequenceFs(dir), what, Clip.identity(frames().size),
             holds.toList(), frameMeta.toList(), newHolds, newMeta, commitTiming)
@@ -8661,6 +8665,14 @@ class CaptureActivity : Activity() {
         android.util.Log.e("komadori", "an earlier edit is still pending in ${dir.name}; nothing staged")
         return false
     }
+
+    /**
+     * Why an edit was refused while an earlier one is pending. Most often its timing or
+     * history could not be written and space will let it finish; but a plan that will
+     * not decode holds the film as it lies, and freeing space would not change that.
+     */
+    private fun holdNotice(dir: File): String = getString(
+        if (Reorder.planUnreadable(sequenceFs(dir))) R.string.edit_on_hold_unreadable else R.string.edit_on_hold)
 
     private fun armAim(mode: Aim) {
         if (frames().isEmpty()) { status.text = "No frames yet."; return }
@@ -9699,6 +9711,19 @@ class CaptureActivity : Activity() {
     private fun writeRaw(target: File, bytes: ByteArray): Boolean =
         writeWholeOrNothing(target) { it.writeBytes(bytes) }
 
+    private fun asideOf(target: File) = File(target.parentFile, ".aside." + target.name)
+
+    /**
+     * A file moved aside by [writeWholeOrNothing] and not put back, because the process
+     * died between its two renames, goes back under its own name before that name is
+     * read or written. Nothing else ever looks for the aside name.
+     */
+    private fun restoreAside(target: File) {
+        if (target.exists()) return
+        val aside = asideOf(target)
+        if (aside.exists()) aside.renameTo(target)
+    }
+
     /**
      * Put a file in place, or leave nothing behind.
      *
@@ -9725,7 +9750,8 @@ class CaptureActivity : Activity() {
         val staged = File(target.parentFile, ".pending." + target.name)
         // Where the old file waits while a refused rename is tried again, so a second
         // refusal can put it back instead of leaving neither.
-        val aside = File(target.parentFile, ".aside." + target.name)
+        val aside = asideOf(target)
+        restoreAside(target)
         val ok = runCatching {
             // Matched on the PATH, not the name. A frame and its exposure backup share
             // a filename -- .originals/frame_0003.jpg beside frame_0003.jpg -- so a
@@ -9743,6 +9769,9 @@ class CaptureActivity : Activity() {
                 // that must outlive a failure is moved aside rather than deleted, and
                 // comes back if the second rename is refused as well.
                 if (keepExistingOnFailure && target.exists()) {
+                    // One left by a write killed after both renames is stale, and in
+                    // the way: this filesystem will not rename onto it either.
+                    if (aside.exists()) aside.delete()
                     if (!target.renameTo(aside)) error("could not place ${target.name}")
                     if (!staged.renameTo(target)) {
                         aside.renameTo(target)
@@ -11953,7 +11982,7 @@ class CaptureActivity : Activity() {
         val (order, sources) = PickOrders.reversedCopy(n, run)
         if (sources.isEmpty()) { say(getString(R.string.reverse_two)); return false }
         // Before anything is staged: a plan still pending would place new_ names of its own.
-        if (!earlierEditSettled(dir)) { say(getString(R.string.edit_on_hold), warn = true); return false }
+        if (!earlierEditSettled(dir)) { say(holdNotice(dir), warn = true); return false }
         val failed = runCatching {
             sources.forEachIndexed { i, p ->
                 val stem = fs[p].name.removeSuffix(".jpg")
@@ -12234,7 +12263,7 @@ class CaptureActivity : Activity() {
         val clipCount = if (fromClipboard) order.count { it < 0 } else 0
         // An earlier edit whose timing or history could not be written is finished
         // first, before the clipboard is staged under new_ names its plan might place.
-        if (!earlierEditSettled(dir)) { say(getString(R.string.edit_on_hold), warn = true); return false }
+        if (!earlierEditSettled(dir)) { say(holdNotice(dir), warn = true); return false }
         invalidateAim("frames were reordered")
         noteRenumbered()
         mutationGeneration++
@@ -12316,8 +12345,14 @@ class CaptureActivity : Activity() {
         !timingWriteFailed
     }
 
-    /** The sequence directory as the reorder mechanism sees it. */
-    private fun sequenceFs(dir: File) = object : Reorder.Fs {
+    /**
+     * The sequence directory as the reorder mechanism sees it.
+     *
+     * @param sync forces each record to disk before it is renamed into place, as an
+     *   edit's plan, step and head need. A shot's record of growth passes false: it is
+     *   written on every shutter press, and an fsync there waits behind the picture.
+     */
+    private fun sequenceFs(dir: File, sync: Boolean = true) = object : Reorder.Fs {
         override fun list(sub: String): List<String> =
             (if (sub.isEmpty()) dir else File(dir, sub)).list()?.toList() ?: emptyList()
         override fun exists(path: String) = File(dir, path).exists()
@@ -12332,10 +12367,11 @@ class CaptureActivity : Activity() {
             t.parentFile?.mkdirs()
             // The history's head is the one record here whose old contents are worth
             // more than nothing: without it, every step it names is unreachable.
-            return writeWholeOrNothing(t, keepExistingOnFailure = path == History.HEAD, sync = true) { it.writeText(text) }
+            return writeWholeOrNothing(t, keepExistingOnFailure = path == History.HEAD, sync = sync) { it.writeText(text) }
         }
         override fun read(path: String): String? =
-            File(dir, path).takeIf { it.exists() }?.let { f -> runCatching { f.readText() }.getOrNull() }
+            File(dir, path).also { restoreAside(it) }.takeIf { it.exists() }
+                ?.let { f -> runCatching { f.readText() }.getOrNull() }
         override fun copy(from: String, to: String): Boolean {
             val s = File(dir, from)
             val t = File(dir, to)
@@ -12395,7 +12431,8 @@ class CaptureActivity : Activity() {
             }
             Reorder.Recovery.Held -> {
                 android.util.Log.e("komadori", "edit recovery could not finish in $where; holding")
-                "⚠ an edit is on hold — it could not be finished, and nothing was discarded"
+                if (dir != null && Reorder.planUnreadable(sequenceFs(dir))) getString(R.string.edit_on_hold_unreadable)
+                else "⚠ an edit is on hold — it could not be finished, and nothing was discarded"
             }
             is Reorder.Recovery.Finished -> {
                 pendingRangeHolds = r.plan.holds
@@ -13818,7 +13855,7 @@ class CaptureActivity : Activity() {
         }
         saveTimings()
         if (added > 0) {
-            History.recordGrowth(sequenceFs(dir), History.Kind.IMPORT, holds.toList(), frameMeta.toList(), added = added)
+            History.recordGrowth(sequenceFs(dir, sync = false), History.Kind.IMPORT, holds.toList(), frameMeta.toList(), added = added)
             refreshHistory("")
         }
         val adopted = if (wasEmpty && added > 0) adoptFirstFrameSize(reopen = false) else null
@@ -15035,7 +15072,7 @@ class CaptureActivity : Activity() {
         val beats = AutoShoot.beats(added, rate ?: 0, baseFps)
         repeat(added) { frameCount++; holds.add(beats[it]); frameMeta.add(FrameMeta.NONE) }
         saveTimings()
-        History.recordGrowth(fs, History.Kind.AUTO, holds.toList(), frameMeta.toList(), added = added)
+        History.recordGrowth(sequenceFs(dir, sync = false), History.Kind.AUTO, holds.toList(), frameMeta.toList(), added = added)
         refreshHistory("")
         val all = frames()
         all.lastOrNull()?.let { last ->
@@ -16237,7 +16274,7 @@ class CaptureActivity : Activity() {
             // After it has landed, not before: a kill in between leaves a frame the
             // history has not heard of, and the next open writes it down (History.sync).
             if (aimTaken == Aim.APPEND) {
-                History.recordGrowth(sequenceFs(dir), History.Kind.SHOT, holds.toList(), frameMeta.toList(), added = 1)
+                History.recordGrowth(sequenceFs(dir, sync = false), History.Kind.SHOT, holds.toList(), frameMeta.toList(), added = 1)
                 refreshHistory("")
             }
             flashShutter(true)
