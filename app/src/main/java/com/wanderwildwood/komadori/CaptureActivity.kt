@@ -844,13 +844,9 @@ class CaptureActivity : Activity() {
         val u = (x - frameRect.left) / frameRect.width()
         val v = (y - frameRect.top) / frameRect.height()
 
-        // Inverse of the display rotation, in normalised coordinates.
-        val (nx, ny) = when (bufferRotationDegrees()) {
-            90 -> v to (1f - u)
-            180 -> (1f - u) to (1f - v)
-            270 -> (1f - v) to u
-            else -> u to v
-        }
+        // Inverse of the display rotation and then of the sensor's mounting, since the
+        // region is asked for in the sensor's own coordinates (TapPoint).
+        val (nx, ny) = TapPoint.toSensor(u, v, bufferRotationDegrees(), current?.sensorOrientation ?: 90)
 
         say(if (lock) "locking focus…" else "focusing…")
         showFocusRing(x, y, hold = lock)
@@ -926,8 +922,18 @@ class CaptureActivity : Activity() {
         bmp.getPixels(px, 0, TRACK_W, 0, 0, TRACK_W, TRACK_H)
         val l = Tracker.luma(px)
 
-        val bx = (screenX / preview.width.coerceAtLeast(1) * TRACK_W).toInt()
-        val by = (screenY / preview.height.coerceAtLeast(1) * TRACK_H).toInt()
+        // getBitmap is the buffer without the view's transform: neither the crop of
+        // the filled frame nor its turn. So the point is placed as the tap's place in
+        // the frame with the display rotation undone, not as a share of the view,
+        // which put the patch beside the subject in portrait and on the wrong axes on
+        // its side.
+        if (frameRect.width() <= 0f || frameRect.height() <= 0f) return
+        val (fx, fy) = TapPoint.undo(
+            (screenX - frameRect.left) / frameRect.width(),
+            (screenY - frameRect.top) / frameRect.height(),
+            bufferRotationDegrees())
+        val bx = (fx * TRACK_W).toInt().coerceIn(0, TRACK_W - 1)
+        val by = (fy * TRACK_H).toInt().coerceIn(0, TRACK_H - 1)
         val t = Tracker.patch(l, TRACK_W, TRACK_H, bx, by, TRACK_PATCH) ?: return
 
         val sharp = Tracker.sharpness(t, TRACK_PATCH)
@@ -991,8 +997,11 @@ class CaptureActivity : Activity() {
                 if (trackSoftTicks >= 3 && !trackWarned) {
                     trackWarned = true
                     buzz()
-                    val sx = m.x.toFloat() / TRACK_W * preview.width
-                    val sy = m.y.toFloat() / TRACK_H * preview.height
+                    // Back the way beginTracking came: turned, then into the frame.
+                    val (fu, fv) = TapPoint.redo(m.x.toFloat() / TRACK_W, m.y.toFloat() / TRACK_H,
+                        bufferRotationDegrees())
+                    val sx = frameRect.left + fu * frameRect.width()
+                    val sy = frameRect.top + fv * frameRect.height()
                     showFocusRing(sx, sy, hold = true)
                     say("Subject has drifted out of focus — hold there to re-lock")
                 }
