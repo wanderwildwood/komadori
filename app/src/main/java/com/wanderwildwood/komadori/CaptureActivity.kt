@@ -1392,7 +1392,7 @@ class CaptureActivity : Activity() {
     private fun runFileMutationTest() {
         val tag = "komadori.filetest"
         /** Measured, then pinned. Update deliberately when checks are added. */
-        val EXPECTED_CHECKS = 700
+        val EXPECTED_CHECKS = 706
         fun md5(f: File): String = runCatching {
             val d = java.security.MessageDigest.getInstance("MD5")
             f.inputStream().use { ins ->
@@ -3067,7 +3067,7 @@ class CaptureActivity : Activity() {
             invariant("shape: Undo takes the paste back", s0)
         })
 
-        // 18 checks. Last of the edits, since a release starts the film's history again.
+        // 24 checks. Last of the edits, since a release starts the film's history again.
         steps.add("a film held by a plan that cannot be read takes no shot until it is released" to {
             val dir = projectDir!!
             val s0 = frames().map { md5(it) }
@@ -3097,6 +3097,20 @@ class CaptureActivity : Activity() {
             check("release: the timing is as it was", holds.toList() == h0, "${holds.toList()} vs $h0")
             check("release: shots are taken again", !refusedByHold() && !heldUnreadable())
             invariant("release: the frames are exactly as they lay", s0)
+            RecentlyDeleted.deleteTree(File(dir, RELEASED_DIR))
+
+            // A plan lost altogether, not just unreadable, after a frame was placed: held
+            // the same way, and let go the same way.
+            check("release: a picture can be left with no plan at all",
+                runCatching { frames()[0].copyTo(left, overwrite = true) }.isSuccess && !File(dir, RANGE_PLAN).exists())
+            val lost = finishInterruptedRange(dir)
+            check("release: a film whose plan is gone is held, with the same notice",
+                lost == getString(R.string.edit_on_hold_unreadable), "$lost")
+            check("release: and a shot is refused there too", refusedByHold() && heldUnreadable())
+            check("release: that hold is let go too", answered { releaseHeldFilm(dir, it) })
+            check("release: and shots are taken again after it",
+                !Reorder.staged(sequenceFs(dir)) && !refusedByHold() && !heldUnreadable())
+            check("release: the frames are still exactly as they lay", frames().map { md5(it) } == s0)
             RecentlyDeleted.deleteTree(File(dir, RELEASED_DIR))
         })
 
@@ -9000,20 +9014,32 @@ class CaptureActivity : Activity() {
      * not decode holds the film as it lies, and freeing space would not change that.
      */
     private fun holdNotice(dir: File): String = getString(
-        if (Reorder.planUnreadable(sequenceFs(dir))) R.string.edit_on_hold_unreadable else R.string.edit_on_hold)
+        if (Reorder.releasable(sequenceFs(dir))) R.string.edit_on_hold_unreadable else R.string.edit_on_hold)
+
+    /**
+     * The film an open found held with no plan at all ([Reorder.releasable]): its plan
+     * was lost after frames had been placed. Kept here because nothing on disk but a
+     * listing of the whole folder shows that hold, and a shot should not pay for one.
+     */
+    private var heldWithoutPlan: File? = null
 
     /**
      * Whether [dir] is held by an earlier edit that is still pending: its plan is on
      * disk and could not be finished just now. Tried again here, so a shot after space
      * was freed finishes it first and goes ahead. Only a held film has a plan while no
-     * edit is running, so the ordinary shot pays for one look at the folder.
+     * edit is running, so the ordinary shot pays for one look at the folder. A film an
+     * open found held without its plan is held too, until it is released: a shot
+     * appended to it would make the film longer than anything could account for.
      */
     private fun filmHeld(dir: File): Boolean =
-        File(dir, RANGE_PLAN).exists() && !earlierEditSettled(dir)
+        if (File(dir, RANGE_PLAN).exists()) !earlierEditSettled(dir)
+        else heldWithoutPlan == dir && Reorder.releasable(sequenceFs(dir))
 
-    /** Whether the open film is held by a plan that will not decode: the hold only a release can end. */
+    /** Whether the open film is held in a way only a release can end: its plan will not decode, or is gone. */
     private fun heldUnreadable(): Boolean =
-        projectDir?.let { File(it, RANGE_PLAN).exists() && Reorder.planUnreadable(sequenceFs(it)) } ?: false
+        projectDir?.let {
+            (File(it, RANGE_PLAN).exists() || heldWithoutPlan == it) && Reorder.releasable(sequenceFs(it))
+        } ?: false
 
     /**
      * Ask before releasing the open film's hold, saying plainly what it does: the frames
@@ -9026,7 +9052,14 @@ class CaptureActivity : Activity() {
             .setTitle(R.string.hold_release_title)
             .setMessage(R.string.hold_release_body)
             .setPositiveButton(R.string.hold_release) { _, _ ->
-                if (dir != projectDir || blockedByWork("release the hold")) return@setPositiveButton
+                // Another film opened while the question was up: its hold, if it has
+                // one, was not what was asked about, so nothing is released, and said so.
+                if (dir != projectDir) {
+                    say(getString(R.string.hold_release_film_changed))
+                    filmsPage?.reload()
+                    return@setPositiveButton
+                }
+                if (blockedByWork("release the hold")) return@setPositiveButton
                 releaseHeldFilm(dir) { ok ->
                     say(getString(if (ok) R.string.hold_released else R.string.hold_release_failed), warn = !ok)
                     filmsPage?.reload()
@@ -9046,6 +9079,7 @@ class CaptureActivity : Activity() {
         val aside = "$RELEASED_DIR/$stamp"
         runFilmEdit({ Reorder.releaseHold(sequenceFs(dir), aside) }) { ok ->
             android.util.Log.w("komadori", "released the hold on ${dir.name}: $ok")
+            if (ok && heldWithoutPlan == dir) heldWithoutPlan = null
             // No frame was renamed, so nothing that names frames by number is told so.
             if (dir == projectDir) {
                 frameCount = frameCountIn(dir)
@@ -13514,7 +13548,10 @@ class CaptureActivity : Activity() {
             }
             Reorder.Recovery.Held -> {
                 android.util.Log.e("komadori", "edit recovery could not finish in $where; holding")
-                if (dir != null && Reorder.planUnreadable(sequenceFs(dir))) getString(R.string.edit_on_hold_unreadable)
+                // With no plan at all, only this open has seen the hold: remembered, so
+                // shots are refused and the Film page offers the release.
+                if (dir != null && !File(dir, RANGE_PLAN).exists()) heldWithoutPlan = dir
+                if (dir != null && Reorder.releasable(sequenceFs(dir))) getString(R.string.edit_on_hold_unreadable)
                 else "⚠ an edit is on hold — it could not be finished, and nothing was discarded"
             }
             is Reorder.Recovery.Finished -> {
