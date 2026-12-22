@@ -91,6 +91,7 @@ class Mp4ExportFlow(
         }
         setBusy(true)
         running.incrementAndGet()
+        KeepRunning.begin(activity)
         Thread {
             var result = try { encoder.run() } catch (t: Throwable) { running.decrementAndGet(); throw t }
             var copyStarted = false
@@ -115,6 +116,7 @@ class Mp4ExportFlow(
             }
             val r = result
             activity.runOnUiThread {
+                KeepRunning.end(activity)
                 setBusy(false)
                 runCatching { dialog.dismiss() }
                 when (r) {

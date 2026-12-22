@@ -11,6 +11,10 @@
     <!-- Narration (Review, More): asked for the first time a line is recorded, and the
          microphone is open only while one is. The recording stays in the film's folder. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- KeepRunning: an export goes on after komadori is left. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="true" />
 
@@ -80,6 +84,7 @@
                 android:name="android.support.FILE_PROVIDER_PATHS"
                 android:resource="@xml/export_paths" />
         </provider>
+        <service android:name=".KeepRunning" android:exported="false" android:foregroundServiceType="dataSync" />
     </application>
 
 </manifest>

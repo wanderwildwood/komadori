@@ -1189,4 +1189,7 @@
         <item quantity="other">%1$d smaller frames are scaled up to %2$s by the first step in export-command.txt</item>
     </plurals>
     <string name="export_fit_preamble"># This film holds frames of more than one size: %1$s.\n# Frames from an auto-shoot run come from the camera\'s video stream and are\n# smaller than full stills of the same shape; frames from another lens can\n# differ by a few pixels.\n#\n# ffmpeg\'s concat demuxer takes its geometry from the FIRST frame and\n# rescales every frame after it WITHOUT SAYING SO, so the command below on\n# its own could squash or shrink most of the film.\n#\n# Run this first. It brings every frame to %2$dx%3$d, the film\'s size:\n# smaller frames are scaled up until they cover it, and anything outside it\n# is cropped from the middle. Nothing is stretched.\nmkdir -p normalized\nfor f in frame_*.jpg; do ffmpeg -noautorotate -loglevel error -i \"$f\" -vf \"scale=%2$d:%3$d:force_original_aspect_ratio=increase:flags=lanczos,crop=%2$d:%3$d\" -q:v 1 -y \"normalized/$f\"; done\ncp export.txt normalized/ &amp;&amp; cd normalized\n\n</string>
+    <!-- KeepRunning: the notification that stands while work goes on after the app is left -->
+    <string name="keep_channel">Exporting</string>
+    <string name="keep_text">Making the film</string>
 </resources>
