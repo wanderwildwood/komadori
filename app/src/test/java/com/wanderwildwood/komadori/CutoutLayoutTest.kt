@@ -207,7 +207,7 @@ class CutoutLayoutTest {
         val headroom = rect(14f, 10f, 14f + 190f, 10f + 24f)
         // The lens row along the foot (12-23), 40dp tall.
         val lensBottom = h - bottomClear - ViewfinderLayout.STATUS_MARGIN
-        val lensW = 14f + (8f + 80f * f) + 10f + 90f * f +
+        val lensW = 14f + (8f + 80f * f) + 8f + 16f + 90f * f +
             if (multiLens) 8f + minOf(150f, w - rightClear - 120f) else 0f
         val lensRow = rect(14f, lensBottom - 40f * f, minOf(lensW, w - rightClear - 8f), lensBottom)
 

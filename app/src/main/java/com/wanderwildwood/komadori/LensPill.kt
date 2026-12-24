@@ -238,6 +238,9 @@ class LensRow(ctx: Context, val lock: TextView) : LinearLayout(ctx) {
     /** "12 fps · 2.0 s": quiet words, not a control. */
     val info = TextView(ctx).apply {
         quiet()
+        // On the status line's own surface: bare, it was lost over a bright picture.
+        background = EarthViews.surface(ctx, radiusDp = 6f)
+        setPadding(ctx.dpPx(8f), ctx.dpPx(4f), ctx.dpPx(8f), ctx.dpPx(4f))
         maxLines = 1
         gravity = Gravity.CENTER_VERTICAL
     }
@@ -266,9 +269,9 @@ class LensRow(ctx: Context, val lock: TextView) : LinearLayout(ctx) {
             leftMargin = if (pill.visibility == View.VISIBLE) c.dpPx(8f) else 0
         }
         info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * f)
-        info.layoutParams = LayoutParams(-2, -2).apply { leftMargin = c.dpPx(10f) }
+        info.layoutParams = LayoutParams(-2, -2).apply { leftMargin = c.dpPx(8f) }
         // Room for Lock at its widest ("Lock · on") and the rate line; the rest is the pill's.
-        pill.maxWidthPx = maxOf(c.dpPx(90f), rowWidthPx - c.dpPx(206f * f))
+        pill.maxWidthPx = maxOf(c.dpPx(90f), rowWidthPx - c.dpPx(206f * f + 14f))
         pill.requestLayout()
     }
 }

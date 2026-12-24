@@ -90,7 +90,7 @@ object ViewfinderLayout {
         // The lens pill (several lenses only), Lock and the quiet rate line, along the foot of
         // the picture: the top is left to the picture, and a thumb reaches them there.
         val lensBottom = h - bottomClear - STATUS_MARGIN
-        val lensW = 14f + (8f + 80f * f) + 10f + 90f * f +
+        val lensW = 14f + (8f + 80f * f) + 8f + 16f + 90f * f +
             if (multiLens) 8f + minOf(150f, w - rightClear - 120f) else 0f
         val lensRow = R(14f, lensBottom - LENS_H * f, minOf(lensW, w - rightClear - 8f), lensBottom)
 
