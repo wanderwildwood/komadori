@@ -1,0 +1,4 @@
+- The status line (lens, exposure, focus) is at the bottom center of the screen now, with the film's rate and length just above it
+- With the phone upright they stand over the lens picker and Lock, still in the middle
+- The onion slider is longer with the phone on its side
+- With the phone on its side, the buttons on the right go all the way to the edge of the screen
