@@ -17,6 +17,8 @@ fun AboutDialog(onDismiss: () -> Unit) {
         title = stringResource(R.string.about_title, BuildConfig.VERSION_NAME),
         sections = listOf(
             AboutSection(null, stringResource(R.string.about_what)),
+            AboutSection(stringResource(R.string.guide_first_title), stringResource(R.string.guide_first)),
+            AboutSection(stringResource(R.string.guide_deep_title), stringResource(R.string.guide_deep)),
             AboutSection(stringResource(R.string.about_privacy_head), stringResource(R.string.about_privacy)),
             AboutSection(stringResource(R.string.privacy_who_title), stringResource(R.string.privacy_who)),
             AboutSection(stringResource(R.string.privacy_contact_title), stringResource(R.string.privacy_contact)),

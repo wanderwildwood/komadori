@@ -176,6 +176,8 @@ out unsigned.
 
 ## More
 
+- [A guide](docs/GUIDE.md): your first film, step by step, then the deeper tools. It is in the
+  app too, under About.
 - [Screen by screen](docs/SCREENS.md): every control, and why it is the way it is.
 - [Notes](docs/NOTES.md): how a film is kept on disk, what was measured on the phone, and
   how the app is tested.
