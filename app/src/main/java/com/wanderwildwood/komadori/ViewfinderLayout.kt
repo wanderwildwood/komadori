@@ -109,7 +109,8 @@ object ViewfinderLayout {
         val cardW = minOf(300f, w - SIDE_CLEAR - rightClear - 12f)
         val d1Bottom = status.t - 8f
         val d1 = if (land) {
-            val cx = (h - D1_H) / 2f
+            // Centred, but never down into the status line on a short screen.
+            val cx = minOf((h - D1_H) / 2f, d1Bottom - D1_H).coerceAtLeast(0f)
             R(w - rightClear - 12f - minOf(260f, w - rightClear - 80f), cx, w - rightClear - 12f, cx + D1_H)
         } else R(SIDE_CLEAR, d1Bottom - D1_H, SIDE_CLEAR + cardW, d1Bottom)
         val d2Top = onionButton.b + 8f

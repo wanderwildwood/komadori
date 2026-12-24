@@ -225,7 +225,7 @@ class CutoutLayoutTest {
         val cardW = minOf(300f, w - side - rightClear - 12f)
         val d1Bottom = status.t - 8f
         val d1 = if (land) {
-            val cx = (h - ViewfinderLayout.D1_H) / 2f
+            val cx = maxOf(0f, minOf((h - ViewfinderLayout.D1_H) / 2f, d1Bottom - ViewfinderLayout.D1_H))
             rect(w - rightClear - 12f - minOf(260f, w - rightClear - 80f), cx, w - rightClear - 12f, cx + ViewfinderLayout.D1_H)
         } else rect(side, d1Bottom - ViewfinderLayout.D1_H, side + cardW, d1Bottom)
         val d2 = rect(side, button.b + 8f, side + cardW, button.b + 8f + ViewfinderLayout.D2_H)
