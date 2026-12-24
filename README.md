@@ -8,12 +8,12 @@ the exposure, focus and color for the whole film, so frames shot days apart stil
 We made it for our own stop-motion work. It's free and open source.
 
 <p>
-<img src="screenshots/capture.png" width="49%" alt="The capture screen over a film of a felted bear holding a small carved wooden spoon: exposure locked (Lock · on), onion skin on (Onion 1) with the previous frame showing faintly over the live picture, the round shutter and the Review, Play, Compare, Undo shot and Tools buttons on the right.">
+<img src="screenshots/capture.png" width="49%" alt="The capture screen over a film of a felted bear holding a small carved wooden spoon: onion skin on (Onion 1) at the top left with the previous frame showing faintly over the live picture, exposure locked (Lock · on) at the bottom left under a line with the camera's settings, the round shutter and the Review, Play, Compare, Undo shot and Tools buttons on the right.">
 <img src="screenshots/review.png" width="49%" alt="Review for a film called spoon study, 130 frames and 5.4 seconds: the current frame on the left, with a strip of thumbnails, Prev, Play and Next, then Reshoot, Insert, Move and Delete, and Timing, Frames, Export and More.">
 </p>
 <p>
 <img src="screenshots/frames.png" width="49%" alt="The Frames view of the same film, a grid of numbered frames with five of them selected, and Copy, Cut, Move, Delete and Hold along the bottom.">
-<img src="screenshots/tools.png" width="49%" alt="The Tools sheet open over the capture screen: Self-timer, Interval and Test shots, then Manual controls, Focus lock, Focus peaking, Histogram and Focus pull, then Guides, Level and Reference picture.">
+<img src="screenshots/tools.png" width="49%" alt="The Tools sheet open over the capture screen: Self-timer, Interval, Auto shoot, New frames hold, Exposure passes, Bash light, Do Not Disturb and Test shots, then Manual controls and Focus lock.">
 </p>
 
 ## Why it exists
