@@ -158,7 +158,7 @@ class LensPill(ctx: Context) : HorizontalScrollView(ctx) {
 
     private fun items() = segments.map { LensPillState.Item(it.first.id, it.first.equivMm) }
 
-    /** Let the row this pill stands in (Lock and the rate line beside it) move with the change. */
+    /** Let the row this pill stands in (Lock beside it) move with the change. */
     private fun animateNextLayout() {
         val root = parent as? ViewGroup ?: return
         if (!isLaidOut || !isShown || !ValueAnimator.areAnimatorsEnabled()) return
@@ -228,22 +228,11 @@ class LensPill(ctx: Context) : HorizontalScrollView(ctx) {
 }
 
 /**
- * The top of the shown controls: the lens pill, Lock, and a quiet line with the film's rate
- * and length. Hidden with the rest of the controls. (Onion is its own control under this
- * row, at the head of its slider.)
+ * The foot of the shown controls: the lens pill and Lock. Hidden with the rest of the
+ * controls.
  */
 class LensRow(ctx: Context, val lock: TextView) : LinearLayout(ctx) {
     val pill = LensPill(ctx)
-
-    /** "12 fps · 2.0 s": quiet words, not a control. */
-    val info = TextView(ctx).apply {
-        quiet()
-        // On the status line's own surface: bare, it was lost over a bright picture.
-        background = EarthViews.surface(ctx, radiusDp = 6f)
-        setPadding(ctx.dpPx(8f), ctx.dpPx(4f), ctx.dpPx(8f), ctx.dpPx(4f))
-        maxLines = 1
-        gravity = Gravity.CENTER_VERTICAL
-    }
 
     init {
         orientation = HORIZONTAL
@@ -254,7 +243,6 @@ class LensRow(ctx: Context, val lock: TextView) : LinearLayout(ctx) {
         lock.maxLines = 1
         lock.gravity = Gravity.CENTER
         addView(lock)
-        addView(info)
     }
 
     /** Size for scale [f]; the pill gets whatever width is left of [rowWidthPx]. */
@@ -268,10 +256,23 @@ class LensRow(ctx: Context, val lock: TextView) : LinearLayout(ctx) {
             // Hard against the row's left edge on a phone with one lens, where no pill stands before it.
             leftMargin = if (pill.visibility == View.VISIBLE) c.dpPx(8f) else 0
         }
-        info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f * f)
-        info.layoutParams = LayoutParams(-2, -2).apply { leftMargin = c.dpPx(8f) }
-        // Room for Lock at its widest ("Lock · on") and the rate line; the rest is the pill's.
-        pill.maxWidthPx = maxOf(c.dpPx(90f), rowWidthPx - c.dpPx(206f * f + 14f))
+        // Room for Lock at its widest ("Lock · on"); the rest is the pill's.
+        pill.maxWidthPx = maxOf(c.dpPx(90f), rowWidthPx - c.dpPx(116f * f + 14f))
         pill.requestLayout()
+    }
+}
+
+/**
+ * The film's rate and length, "24fps · 5.3s": quiet words, not a control, in the middle
+ * of the screen directly over the status line.
+ */
+class RateLine(ctx: Context) : TextView(ctx) {
+    init {
+        quiet()
+        // On the status line's own surface: bare, it was lost over a bright picture.
+        background = EarthViews.surface(ctx, radiusDp = 6f)
+        setPadding(ctx.dpPx(8f), ctx.dpPx(4f), ctx.dpPx(8f), ctx.dpPx(4f))
+        maxLines = 1
+        gravity = Gravity.CENTER_VERTICAL
     }
 }

@@ -55,13 +55,15 @@ class CutoutLayoutTest {
         for ((what, size, inset) in everyHold) for (multi in listOf(false, true)) {
             val (w, h) = size
             val r = ViewfinderLayout.compute(w, h, multi, inset)
-            val controls = listOf("headroom" to r.headroom, "lens" to r.lensRow, "onion button" to r.onionButton,
+            val controls = listOf("headroom" to r.headroom, "lens" to r.lensRow, "rate" to r.rate, "onion button" to r.onionButton,
                 "onion" to r.onionColumn, "status" to r.status, "d1" to r.d1, "d2" to r.d2)
             for ((n, x) in controls) assertTrue("$what: $n $x is in the band $inset", inside(x, w, h, inset))
-            // The bar's own controls: the bar less its padding.
+            // The bar's own controls: the bar less its padding. On its side they go right to
+            // the edge, over a hole that is there (12-24), so only the other edges are kept.
             val p = r.barPad
             val barInner = ViewfinderLayout.R(r.bar.l + p.l, r.bar.t + p.t, r.bar.r - p.r, r.bar.b - p.b)
-            assertTrue("$what: the bar's controls $barInner are in the band $inset", inside(barInner, w, h, inset))
+            val kept = if (r.landscape) inset.copy(r = 0f) else inset
+            assertTrue("$what: the bar's controls $barInner are in the band $inset", inside(barInner, w, h, kept))
         }
     }
 
@@ -69,7 +71,7 @@ class CutoutLayoutTest {
         for ((what, size, inset) in everyHold) for (multi in listOf(false, true)) {
             val (w, h) = size
             val r = ViewfinderLayout.compute(w, h, multi, inset)
-            val named = listOf("headroom" to r.headroom, "lens" to r.lensRow, "onion button" to r.onionButton,
+            val named = listOf("headroom" to r.headroom, "lens" to r.lensRow, "rate" to r.rate, "onion button" to r.onionButton,
                 "onion" to r.onionColumn, "status" to r.status, "bar" to r.bar)
             for (i in named.indices) for (j in i + 1 until named.size)
                 assertFalse("$what: ${named[i].first} overlaps ${named[j].first}",
@@ -92,13 +94,9 @@ class CutoutLayoutTest {
         assertEquals(plain.onionButton.t + pixel.band, holed.onionButton.t, 0.01f)
         assertEquals(plain.onionColumn.t + pixel.band, holed.onionColumn.t, 0.01f)
         assertEquals(plain.headroom.l, holed.headroom.l, 0.01f)
-        // In landscape-270 the hole is on the bar's side: the bar's shade is wider by
-        // the band, and its controls sit where they would on a screen that much narrower.
-        val side = ViewfinderLayout.compute(h, w, false, SafeInset(r = pixel.band))
-        val narrower = ViewfinderLayout.compute(h - pixel.band, w, false)
-        assertEquals(narrower.bar.r - narrower.bar.l + pixel.band, side.bar.r - side.bar.l, 0.01f)
-        assertEquals(pixel.band, side.barPad.r, 0.01f)
-        assertEquals(narrower.status, side.status)
+        // In landscape-270 the hole is on the bar's side, and is ignored there: the buttons
+        // go right to the edge, exactly where they are on a phone without one.
+        assertEquals(ViewfinderLayout.compute(h, w, false), ViewfinderLayout.compute(h, w, false, SafeInset(r = pixel.band)))
     }
 
     @Test fun `the band check can fail`() {
@@ -207,30 +205,36 @@ class CutoutLayoutTest {
         val headroom = rect(14f, 10f, 14f + 190f, 10f + 24f)
         // The lens row along the foot (12-23), 40dp tall.
         val lensBottom = h - bottomClear - ViewfinderLayout.STATUS_MARGIN
-        val lensW = 14f + (8f + 80f * f) + 8f + 16f + 90f * f +
-            if (multiLens) 8f + minOf(150f, w - rightClear - 120f) else 0f
-        val lensRow = rect(14f, lensBottom - 40f * f, minOf(lensW, w - rightClear - 8f), lensBottom)
+        val lensRow = rect(14f, lensBottom - 40f * f, 14f + (8f + 80f * f) +
+            (if (multiLens) 8f + minOf(150f, w - rightClear - 120f) else 0f), lensBottom)
 
-        val statusBottom = lensRow.t - 6f
-        val status = rect(14f, statusBottom - ViewfinderLayout.STATUS_H, w - rightClear - 14f, statusBottom)
+        // The status line in the middle, the rate line over it (12-24): beside the row on its side, over it upright.
+        val from = if (land) lensRow.r + 8f else 14f
+        val to = w - rightClear - 14f
+        val statusW = minOf(300f, to - from)
+        val statusL = maxOf(minOf(w / 2f - statusW / 2f, to - statusW), from)
+        val statusBottom = if (land) lensBottom else lensRow.t - 6f
+        val status = rect(statusL, statusBottom - ViewfinderLayout.STATUS_H, statusL + statusW, statusBottom)
+        val rateL = maxOf(minOf((status.l + status.r) / 2f - 90f * f / 2f, to - 90f * f), from)
+        val rate = rect(rateL, status.t - 6f - 26f * f, rateL + 90f * f, status.t - 6f)
 
         // Onion: the button under the battery line, the slider under the button.
         val buttonTop = 42f
         val button = rect(14f, buttonTop, 14f + 96f * f, buttonTop + 40f * f)
         val top = button.b + 4f
-        val len = (status.t - 4f - top).coerceIn(ViewfinderLayout.ONION_MIN, ViewfinderLayout.ONION_MAX)
+        val len = ((if (land) lensRow.t else status.t) - 4f - top).coerceIn(ViewfinderLayout.ONION_MIN, ViewfinderLayout.ONION_MAX)
         val column = rect(0f, top, ViewfinderLayout.COLUMN_W, top + len)
 
         val side = ViewfinderLayout.SIDE_CLEAR
         val cardW = minOf(300f, w - side - rightClear - 12f)
-        val d1Bottom = status.t - 8f
+        val d1Bottom = rate.t - 8f
         val d1 = if (land) {
             val cx = maxOf(0f, minOf((h - ViewfinderLayout.D1_H) / 2f, d1Bottom - ViewfinderLayout.D1_H))
             rect(w - rightClear - 12f - minOf(260f, w - rightClear - 80f), cx, w - rightClear - 12f, cx + ViewfinderLayout.D1_H)
         } else rect(side, d1Bottom - ViewfinderLayout.D1_H, side + cardW, d1Bottom)
         val d2 = rect(side, button.b + 8f, side + cardW, button.b + 8f + ViewfinderLayout.D2_H)
 
-        return ViewfinderLayout.Result(land, f, bar, headroom, lensRow, button, column, len, status, d1, d2)
+        return ViewfinderLayout.Result(land, f, bar, headroom, lensRow, rate, button, column, len, status, d1, d2)
     }
 
     /**

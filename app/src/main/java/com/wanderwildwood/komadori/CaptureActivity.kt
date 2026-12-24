@@ -86,6 +86,7 @@ class CaptureActivity : Activity() {
     private lateinit var status: TextView
     private lateinit var strip: LinearLayout
     private lateinit var lensRow: LensRow
+    private lateinit var rateLine: RateLine
     private lateinit var bar: ViewfinderBar
     private lateinit var onionBox: FrameLayout
     private lateinit var onionSliderView: SeekBar
@@ -3267,7 +3268,7 @@ class CaptureActivity : Activity() {
     private fun runUiStateTest() {
         val tag = "komadori.uitest"
         /** Not yet pinned; a non-positive value only reports the total. */
-        val EXPECTED_CHECKS = 525
+        val EXPECTED_CHECKS = 527
         var failures = 0
         // Counted, because a step that quietly stops running reports nothing at all:
         // the verdict still reads ALL PASSED, and the checks it should have made are
@@ -3313,7 +3314,7 @@ class CaptureActivity : Activity() {
         // Every control the camera screen can show, by name.
         fun cameraControls(): List<Pair<String, View>> = listOf(
             "battery line" to headroom, "lens row" to lensRow, "Onion" to onionBadge,
-            "Lock" to lensRow.lock, "rate line" to lensRow.info, "onion weight" to onionBox,
+            "Lock" to lensRow.lock, "rate line" to rateLine, "onion weight" to onionBox,
             "status" to status, "Review" to bar.thumbTarget, "shutter" to bar.shutterTarget,
             "Tools" to bar.toolsTarget, "Compare" to compareButton, "Play" to aids.playChip,
             "Undo shot" to bar.undoTarget,
@@ -3324,7 +3325,10 @@ class CaptureActivity : Activity() {
         // screen the hole leaves. Trivially true on a phone without one, so the count
         // does not depend on the phone; it is the Pixel 4a and the Xiaomi it is for.
         steps.add("check the viewfinder's controls keep clear of the camera hole" to {
-            val on = onTheHoleBand(cameraControls())
+            // On its side the bar goes right to the edge, over the hole if it is there.
+            val inBar = if (BarSizing.isLandscape(shownOnly.width, shownOnly.height))
+                setOf("Review", "shutter", "Tools", "Compare", "Play", "Undo shot", "Controls", "count") else emptySet()
+            val on = onTheHoleBand(cameraControls().filter { it.first !in inBar })
             check("cutout: no viewfinder control is in the camera hole's band", on.isEmpty(),
                 "$on in $cutoutPx")
         })
@@ -3462,7 +3466,7 @@ class CaptureActivity : Activity() {
             selfTimerSeconds = timerWas
             check("twos: the Tools row says so, and the rate line carries the mark",
                 settingRowState(SettingId.NEW_HOLD).value == getString(R.string.new_hold_n, 2) &&
-                    lensRow.info.text.toString().contains("on 2s"), "'${lensRow.info.text}'")
+                    rateLine.text.toString().contains("on 2s"), "'${rateLine.text}'")
         })
         steps.add("check the frame is held two beats, and go back to ones" to {
             check("twos: the frame the shutter took is held two beats",
@@ -3473,8 +3477,8 @@ class CaptureActivity : Activity() {
                     2000L / baseFps.coerceAtLeast(1))
             if (frameCount == twosFrom + 1) undoLastShot()
             setNewHold(1)
-            check("twos: back on ones, the mark goes", !lensRow.info.text.toString().contains(" on "),
-                "'${lensRow.info.text}'")
+            check("twos: back on ones, the mark goes", !rateLine.text.toString().contains(" on "),
+                "'${rateLine.text}'")
         })
         steps.add("play once" to {
             aids.quickMode = QuickPlay.Mode.ONCE
@@ -5392,12 +5396,26 @@ class CaptureActivity : Activity() {
         steps.add("check Onion is one control under the battery line, and the lens row is at the foot" to {
             // All three are children of the one layer, so their edges compare directly.
             val gap = onionBadge.top - headroom.bottom
-            val rowGap = lensRow.top - status.bottom
-            check("onion: the button is at the top left, and the lens row at the foot under the status line",
+            val land = BarSizing.isLandscape(shownOnly.width, shownOnly.height)
+            val foot = if (land) shownOnly.height - cutoutPx.bottom else bar.top
+            check("onion: the button is at the top left, and the lens row at the foot",
                 onionBadge.isShown && lensRow.isShown && gap >= 0 && gap <= dp(16) &&
-                    onionBox.bottom <= status.top && rowGap >= 0 && rowGap <= dp(12) &&
+                    onionBox.bottom <= lensRow.top && foot - lensRow.bottom in 0..dp(12) &&
                     kotlin.math.abs(onionBadge.left - lensRow.left) <= 1,
                 "button ${onionBadge.left},${onionBadge.top}..${onionBadge.bottom}, row ${lensRow.left},${lensRow.top}..${lensRow.bottom}")
+            // Where they are drawn: they are moved into place, not laid out there.
+            fun mid(v: View) = v.x + v.width / 2f
+            val centred = kotlin.math.abs(mid(status) - shownOnly.width / 2f) <= 1.5f
+            val squeezed = land && status.x - lensRow.right <= dp(9) || status.width >= shownOnly.width / 2
+            check("status line: in the middle at the foot, clear of the lens row and the bar",
+                status.isShown && (centred || squeezed) && status.x + status.width <= (if (land) bar.left else shownOnly.width) &&
+                    (if (land) status.x >= lensRow.right && foot - status.bottom in 0..dp(12)
+                     else lensRow.top - status.bottom in 0..dp(12)),
+                "status ${status.x}+${status.width}, ${status.top}..${status.bottom}, row ..${lensRow.right}, ${lensRow.top}, bar ${bar.left}, foot $foot")
+            check("rate line: directly over the status line, in line with its middle",
+                rateLine.isShown && kotlin.math.abs(mid(rateLine) - mid(status)) <= 1.5f &&
+                    status.top - (rateLine.y + rateLine.height) in 0f..dp(12).toFloat(),
+                "rate ${rateLine.x}+${rateLine.width} at ${rateLine.y}+${rateLine.height}, status ${status.x}+${status.width} at ${status.top}")
             val under = onionBox.top - onionBadge.bottom
             val centre = (onionBox.left + onionBox.right) / 2
             check("onion: its slider is directly under it",
@@ -7083,6 +7101,10 @@ class CaptureActivity : Activity() {
             leftMargin = dp(14); bottomMargin = dp(10)
         })
 
+        // The film's rate and length, over the status line in the middle of the screen (centreFoot).
+        rateLine = RateLine(this)
+        shownOnly.addView(rateLine, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START))
+
         // Onion, one control in two parts down the left edge: the button says how MANY
         // ghosts ("Onion 2", moss while there are any, "Onion off" when there are none)
         // and its slider, directly under it, how strong they are.
@@ -7156,6 +7178,8 @@ class CaptureActivity : Activity() {
             // Stop short of the control strip rather than running under it.
             rightMargin = dp(120)
         })
+        // The words change width all the time, and the lens row with the lock.
+        for (v in listOf(lensRow, rateLine, status)) v.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> centreFoot() }
 
         manualPanel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -8195,8 +8219,9 @@ class CaptureActivity : Activity() {
         val lay = viewfinderLayout(host) ?: return
         val f = lay.scale
         val c = cutoutPx
-        // The bar's shade runs to the edge; its controls are padded out of the hole.
-        val clear = if (land) android.graphics.Insets.of(0, c.top, c.right, c.bottom)
+        // Upright the bar's controls are padded out of the hole; on its side they go right to
+        // the edge, hole or no hole (ViewfinderLayout).
+        val clear = if (land) android.graphics.Insets.of(0, c.top, 0, c.bottom)
             else android.graphics.Insets.of(c.left, 0, c.right, c.bottom)
         val lp = bar.layoutParams as FrameLayout.LayoutParams
         if (land) { lp.width = (BarSizing.wantedDp(true).first * f * d).toInt() + clear.right; lp.height = -1; lp.gravity = Gravity.END }
@@ -8205,6 +8230,7 @@ class CaptureActivity : Activity() {
         bar.layoutFor(land, f, clear)
         val barW = if (land) lp.width else c.right
         lensRow.fit(f, host.width - dp(14) - dp(8) - barW - c.left)
+        rateLine.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 12f * f)
         (headroom.layoutParams as FrameLayout.LayoutParams).let {
             if (it.leftMargin != dp(14) + c.left || it.topMargin != dp(10) + c.top) {
                 it.leftMargin = dp(14) + c.left; it.topMargin = dp(10) + c.top; headroom.layoutParams = it
@@ -8253,31 +8279,43 @@ class CaptureActivity : Activity() {
         if (bar.width <= 0 || bar.height <= 0) return
         val land = BarSizing.isLandscape(host.width, host.height)
         val c = cutoutPx
-        // The bar already reaches over the hole on its own side (fitBar), so its
-        // width or height counts the hole there; the other edges add the hole's own.
+        // The bar's own size counts the hole on its side upright, and on its side the bar
+        // ignores it (fitBar); the other edges add the hole's own.
         val rightClear = if (land) bar.width else c.right
         val bottomClear = if (land) c.bottom else bar.height
         fun FrameLayout.LayoutParams.set(l: Int, t: Int, r: Int, b: Int): Boolean {
             if (leftMargin == l && topMargin == t && rightMargin == r && bottomMargin == b) return false
             leftMargin = l; topMargin = t; rightMargin = r; bottomMargin = b; return true
         }
-        // The lens row along the foot of the picture, and the status line directly over it.
-        // With the controls hidden there is no row, and the line comes down to its place.
+        // The lens row along the foot of the picture at the left; the status line in the middle,
+        // beside the row on its side and over it upright, with the rate line over the status
+        // line (centreFoot). With the controls hidden there is no row, only the status line.
         val foot = bottomClear + dp(10)
         val overRow = foot + ((ViewfinderLayout.LENS_H * (viewfinderLayout(host)?.scale ?: 1f) +
             ViewfinderLayout.STATUS_GAP) * resources.displayMetrics.density).toInt()
-        val statusFoot = if (controlsShown) overRow else foot
+        val statusFoot = if (controlsShown && !land) overRow else foot
+        // Over the status line at its two lines, and over the rate line where that is up.
+        val overStatus = statusFoot + dp(42) + if (controlsShown) dp(32) else 0
         (lensRow.layoutParams as FrameLayout.LayoutParams).let {
             if (it.set(dp(14) + c.left, 0, 0, foot)) lensRow.layoutParams = it
         }
+        // On its side the middle of the foot is taken, so the monitor's chip stands over that.
+        (monitorChip.layoutParams as FrameLayout.LayoutParams).let {
+            if (it.set(it.leftMargin, it.topMargin, it.rightMargin, if (land) overStatus else dp(12)))
+                monitorChip.layoutParams = it
+        }
         (status.layoutParams as FrameLayout.LayoutParams).let {
-            if (it.set(dp(14) + c.left, it.topMargin, rightClear + dp(14), statusFoot)) status.layoutParams = it
+            // How wide it may grow: from the lens row at its widest, on its side.
+            val beside = if (controlsShown && land)
+                ((viewfinderLayout(host)?.lensRow?.r ?: 0f) + ViewfinderLayout.ROW_GAP) * resources.displayMetrics.density
+                else (dp(14) + c.left).toFloat()
+            if (it.set(beside.toInt(), it.topMargin, rightClear + dp(14), statusFoot)) status.layoutParams = it
         }
         (histogram.layoutParams as FrameLayout.LayoutParams).let {
-            if (it.set(it.leftMargin, it.topMargin, rightClear + dp(10), statusFoot + dp(42))) histogram.layoutParams = it
+            if (it.set(it.leftMargin, it.topMargin, rightClear + dp(10), overStatus)) histogram.layoutParams = it
         }
         (manualPanel.layoutParams as FrameLayout.LayoutParams).let {
-            if (it.set(c.left, it.topMargin, 0, overRow + dp(42))) manualPanel.layoutParams = it
+            if (it.set(c.left, it.topMargin, 0, if (land) overRow + dp(8) else overStatus)) manualPanel.layoutParams = it
         }
         (aids.zoomChip.layoutParams as FrameLayout.LayoutParams).let {
             if (it.set(it.leftMargin, dp(10) + c.top, rightClear + dp(14), it.bottomMargin)) aids.zoomChip.layoutParams = it
@@ -8292,6 +8330,25 @@ class CaptureActivity : Activity() {
         firstRun.place(viewfinderLayout(host) ?: return, bar.shutterTarget,
             if (controlsShown) bar.thumbTarget else bar.countTarget,
             if (controlsShown) bar.toolsTarget else bar.toggle)
+    }
+
+    /**
+     * Stand the status line in the middle of the screen, and the rate line directly over it.
+     * Both are as wide as their words, so this runs on every layout of either; they are moved
+     * into place, not laid out there. Where the lens row or the bar is in the way they give way.
+     */
+    private fun centreFoot() {
+        if (!::status.isInitialized || !::rateLine.isInitialized || !::bar.isInitialized) return
+        val host = screenRoot
+        if (host.width == 0 || status.width == 0) return
+        val land = BarSizing.isLandscape(host.width, host.height)
+        val from = if (land && controlsShown) lensRow.right + resources.displayMetrics.density * ViewfinderLayout.ROW_GAP
+            else (dp(14) + cutoutPx.left).toFloat()
+        val to = (host.width - (if (land) bar.width else cutoutPx.right) - dp(14)).toFloat()
+        val x = ViewfinderLayout.centred(host.width / 2f, status.width.toFloat(), from, to)
+        status.translationX = x - status.left
+        rateLine.translationX = ViewfinderLayout.centred(x + status.width / 2f, rateLine.width.toFloat(), from, to) - rateLine.left
+        rateLine.translationY = status.top - resources.displayMetrics.density * ViewfinderLayout.STATUS_GAP - rateLine.bottom
     }
 
     /** The viewfinder's arrangement on [host], in what the camera hole leaves of it. */
@@ -11418,6 +11475,7 @@ class CaptureActivity : Activity() {
         strip.visibility = View.GONE
         status.visibility = View.GONE
         lensRow.visibility = View.GONE
+        rateLine.visibility = View.GONE
         onionBadge.visibility = View.GONE
         paintNotice()
         firstRun.hideForReview(true)
@@ -11446,6 +11504,7 @@ class CaptureActivity : Activity() {
         setReviewChrome(false)
         strip.visibility = View.VISIBLE
         lensRow.visibility = View.VISIBLE
+        rateLine.visibility = View.VISIBLE
         onionBadge.visibility = View.VISIBLE
         paintNotice()
         fitBar()
@@ -17325,7 +17384,7 @@ class CaptureActivity : Activity() {
         }.getOrNull() ?: "?"
         if (::lensRow.isInitialized) lensRow.pill.setCurrent(lens.id)
         syncLensHold()
-        if (::lensRow.isInitialized) lensRow.info.text =
+        if (::rateLine.isInitialized) rateLine.text =
             if (newHold > 1) getString(R.string.bar_rate_on, baseFps, Length.text(totalSeconds()), newHold)
             else getString(R.string.bar_rate, baseFps, Length.text(totalSeconds()))
         if (::bar.isInitialized) {

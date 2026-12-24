@@ -10,10 +10,12 @@ surface, with no bar behind them. By default it shows only the picture (with its
 skin), the shutter, a **Controls** button and the frame count. Controls shows the rest
 and the choice is remembered: Onion at the top left under the battery line, with its
 strength as a vertical slider directly beneath it, under a thumb (with Onion off the
-slider goes and the button stays); the lens picker and Lock at the bottom left, with the
-film's rate and length beside them and the status line directly over them; Play,
+slider goes and the button stays); the lens picker and Lock at the bottom left, and in the
+middle at the foot the status line, with the film's rate and length directly over it
+(upright, where the lens picker needs the width, both stand over the picker); Play,
 Compare, Undo shot and Tools along the bottom; Hide, the shutter and Review (the last
-frame and the count) beside them. Every button keeps its word, with a small line-drawn
+frame and the count) beside them. On its side, those go right to the edge of the screen,
+even where the camera hole cuts into one. Every button keeps its word, with a small line-drawn
 icon to go with it. While the exposure is locked the lens picker closes in on the lens
 in use and shows only that, since a lock belongs to the lens it was taken on; unlocking
 opens it out again. Warnings and a battery or card about to run out still reach the
