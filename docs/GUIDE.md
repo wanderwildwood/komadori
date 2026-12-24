@@ -20,7 +20,7 @@ Give the camera a moment to settle on the scene, then tap Lock. Every frame afte
 Tap the round shutter. The volume keys work too, and so does a Bluetooth remote, which keeps your hand off the phone.
 
 **Move a little, and shoot again**
-With Onion on, the last frame shows faintly over the live picture. The gap between the two is your move: small gaps are slow, wide gaps are fast. Move the puppet, take your hand away, press the shutter. Twelve frames make a second at 12 frames a second.
+With Onion on, the last frame shows faintly over the live picture. The gap between the two is your move: small gaps are slow, wide gaps are fast. Move the puppet, take your hand away, press the shutter. At a film speed of 12, twelve frames make one second.
 
 **Look as you go**
 Play loops the last few frames over the live picture. Undo shot takes back the frame you just took.
