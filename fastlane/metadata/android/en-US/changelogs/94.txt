@@ -1,0 +1,3 @@
+- The lens picker and Lock are at the bottom left now, near your thumb, with the status line just above them
+- Onion is at the top left, with a longer slider where the screen has room
+- The film's rate and length are easier to read over a bright picture
