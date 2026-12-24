@@ -8,10 +8,10 @@ Few things on the screen, and the rest one tap away. The picture is the whole sc
 under the camera hole too, and the controls float over its edge, each on its own small
 surface, with no bar behind them. By default it shows only the picture (with its onion
 skin), the shutter, a **Controls** button and the frame count. Controls shows the rest
-and the choice is remembered: the lens picker and Lock with the film's rate and length
-on top; Onion under them at the left edge, with its strength as a vertical slider
-directly beneath it, under a thumb (with Onion off the slider goes and the button
-stays); Play, Compare, Undo shot and Tools along the bottom; Hide, the shutter and
+and the choice is remembered: Onion at the top left under the battery line, with its
+strength as a vertical slider directly beneath it, under a thumb (with Onion off the
+slider goes and the button stays); the lens picker and Lock at the bottom left, with the
+film's rate and length beside them and the status line directly over them; Play, Compare, Undo shot and Tools along the bottom; Hide, the shutter and
 Review (the last frame and the count) beside them. Every button keeps its word, with a
 small line-drawn icon to go with it. While the exposure is locked the lens
 picker closes in on the lens in use and shows only that, since a lock belongs to the

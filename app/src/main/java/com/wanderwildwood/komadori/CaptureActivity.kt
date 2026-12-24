@@ -5389,11 +5389,13 @@ class CaptureActivity : Activity() {
             onionCount = 2
             paintOnionBadge()
         })
-        steps.add("check Onion is one control: the button under the top row, its slider under the button" to {
+        steps.add("check Onion is one control under the battery line, and the lens row is at the foot" to {
             // All three are children of the one layer, so their edges compare directly.
-            val gap = onionBadge.top - lensRow.bottom
-            check("onion: the button is at the left edge, directly under the top row",
-                onionBadge.isShown && lensRow.isShown && gap >= 0 && gap <= dp(12) &&
+            val gap = onionBadge.top - headroom.bottom
+            val rowGap = lensRow.top - status.bottom
+            check("onion: the button is at the top left, and the lens row at the foot under the status line",
+                onionBadge.isShown && lensRow.isShown && gap >= 0 && gap <= dp(16) &&
+                    onionBox.bottom <= status.top && rowGap >= 0 && rowGap <= dp(12) &&
                     kotlin.math.abs(onionBadge.left - lensRow.left) <= 1,
                 "button ${onionBadge.left},${onionBadge.top}..${onionBadge.bottom}, row ${lensRow.left},${lensRow.top}..${lensRow.bottom}")
             val under = onionBox.top - onionBadge.bottom
@@ -7077,8 +7079,8 @@ class CaptureActivity : Activity() {
         // The lens picker -- every lens visible, one tap to choose -- with Lock beside it.
         lensRow = LensRow(this,
             stateButton(getString(R.string.bar_lock), { if (controller.locked != null) "on" else null }) { toggleLock() })
-        shownOnly.addView(lensRow, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START).apply {
-            leftMargin = dp(14); topMargin = dp(42)
+        shownOnly.addView(lensRow, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply {
+            leftMargin = dp(14); bottomMargin = dp(10)
         })
 
         // Onion, one control in two parts down the left edge: the button says how MANY
@@ -7099,7 +7101,7 @@ class CaptureActivity : Activity() {
             setOnClickListener { cycleOnionCount() }
         }
         shownOnly.addView(onionBadge, FrameLayout.LayoutParams(-2, dp(40), Gravity.TOP or Gravity.START).apply {
-            leftMargin = dp(14); topMargin = dp(88)
+            leftMargin = dp(14); topMargin = dp(42)
         })
 
         // Onion weight on the left edge, vertical, where a thumb rests.
@@ -8203,11 +8205,6 @@ class CaptureActivity : Activity() {
         bar.layoutFor(land, f, clear)
         val barW = if (land) lp.width else c.right
         lensRow.fit(f, host.width - dp(14) - dp(8) - barW - c.left)
-        (lensRow.layoutParams as FrameLayout.LayoutParams).let {
-            if (it.leftMargin != dp(14) + c.left || it.topMargin != dp(42) + c.top) {
-                it.leftMargin = dp(14) + c.left; it.topMargin = dp(42) + c.top; lensRow.layoutParams = it
-            }
-        }
         (headroom.layoutParams as FrameLayout.LayoutParams).let {
             if (it.leftMargin != dp(14) + c.left || it.topMargin != dp(10) + c.top) {
                 it.leftMargin = dp(14) + c.left; it.topMargin = dp(10) + c.top; headroom.layoutParams = it
@@ -8224,7 +8221,7 @@ class CaptureActivity : Activity() {
                 intervalBar.layoutParams = it
             }
         }
-        // Onion: the button under the top row, its slider under the button (ViewfinderLayout,
+        // Onion: the button under the battery line, its slider under the button (ViewfinderLayout,
         // which has already stepped both out of the camera hole's way).
         fun px(v: Float) = (v * d).toInt()
         onionBadge.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, 13f * f)
@@ -8264,14 +8261,23 @@ class CaptureActivity : Activity() {
             if (leftMargin == l && topMargin == t && rightMargin == r && bottomMargin == b) return false
             leftMargin = l; topMargin = t; rightMargin = r; bottomMargin = b; return true
         }
+        // The lens row along the foot of the picture, and the status line directly over it.
+        // With the controls hidden there is no row, and the line comes down to its place.
+        val foot = bottomClear + dp(10)
+        val overRow = foot + ((ViewfinderLayout.LENS_H * (viewfinderLayout(host)?.scale ?: 1f) +
+            ViewfinderLayout.STATUS_GAP) * resources.displayMetrics.density).toInt()
+        val statusFoot = if (controlsShown) overRow else foot
+        (lensRow.layoutParams as FrameLayout.LayoutParams).let {
+            if (it.set(dp(14) + c.left, 0, 0, foot)) lensRow.layoutParams = it
+        }
         (status.layoutParams as FrameLayout.LayoutParams).let {
-            if (it.set(dp(14) + c.left, it.topMargin, rightClear + dp(14), bottomClear + dp(10))) status.layoutParams = it
+            if (it.set(dp(14) + c.left, it.topMargin, rightClear + dp(14), statusFoot)) status.layoutParams = it
         }
         (histogram.layoutParams as FrameLayout.LayoutParams).let {
-            if (it.set(it.leftMargin, it.topMargin, rightClear + dp(10), bottomClear + dp(52))) histogram.layoutParams = it
+            if (it.set(it.leftMargin, it.topMargin, rightClear + dp(10), statusFoot + dp(42))) histogram.layoutParams = it
         }
         (manualPanel.layoutParams as FrameLayout.LayoutParams).let {
-            if (it.set(c.left, it.topMargin, 0, bottomClear)) manualPanel.layoutParams = it
+            if (it.set(c.left, it.topMargin, 0, overRow + dp(42))) manualPanel.layoutParams = it
         }
         (aids.zoomChip.layoutParams as FrameLayout.LayoutParams).let {
             if (it.set(it.leftMargin, dp(10) + c.top, rightClear + dp(14), it.bottomMargin)) aids.zoomChip.layoutParams = it

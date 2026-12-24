@@ -16,13 +16,15 @@ object ViewfinderLayout {
         val scale: Float,
         val bar: R,
         val headroom: R,
+        /** The lens pill, Lock and the rate line: along the foot of the picture, at the left. */
         val lensRow: R,
-        /** The Onion button: at the left edge, directly under the top row. */
+        /** The Onion button: at the left edge, directly under the battery line. */
         val onionButton: R,
         /** The onion weight's slider, directly under its button: the two read as one control. */
         val onionColumn: R,
         /** Length of the onion slider. */
         val onionSliderLen: Float,
+        /** The status line, directly over the lens row. */
         val status: R,
         /** First-run callouts block (D1) and the empty-film card (D2). */
         val d1: R,
@@ -33,14 +35,16 @@ object ViewfinderLayout {
 
     const val STATUS_H = 36f
     const val STATUS_MARGIN = 10f
-    const val LENS_TOP = 42f
-    /** The top row's height at scale 1: its buttons are 40dp. */
+    /** From the lens row up to the status line. */
+    const val STATUS_GAP = 6f
+    /** Where the Onion button starts, under the battery line. */
+    const val ONION_TOP = 42f
+    /** The lens row's height at scale 1: its buttons are 40dp, and Onion's with them. */
     const val LENS_H = 40f
     const val COLUMN_W = 55f
     /** The Onion button's width at scale 1, for its widest words ("Onion off"). */
     const val ONION_BUTTON_W = 96f
-    /** From the top row down to the Onion button, and from the button down to its slider. */
-    const val ONION_GAP = 6f
+    /** From the Onion button down to its slider. */
     const val ONION_SLIDER_GAP = 4f
     const val ONION_MAX = 280f
     const val ONION_MIN = 80f
@@ -83,20 +87,20 @@ object ViewfinderLayout {
         val bottomClear = if (land) 0f else bar.b - bar.t
 
         val headroom = R(14f, 10f, 14f + 190f, 10f + 24f)
-        // The top row of the shown controls: the lens pill (several lenses only), Lock and
-        // the quiet rate line.
+        // The lens pill (several lenses only), Lock and the quiet rate line, along the foot of
+        // the picture: the top is left to the picture, and a thumb reaches them there.
+        val lensBottom = h - bottomClear - STATUS_MARGIN
         val lensW = 14f + (8f + 80f * f) + 10f + 90f * f +
             if (multiLens) 8f + minOf(150f, w - rightClear - 120f) else 0f
-        val lensRow = R(14f, LENS_TOP, minOf(lensW, w - rightClear - 8f), LENS_TOP + LENS_H * f)
+        val lensRow = R(14f, lensBottom - LENS_H * f, minOf(lensW, w - rightClear - 8f), lensBottom)
 
-        val statusBottom = h - bottomClear - STATUS_MARGIN
+        val statusBottom = lensRow.t - STATUS_GAP
         val status = R(14f, statusBottom - STATUS_H, w - rightClear - 14f, statusBottom)
 
         // Onion is one control in two parts, down the left edge: the button (how many
-        // ghosts, or off) directly under the top row, and the weight's slider directly
+        // ghosts, or off) directly under the battery line, and the weight's slider directly
         // under the button, as long as the screen allows down to the status line.
-        val buttonTop = lensRow.b + ONION_GAP
-        val onionButton = R(lensRow.l, buttonTop, lensRow.l + ONION_BUTTON_W * f, buttonTop + LENS_H * f)
+        val onionButton = R(14f, ONION_TOP, 14f + ONION_BUTTON_W * f, ONION_TOP + LENS_H * f)
         val top = onionButton.b + ONION_SLIDER_GAP
         val len = (status.t - 4f - top).coerceIn(ONION_MIN, ONION_MAX)
         val column = R(0f, top, COLUMN_W, top + len)

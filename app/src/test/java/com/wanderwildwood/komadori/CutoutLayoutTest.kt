@@ -87,7 +87,8 @@ class CutoutLayoutTest {
         val plain = ViewfinderLayout.compute(w, h, true)
         val holed = ViewfinderLayout.compute(w, h, true, SafeInset(t = pixel.band))
         assertEquals(plain.headroom.t + pixel.band, holed.headroom.t, 0.01f)
-        assertEquals(plain.lensRow.t + pixel.band, holed.lensRow.t, 0.01f)
+        // The lens row hangs from the foot of the picture, so a hole at the top leaves it be.
+        assertEquals(plain.lensRow.t, holed.lensRow.t, 0.01f)
         assertEquals(plain.onionButton.t + pixel.band, holed.onionButton.t, 0.01f)
         assertEquals(plain.onionColumn.t + pixel.band, holed.onionColumn.t, 0.01f)
         assertEquals(plain.headroom.l, holed.headroom.l, 0.01f)
@@ -204,17 +205,17 @@ class CutoutLayoutTest {
         val bottomClear = if (land) 0f else bar.b - bar.t
 
         val headroom = rect(14f, 10f, 14f + 190f, 10f + 24f)
-        // The top row as the new look made it (the rate line joined Lock, 40dp tall).
+        // The lens row along the foot (12-23), 40dp tall.
+        val lensBottom = h - bottomClear - ViewfinderLayout.STATUS_MARGIN
         val lensW = 14f + (8f + 80f * f) + 10f + 90f * f +
             if (multiLens) 8f + minOf(150f, w - rightClear - 120f) else 0f
-        val lensRow = rect(14f, ViewfinderLayout.LENS_TOP, minOf(lensW, w - rightClear - 8f),
-            ViewfinderLayout.LENS_TOP + 40f * f)
+        val lensRow = rect(14f, lensBottom - 40f * f, minOf(lensW, w - rightClear - 8f), lensBottom)
 
-        val statusBottom = h - bottomClear - ViewfinderLayout.STATUS_MARGIN
+        val statusBottom = lensRow.t - 6f
         val status = rect(14f, statusBottom - ViewfinderLayout.STATUS_H, w - rightClear - 14f, statusBottom)
 
-        // Onion: the button under the top row, the slider under the button.
-        val buttonTop = lensRow.b + 6f
+        // Onion: the button under the battery line, the slider under the button.
+        val buttonTop = 42f
         val button = rect(14f, buttonTop, 14f + 96f * f, buttonTop + 40f * f)
         val top = button.b + 4f
         val len = (status.t - 4f - top).coerceIn(ViewfinderLayout.ONION_MIN, ViewfinderLayout.ONION_MAX)

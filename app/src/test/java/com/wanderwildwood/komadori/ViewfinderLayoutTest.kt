@@ -32,13 +32,23 @@ class ViewfinderLayoutTest {
         }
     }
 
-    @Test fun `the Onion button is directly under the top row, at its left edge`() {
+    @Test fun `the lens row is at the foot of the picture, with the status line directly over it`() {
         for ((w, h) in screens) for (multi in listOf(false, true)) {
             val r = ViewfinderLayout.compute(w, h, multi)
-            val gap = r.onionButton.t - r.lensRow.b
-            assertTrue("$w x $h multi=$multi: $gap under the row", gap > 0f && gap <= 8f)
+            val foot = if (r.landscape) h else r.bar.t
+            assertEquals("$w x $h multi=$multi", foot - ViewfinderLayout.STATUS_MARGIN, r.lensRow.b, 0.01f)
+            assertEquals("$w x $h multi=$multi", ViewfinderLayout.STATUS_GAP, r.lensRow.t - r.status.b, 0.01f)
+            assertEquals(r.lensRow.l, r.status.l, 0.01f)
+        }
+    }
+
+    @Test fun `the Onion button is directly under the battery line, on the lens row's left edge`() {
+        for ((w, h) in screens) for (multi in listOf(false, true)) {
+            val r = ViewfinderLayout.compute(w, h, multi)
+            val gap = r.onionButton.t - r.headroom.b
+            assertTrue("$w x $h multi=$multi: $gap under the line", gap > 0f && gap <= 8f)
             assertEquals("$w x $h multi=$multi", r.lensRow.l, r.onionButton.l, 0.01f)
-            // As tall as the top row's own buttons, so it reads as one of them.
+            // As tall as the lens row's own buttons, so it reads as one of them.
             assertEquals(r.lensRow.b - r.lensRow.t, r.onionButton.b - r.onionButton.t, 0.01f)
         }
     }
