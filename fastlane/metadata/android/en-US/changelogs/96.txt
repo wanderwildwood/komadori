@@ -1,0 +1,2 @@
+- A long word on a button is written smaller instead of breaking, and long About texts turn by whole lines
+- The privacy policy and terms say when they were last changed, on what legal basis the app keeps data, and for how long
